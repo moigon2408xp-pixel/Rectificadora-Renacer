@@ -68,7 +68,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.27.v50";
+const CURRENT_APP_VERSION = "2026.11.28.v51";
 
 /* ---------- Helpers Globales v49 (Saldos Iniciales, Adelantos Universales, Google Maps y Lista A->B) ---------- */
 function normalizeTextPlain(str) {
@@ -1855,6 +1855,7 @@ function prepareSheetsPayload(sourceDb) {
     const safePhoto2 = rawPhoto2 && !String(rawPhoto2).startsWith("data:") ? String(rawPhoto2) : "";
     const entry = {
       cuenta: m.cuenta || "",
+      hora: m.hora || "",
       referencia: m.referencia || "",
       usuario_id: m.usuario_id || "",
       voucher_id: m.voucher_id || "",
@@ -2544,6 +2545,7 @@ function hydrateDatabaseFromSheets(cloudData) {
     return {
       id_mov: mid,
       fecha: cleanDateISO(f.fecha_hora || f.fecha || new Date().toISOString(), false),
+      hora: String(extra.hora || f.hora || ""),
       tipo: String(f.tipo_movimiento || f.tipo || "ingreso").toLowerCase(),
       categoria: catStr,
       concepto: String(f.concepto || ""),
@@ -2629,30 +2631,42 @@ function hydrateDatabaseFromSheets(cloudData) {
   const dedicatedVouchers = Array.isArray(cloudData.vouchers_nomina)
     ? cloudData.vouchers_nomina
         .filter((v) => v && String(v.id_voucher || "").trim() !== "")
-        .map((v) => ({
-          id_voucher: String(v.id_voucher || ""),
-          usuario_id: String(v.usuario_id || ""),
-          nombre_usuario: String(v.nombre_usuario || ""),
-          tipo_perfil: String(v.tipo_perfil || "tecnico"),
-          fecha_liquidacion: cleanDateISO(v.fecha_liquidacion || "", false),
-          periodo_label: String(v.periodo_label || ""),
-          sueldo_base: Number(v.sueldo_base) || 0,
-          total_comisiones: Number(v.total_comisiones) || 0,
-          total_adelantos: Number(v.total_adelantos) || 0,
-          monto_pagado: Number(v.monto_pagado) || 0,
-          tasa_bcv: Number(v.tasa_bcv) || 45.80,
-          metodo_pago: String(v.metodo_pago || "efectivo"),
-          cuenta: String(v.cuenta || ""),
-          referencia: String(v.referencia || ""),
-          comprobante_foto: String(v.comprobante_foto || ""),
-          movimiento_id: String(v.movimiento_id || ""),
-          movimientos_ids: safeJsonParse(v.movimientos_ids_json, []),
-          pagos_detalle: safeJsonParse(v.pagos_detalle_json, []),
-          subtareas_ids: safeJsonParse(v.subtareas_ids_json, []),
-          ordenes_detalle: safeJsonParse(v.ordenes_detalle_json, []),
-          emitido_por: String(v.emitido_por || "Gerencia"),
-          notas: String(v.notas || "")
-        }))
+        .map((v) => {
+          const parsedSubsIds = safeJsonParse(v.subtareas_ids_json, []);
+          const parsedOrdDet = safeJsonParse(v.ordenes_detalle_json, []);
+          const derivedTasksCount = Array.isArray(parsedOrdDet)
+            ? parsedOrdDet.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)
+            : 0;
+          const resolvedTotalTareas =
+            Number(v.total_tareas) > 0
+              ? Number(v.total_tareas)
+              : (derivedTasksCount || (Array.isArray(parsedSubsIds) ? parsedSubsIds.length : 0));
+          return {
+            id_voucher: String(v.id_voucher || ""),
+            usuario_id: String(v.usuario_id || ""),
+            nombre_usuario: String(v.nombre_usuario || ""),
+            tipo_perfil: String(v.tipo_perfil || "tecnico"),
+            fecha_liquidacion: cleanDateISO(v.fecha_liquidacion || "", false),
+            periodo_label: String(v.periodo_label || ""),
+            sueldo_base: Number(v.sueldo_base) || 0,
+            total_comisiones: Number(v.total_comisiones) || 0,
+            total_adelantos: Number(v.total_adelantos) || 0,
+            monto_pagado: Number(v.monto_pagado) || 0,
+            tasa_bcv: Number(v.tasa_bcv) || 45.80,
+            metodo_pago: String(v.metodo_pago || "efectivo"),
+            cuenta: String(v.cuenta || ""),
+            referencia: String(v.referencia || ""),
+            comprobante_foto: String(v.comprobante_foto || ""),
+            movimiento_id: String(v.movimiento_id || ""),
+            movimientos_ids: safeJsonParse(v.movimientos_ids_json, []),
+            pagos_detalle: safeJsonParse(v.pagos_detalle_json, []),
+            total_tareas: resolvedTotalTareas,
+            subtareas_ids: parsedSubsIds,
+            ordenes_detalle: parsedOrdDet,
+            emitido_por: String(v.emitido_por || "Gerencia"),
+            notas: String(v.notas || "")
+          };
+        })
     : [];
 
   const dedicatedPapelera = Array.isArray(cloudData.papelera_respaldo)
@@ -8039,6 +8053,15 @@ function renderDashboardScreen() {
                           `
                               : `<span style="font-size:11px; color:var(--text-muted);">Saldada y Archivada</span>`
                           }
+                          ${(() => {
+                            const cxpPhotos = (Array.isArray(c.historial_abonos) ? c.historial_abonos : [])
+                              .map((ab) => ab && ab.comprobante_foto)
+                              .filter(Boolean);
+                            if (!cxpPhotos.length) return "";
+                            const safeFirst = String(cxpPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+                            const galAttr = JSON.stringify(cxpPhotos).replace(/"/g, "&quot;");
+                            return `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${safeFirst}', 'Soporte Abono — ${escapeHtml(c.acreedor).replace(/'/g, "")}', ${galAttr}, 0)" title="Ver ${cxpPhotos.length} foto(s) de soporte de abono"><i class="fas fa-camera"></i>${cxpPhotos.length > 1 ? ` ${cxpPhotos.length}` : ""}</button>`;
+                          })()}
                           <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444; border-color:rgba(239,68,68,0.35);" onclick="deleteAccountPayable('${c.id_cxp}')" title="Eliminar deuda (en caso de error de asiento)">
                             <i class="fas fa-trash-alt"></i> Eliminar
                           </button>
@@ -8642,22 +8665,26 @@ function saveNewAccountPayable() {
     return;
   }
 
-  const saldo = Math.max(0, total - initialPay);
+  const saldo = Math.max(0, Number((total - initialPay).toFixed(2)));
+  const nowTs = Date.now();
+  const todayIso = getLocalIsoDate();
+  const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const newCxp = {
-    id_cxp: "CXP-" + Date.now().toString().slice(-4),
+    id_cxp: "CXP-" + nowTs.toString().slice(-4) + "-" + Math.floor(Math.random() * 90 + 10),
     acreedor: creditor,
     concepto: concept,
-    monto_total: total,
-    monto_abonado: initialPay,
+    monto_total: Number(total.toFixed(2)),
+    monto_abonado: Number(initialPay.toFixed(2)),
     saldo_pendiente: saldo,
-    fecha_registro: new Date().toISOString().slice(0, 10),
+    fecha_registro: todayIso,
     estado: saldo <= 0 ? "pagada" : "activa",
     historial_abonos: initialPay > 0 ? [
       {
-        id_abono: "AB-" + Date.now().toString().slice(-4),
-        fecha: new Date().toISOString().slice(0, 10),
-        monto: initialPay,
+        id_abono: "AB-" + nowTs.toString().slice(-4),
+        fecha: todayIso,
+        monto: Number(initialPay.toFixed(2)),
         metodo: "efectivo",
+        cuenta: "efectivo",
         referencia: "Abono inicial",
         comprobante_foto: "",
         registrado_por: currentUser ? currentUser.nombre : "Sistema"
@@ -8670,37 +8697,71 @@ function saveNewAccountPayable() {
 
   if (initialPay > 0) {
     db.finanzas_movimientos.unshift({
-      id_mov: "MOV-CXP-" + Date.now().toString().slice(-6),
-      fecha: new Date().toISOString().slice(0, 10),
+      id_mov: "MOV-" + nowTs,
+      fecha: todayIso,
+      hora: nowTime,
+      updated_at: nowTs,
       tipo: "egreso",
       categoria: "Pago de Préstamo / Cuenta por Pagar",
       concepto: `Abono Inicial a ${creditor} (${concept})`,
-      monto: initialPay,
+      monto: Number(initialPay.toFixed(2)),
       metodo: "efectivo",
+      cuenta: "efectivo",
+      referencia: "Abono inicial",
+      comprobante_foto: "",
       orden_id: newCxp.id_cxp,
       codigo_troquel: "-",
       registrado_por: currentUser ? currentUser.nombre : "Sistema"
     });
   }
 
-  saveDatabase();
+  saveDatabase(`Nueva Cuenta por Pagar: ${creditor}`);
   closeModal();
   renderApp();
   showToast(`Cuenta por pagar a ${creditor} registrada con éxito.`);
 }
 
+let tempPayCxpPhoto = "";
+
+async function handlePayCxpPhotoUpload(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const localCompressed = await compressImageFastLocal(file, 720, 0.72);
+  const previewSrc =
+    typeof localCompressed === "string"
+      ? localCompressed
+      : (localCompressed && localCompressed.dataUrl) || "";
+  if (!previewSrc) return;
+  tempPayCxpPhoto = previewSrc;
+  const prev = document.getElementById("pay-cxp-photo-preview");
+  if (prev) {
+    prev.innerHTML = `<img src="${previewSrc}" style="max-height:84px; border-radius:8px; border:1.5px solid #22c55e;" />`;
+  }
+  showToast("Comprobante de abono cargado.");
+  if (typeof uploadImageToGoogleDrive === "function") {
+    uploadImageToGoogleDrive(previewSrc, `Abono_CxP_${Date.now()}.jpg`)
+      .then((driveUrl) => {
+        if (driveUrl && tempPayCxpPhoto === previewSrc) {
+          tempPayCxpPhoto = driveUrl;
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 function openPayAccountPayableModal(cxpId) {
   const cxp = (db.cuentas_por_pagar || []).find((c) => c.id_cxp === cxpId);
   if (!cxp) return;
+  tempPayCxpPhoto = "";
 
   openModal({
     title: `Abonar a Deuda — ${cxp.acreedor}`,
     icon: "fa-hand-holding-dollar",
     body: `
-      <div style="display:flex; flex-direction:column; gap:16px;">
+      <div style="display:flex; flex-direction:column; gap:14px;">
         <div style="background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.3); border-radius:12px; padding:12px; font-size:13px;">
-          <div><strong>Acreedor:</strong> ${cxp.acreedor}</div>
-          <div><strong>Concepto:</strong> ${cxp.concepto}</div>
+          <div><strong>Acreedor:</strong> ${escapeHtml(cxp.acreedor)}</div>
+          <div><strong>Concepto:</strong> ${escapeHtml(cxp.concepto)}</div>
           <div style="margin-top:4px;">
             <strong>Saldo Pendiente:</strong> <span style="font-size:18px; font-weight:900; color:#ef4444; font-family:'JetBrains Mono',monospace;">$${Number(cxp.saldo_pendiente).toFixed(2)}</span>
           </div>
@@ -8708,8 +8769,13 @@ function openPayAccountPayableModal(cxpId) {
 
         <div class="form-grid-2">
           <div class="form-field">
-            <label><i class="fas fa-dollar-sign"></i> Monto a Abonar ($ USD) *</label>
-            <input type="number" step="5" min="1" max="${cxp.saldo_pendiente}" id="pay-cxp-amount" value="${cxp.saldo_pendiente}" required />
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <label style="margin-bottom:0;"><i class="fas fa-dollar-sign"></i> Monto a Abonar ($ USD) *</label>
+              <button type="button" class="btn btn--ghost bs-calc-toggle-btn" onclick="toggleBsUsdCalc('paycxp')" title="Convertir bolívares a dólares">
+                <i class="fas fa-calculator"></i> Calc. Bs → $
+              </button>
+            </div>
+            <input type="number" step="0.01" min="0.01" max="${Number(cxp.saldo_pendiente).toFixed(2)}" id="pay-cxp-amount" value="${Number(cxp.saldo_pendiente).toFixed(2)}" required style="font-weight:900; font-size:16px;" />
           </div>
           <div class="form-field">
             <label><i class="fas fa-building-columns"></i> Cuenta / Caja Origen *</label>
@@ -8719,14 +8785,33 @@ function openPayAccountPayableModal(cxpId) {
           </div>
           <div class="form-field" style="grid-column:1/-1;">
             <label><i class="fas fa-receipt"></i> Referencia o Nro. de Recibo</label>
-            <input type="text" id="pay-cxp-ref" placeholder="Ej: Recibo firmado #204" />
+            <input type="text" id="pay-cxp-ref" placeholder="Ej: Pago Móvil #933233875941 / Recibo #204" />
           </div>
         </div>
 
-        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+        ${renderBsToUsdCalculatorWidget("paycxp", "pay-cxp-amount", "pay-cxp-ref")}
+
+        <div style="background:var(--bg-card); padding:12px; border-radius:12px; border:1.5px dashed var(--border-color);">
+          <div style="font-size:12.5px; font-weight:900; margin-bottom:6px;">
+            <i class="fas fa-camera"></i> Comprobante Fotográfico del Pago (Capture Pago Móvil / Billetes / Recibo)
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <label class="btn btn--primary btn--sm" style="cursor:pointer; background:#0284c7;">
+              <i class="fas fa-camera"></i> Tomar Foto
+              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handlePayCxpPhotoUpload(event)" />
+            </label>
+            <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(56,189,248,0.5); color:#38bdf8;">
+              <i class="fas fa-images"></i> Galería / Capture
+              <input type="file" accept="image/*" style="display:none;" onchange="handlePayCxpPhotoUpload(event)" />
+            </label>
+          </div>
+          <div id="pay-cxp-photo-preview" style="margin-top:8px;"></div>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
           <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
           <button type="button" class="btn btn--success" onclick="saveAccountPayableAbono('${cxp.id_cxp}')">
-            <i class="fas fa-check-circle"></i> Confirmar Abono
+            <i class="fas fa-check-circle"></i> Confirmar Abono y Registrar Egreso
           </button>
         </div>
       </div>
@@ -8735,10 +8820,11 @@ function openPayAccountPayableModal(cxpId) {
 }
 
 function saveAccountPayableAbono(cxpId) {
+  if (isDoubleActionGuard(`pay_cxp_${cxpId}`, 2000)) return;
   const cxp = (db.cuentas_por_pagar || []).find((c) => c.id_cxp === cxpId);
   if (!cxp) return;
 
-  const amount = Number(document.getElementById("pay-cxp-amount")?.value) || 0;
+  const amount = Number((Number(document.getElementById("pay-cxp-amount")?.value) || 0).toFixed(2));
   const cuenta = document.getElementById("pay-cxp-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
   const method = suggestMethodForBankAccount(cuenta);
   const ref = (document.getElementById("pay-cxp-ref")?.value || "").trim();
@@ -8748,43 +8834,56 @@ function saveAccountPayableAbono(cxpId) {
     return;
   }
 
-  cxp.monto_abonado = (Number(cxp.monto_abonado) || 0) + amount;
-  cxp.saldo_pendiente = Math.max(0, (Number(cxp.saldo_pendiente) || 0) - amount);
-  if (cxp.saldo_pendiente <= 0) {
+  const nowTs = Date.now();
+  const todayIso = getLocalIsoDate();
+  const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const proofPhoto = tempPayCxpPhoto || "";
+
+  cxp.monto_abonado = Number(((Number(cxp.monto_abonado) || 0) + amount).toFixed(2));
+  cxp.saldo_pendiente = Math.max(0, Number(((Number(cxp.saldo_pendiente) || 0) - amount).toFixed(2)));
+  if (cxp.saldo_pendiente <= 0.01) {
+    cxp.saldo_pendiente = 0;
     cxp.estado = "pagada";
   }
 
   if (!Array.isArray(cxp.historial_abonos)) cxp.historial_abonos = [];
   cxp.historial_abonos.push({
-    id_abono: "AB-" + Date.now().toString().slice(-4),
-    fecha: new Date().toISOString().slice(0, 10),
+    id_abono: "AB-" + nowTs.toString().slice(-4),
+    fecha: todayIso,
+    hora: nowTime,
     monto: amount,
     metodo: method,
     cuenta: cuenta,
     referencia: ref,
+    comprobante_foto: proofPhoto,
     registrado_por: currentUser ? currentUser.nombre : "Sistema"
   });
 
-  // Registrar egreso en Libro Diario
+  // Registrar egreso real con ID completo (13 dígitos), fecha local y hora exacta para aparecer de primero en Finanzas / Libro Diario
   db.finanzas_movimientos.unshift({
-    id_mov: "MOV-AB-" + Date.now().toString().slice(-6),
-    fecha: new Date().toISOString().slice(0, 10),
+    id_mov: "MOV-" + nowTs,
+    fecha: todayIso,
+    hora: nowTime,
+    updated_at: nowTs,
     tipo: "egreso",
     categoria: "Pago de Préstamo / Cuenta por Pagar",
-    concepto: `Abono a deuda de ${cxp.acreedor} (${cxp.concepto})`,
+    concepto: `Abono Cuenta por Pagar — ${cxp.acreedor} (${cxp.concepto})`,
     monto: amount,
     metodo: method,
     cuenta: cuenta,
-    referencia: ref,
+    referencia: ref || "S/R",
+    comprobante_foto: proofPhoto,
     orden_id: cxp.id_cxp,
     codigo_troquel: "-",
     registrado_por: currentUser ? currentUser.nombre : "Sistema"
   });
 
-  saveDatabase();
+  tempPayCxpPhoto = "";
+  saveDatabase(`Abono Cuenta por Pagar: ${cxp.acreedor} ($${amount.toFixed(2)})`);
+  flushCloudPush(true, { reason: `Abono CxP ${cxp.acreedor}`, actorRole: currentUser ? currentUser.rol : null });
   closeModal();
   renderApp();
-  showToast(`Abono de $${amount.toFixed(2)} registrado para ${cxp.acreedor}.`, "success");
+  showToast(`Abono de $${amount.toFixed(2)} registrado para ${cxp.acreedor} y reflejado en Finanzas (Libro Diario).`, "success");
 }
 
 function deleteAccountPayable(cxpId) {
@@ -9125,12 +9224,14 @@ function saveManualReceivableCobro(cxcId) {
     registrado_por: currentUser ? currentUser.nombre : "Sistema"
   });
 
-  // Registrar ingreso real en Libro Diario
+  // Registrar ingreso real en Libro Diario (con ID completo de 13 dígitos y hora local)
   const isLoan = cxc.tipo === "prestamo";
+  const cobroTs = Date.now();
   db.finanzas_movimientos.unshift({
-    id_mov: "MOV-CXC-" + Date.now().toString().slice(-6),
+    id_mov: "MOV-" + cobroTs,
     fecha: today,
     hora: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    updated_at: cobroTs,
     tipo: "ingreso",
     categoria: isLoan ? "Cobro de Préstamo / Cuenta por Cobrar" : "Cobro de Cuenta por Cobrar (Migrada)",
     concepto: `Cobro a ${cxc.deudor} — ${cxc.concepto}`,
@@ -10648,6 +10749,18 @@ function renderOrderCardTelegramStyle(order) {
               ${assignmentsHtml}
               ${(() => {
                 const unassignedCount = subtasks.filter((s) => !s.tecnico_id).length;
+                const openCount = subtasks.filter((s) => !s.tecnico_id || s.estado_subtarea !== "terminado").length;
+                const isLateQcOrDelivery = ["calidad", "control_calidad", "entrega", "entregado"].includes(order.estado_actual);
+                if (isLateQcOrDelivery && openCount > 0 && canManage) {
+                  return `
+                    <div class="partial-assign-anchor-pill" style="justify-content:space-between; flex-wrap:wrap;">
+                      <span><i class="fas fa-exclamation-triangle"></i> ${openCount} trabajo(s) pendiente(s) o por asignar en esta orden</span>
+                      <button type="button" class="btn btn--gold btn--xs" style="padding:3px 8px; font-size:10.5px;" onclick="returnOrderToServiceForPendingWork('${order.id_orden}')">
+                        <i class="fas fa-arrow-left"></i> Mover a 4. Servicio
+                      </button>
+                    </div>
+                  `;
+                }
                 if (unassignedCount > 0 && (order.estado_actual === "servicio" || order.estado_actual === "asignacion_ejecucion" || order.estado_actual === "terminado")) {
                   return `<div class="partial-assign-anchor-pill"><i class="fas fa-anchor"></i> ${unassignedCount} trabajo(s) por asignar · Anclada en 4. Servicio (no salta a Calidad)</div>`;
                 }
@@ -15768,25 +15881,46 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   // PRESERVAR intacto el total facturado al cliente (solo recalculado desde Lista A + repuestos)
   recalcOrderTotalsFromClientServices(order);
 
-  // PRESERVAR ESTADO: Si la orden ya avanzó a calidad o entrega, no retroceder a servicio
-  const lateStages = ["calidad", "control_calidad", "entrega", "entregado", "archivado"];
-  const isAlreadyAdvanced = lateStages.includes(order.estado_actual);
-  if (!isAlreadyAdvanced && order.estado_actual !== "servicio" && order.estado_actual !== "asignacion_ejecucion" && order.estado_actual !== "terminado") {
+  // v51 AUTO-RETORNO INTELIGENTE A 4. SERVICIO:
+  // Si la orden estaba en 5. Calidad o 6. En Entrega y quedaron tareas pendientes o por asignar en la Matriz,
+  // regresa automáticamente a 4. Servicio SIN marcar falso rechazo rojo de calidad.
+  const nowTs = Date.now();
+  const prevStageBeforeMatrix = order.estado_actual;
+  const isQcOrDelivery = ["calidad", "control_calidad", "entrega", "entregado"].includes(prevStageBeforeMatrix);
+  const isArchivedOrCancelled = ["archivado", "anulado"].includes(prevStageBeforeMatrix);
+  const hasPendingOrUnassigned = !canOrderAutoAdvanceToQuality(order, draftSubs);
+  let returnedToServiceFromLate = false;
+
+  if (isQcOrDelivery && hasPendingOrUnassigned) {
     order.estado_actual = "servicio";
+    order.subestado_ejecucion = "pendiente";
+    order.qc_aprobado = false;
+    order.devuelto_calidad = false;
+    order.motivo_rechazo_qc = "";
+    order.stage_updated_at = nowTs;
+    order.updated_at = nowTs;
+    returnedToServiceFromLate = true;
+  } else if (!isQcOrDelivery && !isArchivedOrCancelled && order.estado_actual !== "servicio" && order.estado_actual !== "asignacion_ejecucion" && order.estado_actual !== "terminado") {
+    order.estado_actual = "servicio";
+    order.stage_updated_at = nowTs;
+    order.updated_at = nowTs;
   }
 
   const nowStr = cleanDateISO(new Date().toISOString(), true);
   const unassignedCount = draftSubs.filter((s) => !s.tecnico_id).length;
+  const pendingWorkCount = draftSubs.filter((s) => !s.tecnico_id || s.estado_subtarea !== "terminado").length;
 
   db.bitacora.push({
-    id_mensaje: "MSG-" + Date.now(),
+    id_mensaje: "MSG-" + nowTs,
     orden_id: order.id_orden,
     codigo_troquel: order.codigo_troquel,
     autor_id: currentUser.id_usuario,
     autor_nombre: currentUser.nombre,
     autor_rol: currentUser.rol_label,
     tipo_evento: "asignacion",
-    mensaje: isAlreadyAdvanced
+    mensaje: returnedToServiceFromLate
+      ? `Matriz actualizada por ${currentUser.nombre} con ${pendingWorkCount} trabajo(s) pendiente(s) o por asignar. Orden regresada automáticamente desde ${formatStageName(prevStageBeforeMatrix)} a 4. Servicio hasta completar todos los trabajos.`
+      : (isQcOrDelivery || isArchivedOrCancelled)
       ? `Matriz de subtareas actualizada por ${currentUser.nombre} (${draftSubs.length} trabajo/s, conservando etapa ${formatStageName(order.estado_actual)}).`
       : `Matriz de asignación confirmada por ${currentUser.nombre} (${draftSubs.length} trabajo/s, ${assignedCount} asignado/s${unassignedCount > 0 ? `, ${unassignedCount} por asignar después — orden anclada en 4. Servicio` : ""}). Orden en etapa 4. Servicio.`,
     foto_adjunta_url: "",
@@ -15797,11 +15931,44 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   closeModal();
   renderApp();
   showToast(
-    unassignedCount > 0
+    returnedToServiceFromLate
+      ? `Troquel #${order.codigo_troquel} regresó automáticamente a 4. Servicio (${pendingWorkCount} trabajo/s pendiente/s o por asignar).`
+      : unassignedCount > 0
       ? `Troquel #${order.codigo_troquel}: ${assignedCount} tarea(s) asignadas y ${unassignedCount} por asignar después. La orden quedará anclada en 4. Servicio hasta completar todas.`
       : `Troquel #${order.codigo_troquel}: ${draftSubs.length} trabajo(s) guardados y visibles en el panel de los técnicos.`,
     "success"
   );
+}
+
+function returnOrderToServiceForPendingWork(orderId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const prevStage = order.estado_actual;
+  const nowTs = Date.now();
+  order.estado_actual = "servicio";
+  order.subestado_ejecucion = "pendiente";
+  order.qc_aprobado = false;
+  order.devuelto_calidad = false;
+  order.motivo_rechazo_qc = "";
+  order.stage_updated_at = nowTs;
+  order.updated_at = nowTs;
+
+  db.bitacora.push({
+    id_mensaje: "MSG-" + nowTs,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    autor_id: currentUser ? currentUser.id_usuario : "USR-ADMIN",
+    autor_nombre: currentUser ? currentUser.nombre : "Gerencia",
+    autor_rol: currentUser ? currentUser.rol_label : "Jefe de Taller",
+    tipo_evento: "asignacion",
+    mensaje: `Orden movida desde ${formatStageName(prevStage)} a 4. Servicio por ${currentUser ? currentUser.nombre : "Gerencia"} para completar trabajos pendientes o por asignar.`,
+    foto_adjunta_url: "",
+    fecha_hora: getLocalIsoDateTime()
+  });
+
+  saveDatabase(`Orden #${order.codigo_troquel} movida a 4. Servicio`);
+  renderApp();
+  showToast(`Troquel #${order.codigo_troquel} movido a 4. Servicio para asignar/completar trabajos pendientes.`, "success");
 }
 
 /* ============================================================================
@@ -15937,16 +16104,31 @@ function saveQuickExtraItem(orderId) {
   // Recalcular Total_Factura y Saldo_Pendiente automáticamente desde Servicios al Cliente + Repuestos
   recalcOrderTotalsFromClientServices(order);
 
+  // v51: Si se agregó servicio adicional estando en 5. Calidad o 6. En Entrega, retornar automáticamente a 4. Servicio
+  const nowTs = Date.now();
+  const prevStageExtra = order.estado_actual;
+  let movedToServiceExtra = false;
+  if (["calidad", "control_calidad", "entrega", "entregado"].includes(prevStageExtra)) {
+    order.estado_actual = "servicio";
+    order.subestado_ejecucion = "pendiente";
+    order.qc_aprobado = false;
+    order.devuelto_calidad = false;
+    order.motivo_rechazo_qc = "";
+    order.stage_updated_at = nowTs;
+    order.updated_at = nowTs;
+    movedToServiceExtra = true;
+  }
+
   const nowStr = getLocalIsoDateTime();
   db.bitacora.push({
-    id_mensaje: "MSG-" + Date.now(),
+    id_mensaje: "MSG-" + nowTs,
     orden_id: order.id_orden,
     codigo_troquel: order.codigo_troquel,
     autor_id: currentUser.id_usuario,
     autor_nombre: currentUser.nombre,
     autor_rol: currentUser.rol_label,
     tipo_evento: "presupuesto_abierto",
-    mensaje: `Ítem Extra añadido a la factura abierta: "${desc}" (+$${price.toFixed(2)}). Nuevo Total Factura: $${order.monto_total.toFixed(2)} | Resto Pendiente: $${order.saldo_pendiente.toFixed(2)}.`,
+    mensaje: `Ítem Extra añadido a la factura abierta: "${desc}" (+$${price.toFixed(2)}). Nuevo Total Factura: $${order.monto_total.toFixed(2)} | Resto Pendiente: $${order.saldo_pendiente.toFixed(2)}.${movedToServiceExtra ? ` Orden regresada automáticamente de ${formatStageName(prevStageExtra)} a 4. Servicio para ejecución/asignación.` : ""}`,
     foto_adjunta_url: "",
     fecha_hora: nowStr
   });
@@ -15954,7 +16136,11 @@ function saveQuickExtraItem(orderId) {
   saveDatabase();
   closeModal();
   renderApp();
-  showToast(`Ítem extra añadido. Nuevo Total: $${order.monto_total.toFixed(2)} (Resto: $${order.saldo_pendiente.toFixed(2)}).`);
+  showToast(
+    movedToServiceExtra
+      ? `Ítem extra añadido. Orden #${order.codigo_troquel} regresó automáticamente a 4. Servicio (Nuevo Total: $${order.monto_total.toFixed(2)}).`
+      : `Ítem extra añadido. Nuevo Total: $${order.monto_total.toFixed(2)} (Resto: $${order.saldo_pendiente.toFixed(2)}).`
+  );
 }
 
 function openEditBudgetModal(orderId) {
@@ -17802,7 +17988,7 @@ function applyPaymentChangeAccounting({ prefix, order, netAmount, receiveAccount
         orden_id: order.id_orden,
         codigo_troquel: order.codigo_troquel,
         es_transferencia: true,
-        transfer_pair_id: pairId,
+        transfer_group_id: pairId,
         registrado_por: actorName
       },
       {
@@ -17818,7 +18004,7 @@ function applyPaymentChangeAccounting({ prefix, order, netAmount, receiveAccount
         orden_id: order.id_orden,
         codigo_troquel: order.codigo_troquel,
         es_transferencia: true,
-        transfer_pair_id: pairId,
+        transfer_group_id: pairId,
         registrado_por: actorName
       }
     );
@@ -17836,8 +18022,13 @@ function applyPaymentChangeAccounting({ prefix, order, netAmount, receiveAccount
     mainMov.concepto = `${mainMov.concepto} · Recibido $${receivedAmt.toFixed(2)}, Vuelto $${vueltoAmt.toFixed(2)} en ${chgAccName}`;
     if (changePhoto) {
       const imgs = [mainMov.comprobante_foto, changePhoto].filter(Boolean);
+      mainMov.comprobantes_fotos = imgs;
       mainMov.comprobante_fotos = imgs;
-      if (!mainMov.comprobante_foto) mainMov.comprobante_foto = changePhoto;
+      if (!mainMov.comprobante_foto) {
+        mainMov.comprobante_foto = changePhoto;
+      } else {
+        mainMov.comprobante_foto_2 = changePhoto;
+      }
     }
   }
   return {
@@ -19595,6 +19786,12 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
             ? v.ordenes_detalle.map((od) => renderClickableTroquelBadge(od.orden_id || od.codigo_troquel, "#")).join(" ")
             : `<span style="font-size:11.5px; color:var(--text-muted);">${v.sueldo_base > 0 ? "Sueldo Base" : "Liquidación"}</span>`;
           const ordersCount = Array.isArray(v.ordenes_detalle) ? v.ordenes_detalle.length : 0;
+          const computedTasksCount =
+            Number(v.total_tareas) > 0
+              ? Number(v.total_tareas)
+              : (Array.isArray(v.ordenes_detalle)
+                  ? v.ordenes_detalle.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)
+                  : 0) || (Array.isArray(v.subtareas_ids) ? v.subtareas_ids.length : 0);
           return `
             <tr>
               <td>
@@ -19604,7 +19801,7 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
               <td><div style="display:flex; gap:4px; flex-wrap:wrap;">${troquelesHtml}</div></td>
               <td>
                 <strong>${ordersCount} orden(es)</strong>
-                <div style="font-size:11px; color:var(--text-muted);">${Number(v.total_tareas) || 0} trabajo(s)${v.sueldo_base > 0 ? ` + Base $${Number(v.sueldo_base).toFixed(2)}` : ""}</div>
+                <div style="font-size:11px; color:var(--text-muted);">${computedTasksCount} trabajo(s)${v.sueldo_base > 0 ? ` + Base $${Number(v.sueldo_base).toFixed(2)}` : ""}</div>
               </td>
               <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a; font-size:14px;">
                 $${Number(v.monto_pagado || 0).toFixed(2)}
@@ -19913,7 +20110,7 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
       <div class="form-section-box" style="margin-bottom:14px;">
         <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center;">
           <span><i class="fas fa-layer-group"></i> Desglose de Trabajos Completados (Agrupado Por Orden)</span>
-          <span style="font-size:11.5px; color:var(--text-muted);">${ordenes.length} orden(es) · ${Number(voucher.total_tareas) || 0} trabajo(s)</span>
+          <span style="font-size:11.5px; color:var(--text-muted);">${ordenes.length} orden(es) · ${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)} trabajo(s)</span>
         </div>
         ${ordersBreakdownHtml}
       </div>
@@ -19923,7 +20120,7 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
           <div class="form-section-title"><i class="fas fa-calculator"></i> Resumen de Liquidación</div>
           <div style="display:flex; flex-direction:column; gap:6px; font-size:12.5px;">
             ${Number(voucher.sueldo_base) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${Number(voucher.sueldo_base).toFixed(2)}</strong></div>` : ""}
-            <div style="display:flex; justify-content:space-between;"><span>Comisiones / Destajo (${Number(voucher.total_tareas) || 0} trab.):</span><strong style="color:#22c55e;">+$${Number(voucher.total_comisiones || 0).toFixed(2)}</strong></div>
+            <div style="display:flex; justify-content:space-between;"><span>Comisiones / Destajo (${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)} trab.):</span><strong style="color:#22c55e;">+$${Number(voucher.total_comisiones || 0).toFixed(2)}</strong></div>
             ${Number(voucher.total_adelantos) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Adelantos Descontados:</span><strong style="color:#ef4444;">-$${Number(voucher.total_adelantos).toFixed(2)}</strong></div>` : ""}
             <div style="border-top:1px solid var(--border-subtle); padding-top:6px; margin-top:2px; display:flex; justify-content:space-between; font-size:14px; font-weight:900;">
               <span>TOTAL ${isPre ? "A LIQUIDAR" : "PAGADO"}:</span>
@@ -20140,71 +20337,42 @@ function renderWorkerEarningsScreen() {
   const unpaidDoneSubs = doneSubs.filter((s) => !s.comision_pagada);
   const totalEarnedPending = unpaidDoneSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
   const totalMinutes = mySubs.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
+  const activeAdvances = (db.finanzas_movimientos || [])
+    .filter((m) => m.tipo === "egreso" && m.usuario_id === currentUser.id_usuario && !m.liquidado_en_nomina && (m.orden_id === "ADELANTO" || String(m.categoria || "").toLowerCase().includes("adelanto")))
+    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+  const netBalance = Math.max(0, Number((totalEarnedPending - activeAdvances).toFixed(2)));
 
+  // v51: Orden solicitado por técnicos y gerencia:
+  // 1) Saldo Actual -> 2) Vouchers y Liquidaciones de Nómina Semanal -> 3) Historial de Tareas
   return `
-    <div style="background:var(--bg-card); border-radius:18px; padding:20px; border:1px solid var(--border-subtle); margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+    <!-- 1. SALDO ACTUAL Y RESUMEN DE COMISIONES -->
+    <div id="worker-earnings-balance-section" style="background:var(--bg-card); border-radius:18px; padding:20px; border:1px solid var(--border-subtle); margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
       <div>
         <h2 style="font-size:20px; font-weight:900;"><i class="fas fa-hand-holding-dollar" style="color:var(--renacer-gold);"></i> Mi Ficha de Producción y Comisiones — ${escapeHtml(currentUser.nombre)}</h2>
         <p style="font-size:13px; color:var(--text-muted);">
-          Relación de piezas trabajadas por número de Troquel, tiempo invertido en cada pieza y comisiones por destajo.
+          Saldo actual por liquidar, comprobantes semanales (vouchers) y detalle histórico de tareas realizadas.
         </p>
       </div>
-      <div style="display:flex; gap:16px; align-items:center;">
+      <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
         <div style="text-align:right;">
           <span style="font-size:11px; color:var(--text-muted); font-weight:800; display:block;">TIEMPO TOTAL EN PIEZAS</span>
           <strong style="font-family:'JetBrains Mono',monospace; font-size:20px;">${formatMinutes(totalMinutes)}</strong>
         </div>
+        ${activeAdvances > 0 ? `
+          <div style="text-align:right;">
+            <span style="font-size:11px; color:#f59e0b; font-weight:800; display:block;">VALES / ADELANTOS</span>
+            <strong style="font-family:'JetBrains Mono',monospace; font-size:20px; color:#f59e0b;">-$${activeAdvances.toFixed(2)}</strong>
+          </div>
+        ` : ""}
         <div style="text-align:right;">
-          <span style="font-size:11px; color:var(--text-muted); font-weight:800; display:block;">POR LIQUIDAR (TERMINADOS)</span>
-          <strong style="font-family:'JetBrains Mono',monospace; font-size:26px; font-weight:900; color:#16a34a;">$${totalEarnedPending.toFixed(2)}</strong>
+          <span style="font-size:11px; color:var(--text-muted); font-weight:800; display:block;">${activeAdvances > 0 ? "SALDO NETO A COBRAR" : "POR LIQUIDAR (TERMINADOS)"}</span>
+          <strong style="font-family:'JetBrains Mono',monospace; font-size:26px; font-weight:900; color:#16a34a;">$${(activeAdvances > 0 ? netBalance : totalEarnedPending).toFixed(2)}</strong>
         </div>
       </div>
     </div>
 
-    <div class="data-table-wrapper">
-      <table class="renacer-table">
-        <thead>
-          <tr>
-            <th>Troquel / Pieza</th>
-            <th>Trabajo Realizado</th>
-            <th>Fecha</th>
-            <th>Tiempo en Pieza</th>
-            <th>Estado</th>
-            <th>Comisión</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${
-            mySubs.length
-              ? mySubs
-                  .map((s) => {
-                    const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
-                    return `
-                      <tr>
-                        <td>
-                          ${renderClickableTroquelBadge(ord ? ord.id_orden : s.orden_id, "TROQUEL #")}
-                          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${ord ? `${escapeHtml(ord.datos_motor.marca)} ${escapeHtml(ord.datos_motor.modelo)}` : ""}</div>
-                        </td>
-                        <td>${escapeHtml(formatSubtaskDisplayLabel(s))}</td>
-                        <td>${formatDateHuman(s.fecha_terminado || (ord && ord.fecha_ingreso), false)}</td>
-                        <td><span data-live-subtask-id="${s.id_subtarea}">${formatLiveSubtaskTimer(s)}</span></td>
-                        <td>
-                          <span class="state-badge ${s.estado_subtarea === "terminado" ? "state-badge--done" : "state-badge--wait"}">${s.estado_subtarea.toUpperCase()}</span>
-                          ${s.comision_pagada ? `<span class="state-badge state-badge--done" style="margin-left:4px; font-size:10px;">LIQUIDADO</span>` : ""}
-                        </td>
-                        <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a;">$${Number(s.comision_base_tecnico).toFixed(2)}</td>
-                      </tr>
-                    `;
-                  })
-                  .join("")
-              : `<tr><td colspan="6" style="text-align:center; padding:20px; color:var(--text-muted);">Aún no tienes trabajos registrados en ejecución o terminados.</td></tr>`
-          }
-        </tbody>
-      </table>
-    </div>
-
-    <!-- SECCIÓN REAL DE HISTORIAL DE VOUCHERS Y LIQUIDACIONES DE NÓMINA SEMANAL (SIN FILAS DEMO) -->
-    <div style="margin-top:24px; background:var(--bg-card); border-radius:18px; padding:20px; border:1px solid var(--border-subtle);">
+    <!-- 2. HISTORIAL DE VOUCHERS Y LIQUIDACIONES DE NÓMINA SEMANAL -->
+    <div id="worker-earnings-vouchers-section" style="margin-bottom:20px; background:var(--bg-card); border-radius:18px; padding:20px; border:1px solid var(--border-subtle);">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
         <div>
           <span style="font-size:11px; font-weight:900; color:var(--renacer-gold); text-transform:uppercase;">
@@ -20222,6 +20390,60 @@ function renderWorkerEarningsScreen() {
       ${renderUserVouchersHistorySectionHtml(currentUser.id_usuario, {
         allowDelete: currentUser.rol === "admin" || currentUser.rol === "jefe_taller"
       })}
+    </div>
+
+    <!-- 3. HISTORIAL DE TAREAS REALIZADAS -->
+    <div id="worker-earnings-tasks-section" style="background:var(--bg-card); border-radius:18px; padding:20px; border:1px solid var(--border-subtle);">
+      <div style="margin-bottom:12px;">
+        <span style="font-size:11px; font-weight:900; color:#38bdf8; text-transform:uppercase;">
+          <i class="fas fa-list-check"></i> DETALLE POR TROQUEL Y OPERACIÓN
+        </span>
+        <h3 style="font-size:17px; font-weight:900; margin-top:2px;">
+          Historial de Tareas (${mySubs.length})
+        </h3>
+      </div>
+
+      <div class="data-table-wrapper">
+        <table class="renacer-table">
+          <thead>
+            <tr>
+              <th>Troquel / Pieza</th>
+              <th>Trabajo Realizado</th>
+              <th>Fecha</th>
+              <th>Tiempo en Pieza</th>
+              <th>Estado</th>
+              <th>Comisión</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              mySubs.length
+                ? mySubs
+                    .map((s) => {
+                      const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
+                      return `
+                        <tr>
+                          <td>
+                            ${renderClickableTroquelBadge(ord ? ord.id_orden : s.orden_id, "TROQUEL #")}
+                            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${ord ? `${escapeHtml(ord.datos_motor.marca)} ${escapeHtml(ord.datos_motor.modelo)}` : ""}</div>
+                          </td>
+                          <td>${escapeHtml(formatSubtaskDisplayLabel(s))}</td>
+                          <td>${formatDateHuman(s.fecha_terminado || (ord && ord.fecha_ingreso), false)}</td>
+                          <td><span data-live-subtask-id="${s.id_subtarea}">${formatLiveSubtaskTimer(s)}</span></td>
+                          <td>
+                            <span class="state-badge ${s.estado_subtarea === "terminado" ? "state-badge--done" : "state-badge--wait"}">${s.estado_subtarea.toUpperCase()}</span>
+                            ${s.comision_pagada ? `<span class="state-badge state-badge--done" style="margin-left:4px; font-size:10px;">LIQUIDADO</span>` : ""}
+                          </td>
+                          <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a;">$${Number(s.comision_base_tecnico).toFixed(2)}</td>
+                        </tr>
+                      `;
+                    })
+                    .join("")
+                : `<tr><td colspan="6" style="text-align:center; padding:20px; color:var(--text-muted);">Aún no tienes trabajos registrados en ejecución o terminados.</td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
     </div>
   `;
 }
@@ -20680,13 +20902,17 @@ function renderCommissionsAndStaffScreen() {
             <div style="font-size:11px; color:var(--text-muted); margin-top:4px;">${activeDaysCount} día(s) activo(s)</div>
           </td>
           <td>
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-              <span><strong>${completedUnpaid.length}</strong> por liquidar · <strong>${inProgress.length}</strong> en mesa</span>
-              <button type="button" class="btn btn--ghost" style="padding:2px 7px; font-size:11px;" onclick="openWorkerCompletedJobsModal('${t.id_usuario}')" title="Ver detalle de trabajos realizados en el periodo">
-                <i class="fas fa-list-check"></i> ${completedInPeriod.length} en periodo
+            <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${completedUnpaid.length > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'por_liquidar')" title="Abrir Ficha de Trabajos Por Liquidar">
+                <i class="fas fa-hand-holding-dollar"></i> <strong>${completedUnpaid.length}</strong> por liquidar
+              </button>
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${inProgress.length > 0 ? "border-color:rgba(245,158,11,0.55); color:#f59e0b; background:rgba(245,158,11,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'en_mesa')" title="Abrir Ficha de Trabajos en Mesa (sin terminar)">
+                <i class="fas fa-hammer"></i> <strong>${inProgress.length}</strong> en mesa
+              </button>
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'periodo')" title="Abrir Ficha de Trabajos Realizados en el periodo">
+                <i class="fas fa-list-check"></i> <strong>${completedInPeriod.length}</strong> en periodo
               </button>
             </div>
-            <div style="margin-top:4px; display:flex; gap:4px; flex-wrap:wrap;">${troquelesBadges || '<span style="font-size:11px; color:var(--text-muted);">Sin piezas asignadas</span>'}</div>
           </td>
           <td style="font-family:'JetBrains Mono',monospace; font-weight:800;">
             ${formatMinutes(totalMinutes)}
@@ -20773,8 +20999,14 @@ function renderCommissionsAndStaffScreen() {
             <div style="font-size:11px; color:#38bdf8; font-weight:800; margin-top:4px;">Directo (Sin tiempos)</div>
           </td>
           <td>
-            <div>${detailSummaryText}${paidSubs.length > 0 ? ` <span style="font-size:11px; color:var(--text-muted);">· ${paidSubs.length} pagado(s)</span>` : ""}</div>
-            <div style="margin-top:4px; display:flex; gap:4px; flex-wrap:wrap;">${troquelesBadges || '<span style="font-size:11px; color:var(--text-muted);">Sin piezas enviadas</span>'}</div>
+            <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${unpaidSubs.length > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'por_liquidar')" title="Ver trabajos y repuestos pendientes por liquidar">
+                <i class="fas fa-hand-holding-dollar"></i> ${detailSummaryText}
+              </button>
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'periodo')" title="Ver historial completo de trabajos enviados al aliado">
+                <i class="fas fa-list-check"></i> <strong>${subs.length}</strong> en historial${paidSubs.length > 0 ? ` (${paidSubs.length} pagado/s)` : ""}
+              </button>
+            </div>
           </td>
           <td>
             <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:${netToPay > 0 ? "#16a34a" : "#38bdf8"};">
@@ -22467,13 +22699,15 @@ function payTechnicianWeeklyCommission(techId, amount) {
   openLiquidateWorkerModal(techId, amount);
 }
 
-function openWorkerCompletedJobsModal(techId) {
+function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
   const tech = db.usuarios.find((u) => u.id_usuario === techId);
   if (!tech) return;
 
+  const isExt = isExternalUser(tech);
+  const mode = ["por_liquidar", "en_mesa", "periodo"].includes(filterMode) ? filterMode : "periodo";
   const subs = db.subtareas.filter((s) => s.tecnico_id === techId);
-  
-  // Filtrar por rango de fechas de la barra superior si están definidos
+
+  // Filtrar por rango de fechas de la barra superior si están definidos (para la vista "en periodo")
   const subsInPeriod = subs.filter((s) => {
     const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
     const orderDate = ord ? cleanDateISO(ord.fecha_ingreso) : "";
@@ -22482,29 +22716,89 @@ function openWorkerCompletedJobsModal(techId) {
     return true;
   });
 
-  const completedSubs = subsInPeriod.filter((s) => s.estado_subtarea === "terminado");
-  const unpaidTotal = completedSubs
-    .filter((s) => !s.comision_pagada)
-    .reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
-  const paidTotal = completedSubs
+  const porLiquidarSubs = isExt
+    ? subs.filter((s) => !s.comision_pagada)
+    : subs.filter((s) => s.estado_subtarea === "terminado" && !s.comision_pagada);
+  const enMesaSubs = isExt
+    ? []
+    : subs.filter((s) => s.estado_subtarea !== "terminado");
+  const completedInPeriodSubs = isExt
+    ? subsInPeriod
+    : subsInPeriod.filter((s) => s.estado_subtarea === "terminado");
+
+  const activeList =
+    mode === "por_liquidar"
+      ? porLiquidarSubs
+      : mode === "en_mesa"
+      ? enMesaSubs
+      : completedInPeriodSubs;
+
+  const unpaidTotal = porLiquidarSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+  const inMesaTotal = enMesaSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+  const paidTotal = completedInPeriodSubs
     .filter((s) => s.comision_pagada)
     .reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
-  const totalMinutes = completedSubs.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
+  const totalMinutes = activeList.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
 
-  const filterPeriodLabel = (dateFilterFrom || dateFilterTo)
-    ? `Periodo: ${dateFilterFrom || "Inicio"} al ${dateFilterTo || "Hoy"}`
-    : "Histórico Completo";
+  const modalTitle =
+    mode === "por_liquidar"
+      ? `Ficha de Trabajos Por Liquidar — ${tech.nombre}`
+      : mode === "en_mesa"
+      ? `Ficha de Trabajos en Mesa — ${tech.nombre}`
+      : `Ficha de Trabajos Realizados — ${tech.nombre}`;
 
-  const rowsHtml = completedSubs.length
-    ? completedSubs
+  const modalIcon =
+    mode === "por_liquidar"
+      ? "fa-hand-holding-dollar"
+      : mode === "en_mesa"
+      ? "fa-hammer"
+      : "fa-list-check";
+
+  const filterPeriodLabel =
+    mode === "por_liquidar"
+      ? "Trabajos terminados pendientes de pago / liquidación"
+      : mode === "en_mesa"
+      ? "Trabajos activos en mesa (pendientes, en proceso o pausados)"
+      : (dateFilterFrom || dateFilterTo)
+      ? `Periodo: ${dateFilterFrom || "Inicio"} al ${dateFilterTo || "Hoy"}`
+      : "Histórico Completo";
+
+  const emptyMessage =
+    mode === "por_liquidar"
+      ? "No hay trabajos pendientes por liquidar para este perfil."
+      : mode === "en_mesa"
+      ? "Este trabajador no tiene trabajos pendientes en mesa actualmente."
+      : "No hay trabajos completados registrados en este periodo.";
+
+  const renderStatusBadge = (s) => {
+    if (isExt || s.estado_subtarea === "terminado") {
+      return s.comision_pagada
+        ? `<span class="state-badge state-badge--done" style="font-size:10.5px;"><i class="fas fa-check-double"></i> Liquidada</span>`
+        : `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-clock"></i> Por Liquidar</span>`;
+    }
+    if (s.estado_subtarea === "empezado") {
+      return `<span class="state-badge state-badge--exec" style="font-size:10.5px;"><i class="fas fa-wrench"></i> En Proceso</span>`;
+    }
+    if (s.estado_subtarea === "pausado") {
+      return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-pause-circle"></i> Pausado</span>`;
+    }
+    return `<span class="state-badge state-badge--diag" style="font-size:10.5px;"><i class="fas fa-hourglass-start"></i> Sin Iniciar</span>`;
+  };
+
+  const rowsHtml = activeList.length
+    ? activeList
         .map((s) => {
           const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
-          const troquelCode = ord ? ord.codigo_troquel : s.orden_id;
+          const troquelCode = ord ? ord.codigo_troquel : (s.codigo_troquel || s.orden_id);
           const motorInfo = ord ? `${ord.datos_motor.marca} ${ord.datos_motor.modelo} (${ord.datos_motor.tipo_pieza})` : "Motor N/A";
           const clientName = ord ? ord.nombre_cliente : "Cliente N/A";
           const photoThumb = ord && ord.galeria_fotos_pieza && ord.galeria_fotos_pieza[0]
             ? `<img src="${ord.galeria_fotos_pieza[0]}" style="width:36px; height:36px; border-radius:6px; object-fit:cover; margin-right:8px;" />`
             : "";
+          const timeText =
+            s.estado_subtarea === "empezado"
+              ? formatLiveSubtaskTimer(s)
+              : formatMinutes(s.minutos_acumulados || 0);
 
           return `
             <tr>
@@ -22513,54 +22807,76 @@ function openWorkerCompletedJobsModal(techId) {
                   ${photoThumb}
                   <div>
                     <button type="button" class="btn-troquel-clickable" style="font-size:11px; padding:2px 7px;" onclick="quickViewOrderDetails('${ord ? ord.id_orden : s.orden_id}')" title="Inspeccionar ficha técnica">
-                      <i class="fas fa-barcode"></i> TROQUEL #${troquelCode}
+                      <i class="fas fa-barcode"></i> TROQUEL #${escapeHtml(troquelCode)}
                     </button>
-                    <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${clientName}</div>
+                    <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${escapeHtml(clientName)}</div>
                   </div>
                 </div>
               </td>
               <td>
-                <div style="font-weight:700; font-size:12.5px;">${s.descripcion_servicio}</div>
-                <div style="font-size:11px; color:var(--text-muted);">${motorInfo}</div>
+                <div style="font-weight:700; font-size:12.5px;">${escapeHtml(formatSubtaskDisplayLabel(s))}</div>
+                <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(motorInfo)}</div>
               </td>
               <td style="font-family:'JetBrains Mono',monospace; font-weight:800; font-size:12px;">
-                ⏱️ ${formatMinutes(s.minutos_acumulados || 0)}
+                <i class="fas fa-stopwatch" style="opacity:0.75;"></i> ${timeText}
               </td>
-              <td style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:13.5px; color:#16a34a;">
+              <td style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:13.5px; color:${s.estado_subtarea === "terminado" || isExt ? "#16a34a" : "#f59e0b"};">
                 $${Number(s.comision_base_tecnico || 0).toFixed(2)}
               </td>
               <td>
-                ${
-                  s.comision_pagada
-                    ? `<span class="state-badge state-badge--done" style="font-size:10.5px;"><i class="fas fa-check-double"></i> Liquidada</span>`
-                    : `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-clock"></i> Pendiente</span>`
-                }
+                ${renderStatusBadge(s)}
               </td>
             </tr>
           `;
         })
         .join("")
-    : `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-muted);">No hay trabajos completados registrados en este periodo.</td></tr>`;
+    : `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-muted);">${emptyMessage}</td></tr>`;
+
+  const filterTabsHtml = `
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+      <button type="button" class="btn ${mode === "por_liquidar" ? "btn--success" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'por_liquidar')">
+        <i class="fas fa-hand-holding-dollar"></i> Por Liquidar (${porLiquidarSubs.length})
+      </button>
+      ${!isExt ? `
+        <button type="button" class="btn ${mode === "en_mesa" ? "btn--warning" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'en_mesa')">
+          <i class="fas fa-hammer"></i> En Mesa (${enMesaSubs.length})
+        </button>
+      ` : ""}
+      <button type="button" class="btn ${mode === "periodo" ? "btn--primary" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'periodo')">
+        <i class="fas fa-list-check"></i> ${isExt ? "Historial Completo" : "En Período"} (${completedInPeriodSubs.length})
+      </button>
+    </div>
+  `;
 
   openModal({
-    title: `Ficha de Trabajos Realizados — ${tech.nombre}`,
-    icon: "fa-list-check",
+    title: modalTitle,
+    icon: modalIcon,
     wide: true,
     body: `
+      ${filterTabsHtml}
+
       <div style="display:flex; justify-content:space-between; align-items:center; background:var(--bg-input); padding:10px 16px; border-radius:12px; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
         <div>
-          <div style="font-weight:800; font-size:14px;">${tech.nombre} (${tech.especialidad})</div>
+          <div style="font-weight:800; font-size:14px;">${escapeHtml(tech.nombre)}${tech.especialidad ? ` (${escapeHtml(tech.especialidad)})` : ""}</div>
           <div style="font-size:12px; color:var(--text-muted);"><i class="fas fa-calendar-alt"></i> ${filterPeriodLabel}</div>
         </div>
         <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
-          <div>
-            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">TOTAL TIEMPO</span>
-            <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:15px;">${formatMinutes(totalMinutes)}</div>
-          </div>
+          ${!isExt ? `
+            <div>
+              <span style="font-size:11px; color:var(--text-muted); font-weight:700;">TOTAL TIEMPO</span>
+              <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:15px;">${formatMinutes(totalMinutes)}</div>
+            </div>
+          ` : ""}
           <div>
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">POR LIQUIDAR</span>
             <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:16px; color:#16a34a;">$${unpaidTotal.toFixed(2)}</div>
           </div>
+          ${!isExt && (inMesaTotal > 0 || mode === "en_mesa") ? `
+            <div>
+              <span style="font-size:11px; color:#f59e0b; font-weight:700;">EN MESA</span>
+              <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:15px; color:#f59e0b;">$${inMesaTotal.toFixed(2)}</div>
+            </div>
+          ` : ""}
           <div>
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">YA LIQUIDADO</span>
             <div style="font-family:'JetBrains Mono',monospace; font-weight:800; font-size:14px; color:var(--text-muted);">$${paidTotal.toFixed(2)}</div>
@@ -22568,22 +22884,24 @@ function openWorkerCompletedJobsModal(techId) {
         </div>
       </div>
 
-      <div class="form-section-box" style="margin-bottom:14px; background:rgba(2,132,199,0.06); border-color:#0284c7;">
-        <div class="form-section-title"><i class="fas fa-tasks"></i> Protocolo de Control de Salida de Piezas y Repuestos</div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:12px;">
-          <div><i class="fas fa-check" style="color:#22c55e;"></i> Todas las piezas rectificadas lavadas y desengrasadas</div>
-          <div><i class="fas fa-check" style="color:#22c55e;"></i> Repuestos viejos/reemplazados guardados para el cliente</div>
-          <div><i class="fas fa-check" style="color:#22c55e;"></i> Tolerancias dimensionales y rugosidad verificadas</div>
-          <div><i class="fas fa-check" style="color:#22c55e;"></i> Identificación de Troquel verificable en el metal</div>
+      ${mode !== "en_mesa" ? `
+        <div class="form-section-box" style="margin-bottom:14px; background:rgba(2,132,199,0.06); border-color:#0284c7;">
+          <div class="form-section-title"><i class="fas fa-tasks"></i> Protocolo de Control de Salida de Piezas y Repuestos</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:12px;">
+            <div><i class="fas fa-check" style="color:#22c55e;"></i> Todas las piezas rectificadas lavadas y desengrasadas</div>
+            <div><i class="fas fa-check" style="color:#22c55e;"></i> Repuestos viejos/reemplazados guardados para el cliente</div>
+            <div><i class="fas fa-check" style="color:#22c55e;"></i> Tolerancias dimensionales y rugosidad verificadas</div>
+            <div><i class="fas fa-check" style="color:#22c55e;"></i> Identificación de Troquel verificable en el metal</div>
+          </div>
         </div>
-      </div>
+      ` : ""}
 
       <div class="data-table-wrapper" style="max-height:360px; overflow-y:auto;">
         <table class="ar-excel-table">
           <thead>
             <tr>
               <th>Troquel / Cliente</th>
-              <th>Labor Realizada / Motor</th>
+              <th>${mode === "en_mesa" ? "Labor Asignada / Motor" : "Labor Realizada / Motor"}</th>
               <th>Tiempo Invertido</th>
               <th>Comisión Destajo</th>
               <th>Estado</th>
@@ -22598,8 +22916,8 @@ function openWorkerCompletedJobsModal(techId) {
     footer: `
       <button type="button" class="btn btn--ghost" onclick="closeModal()">Cerrar</button>
       ${
-        unpaidTotal > 0
-          ? `<button type="button" class="btn btn--success" onclick="closeModal(); openLiquidateWorkerModal('${tech.id_usuario}', ${unpaidTotal});">
+        unpaidTotal > 0 && mode !== "en_mesa"
+          ? `<button type="button" class="btn btn--success" onclick="closeModal(); ${isExt ? `openLiquidateExternalWorkshopModal('${tech.id_usuario}', ${unpaidTotal})` : `openLiquidateWorkerModal('${tech.id_usuario}', ${unpaidTotal})`};">
               <i class="fas fa-hand-holding-usd"></i> Proceder a Liquidar ($${unpaidTotal.toFixed(2)})
             </button>`
           : ""
@@ -26751,22 +27069,25 @@ function openEditCompleteOrderModal(orderId) {
   }
 
   const existingClientServices = getOrderClientServices(order);
+  const mappedInitialServices = existingClientServices.map((s) => {
+    const qty = Math.max(1, Number(s.cantidad) || 1);
+    const monto = Number(s.monto) || 0;
+    return {
+      id_item: s.id_item || ("SRV-" + Date.now() + "-" + Math.floor(Math.random() * 999)),
+      descripcion: s.descripcion || "",
+      por_unidad: Boolean(s.por_unidad || qty > 1),
+      unidad_label: s.unidad_label || "",
+      cantidad: qty,
+      precio_unitario: Number(s.precio_unitario !== undefined ? s.precio_unitario : monto / qty) || 0,
+      monto,
+      es_item_extra: Boolean(s.es_item_extra)
+    };
+  });
   tempEditOrderState = {
     orderId: order.id_orden,
-    services: existingClientServices.map((s) => {
-      const qty = Math.max(1, Number(s.cantidad) || 1);
-      const monto = Number(s.monto) || 0;
-      return {
-        id_item: s.id_item || ("SRV-" + Date.now() + "-" + Math.floor(Math.random() * 999)),
-        descripcion: s.descripcion || "",
-        por_unidad: Boolean(s.por_unidad || qty > 1),
-        unidad_label: s.unidad_label || "",
-        cantidad: qty,
-        precio_unitario: Number(s.precio_unitario !== undefined ? s.precio_unitario : monto / qty) || 0,
-        monto,
-        es_item_extra: Boolean(s.es_item_extra)
-      };
-    }),
+    initialServiceIds: mappedInitialServices.map((s) => String(s.id_item)),
+    initialServiceCount: mappedInitialServices.length,
+    services: mappedInitialServices,
     repuestos: Array.isArray(order.items_repuestos) ? JSON.parse(JSON.stringify(order.items_repuestos)) : [],
     comproRepuestosTaller: Boolean(order.repuestos_comprados_taller)
   };
@@ -27454,6 +27775,12 @@ function saveEditedCompleteOrder(orderId) {
   order.items_repuestos = tempEditOrderState.repuestos;
 
   // Guardar Servicios al Cliente (Lista A) SIN tocar ni borrar los trabajos de destajo asignados a técnicos en db.subtareas
+  const initialIdsSet = new Set(Array.isArray(tempEditOrderState.initialServiceIds) ? tempEditOrderState.initialServiceIds : []);
+  const initialSvcCount = Number(tempEditOrderState.initialServiceCount) || initialIdsSet.size;
+  const addedNewServiceInEdit =
+    tempEditOrderState.services.length > initialSvcCount ||
+    (initialIdsSet.size > 0 && tempEditOrderState.services.some((s) => !initialIdsSet.has(String(s.id_item || ""))));
+
   order.servicios_cliente = tempEditOrderState.services.map((s, idx) => {
     const qty = Math.max(1, Number(s.cantidad) || 1);
     const monto = Math.max(0, Number(s.monto ?? s.monto_servicio) || 0);
@@ -27469,6 +27796,24 @@ function saveEditedCompleteOrder(orderId) {
       es_item_extra: Boolean(s.es_item_extra)
     };
   });
+
+  // v51 AUTO-RETORNO INTELIGENTE A 4. SERVICIO AL AGREGAR NUEVO SERVICIO EN CALIDAD O ENTREGA:
+  // Si el cliente solicita un servicio adicional estando en 5. Calidad o 6. En Entrega,
+  // la orden regresa automáticamente a 4. Servicio para asignar/ejecutar sin marcar rechazo de calidad.
+  let autoReturnedForNewService = false;
+  if (
+    addedNewServiceInEdit &&
+    ["calidad", "control_calidad", "entrega", "entregado"].includes(order.estado_actual)
+  ) {
+    order.estado_actual = "servicio";
+    order.subestado_ejecucion = "pendiente";
+    order.qc_aprobado = false;
+    order.devuelto_calidad = false;
+    order.motivo_rechazo_qc = "";
+    order.stage_updated_at = nowTs;
+    order.updated_at = nowTs;
+    autoReturnedForNewService = true;
+  }
 
   // Actualizar troquel en los trabajos de destajo de esta orden (si cambió)
   db.subtareas.forEach((sub) => {
@@ -27487,7 +27832,7 @@ function saveEditedCompleteOrder(orderId) {
     autor_nombre: currentUser ? currentUser.nombre : "Sistema",
     autor_rol: currentUser ? currentUser.rol_label : "Administrador",
     tipo_evento: "modificacion",
-    mensaje: `Modificación completa guardada para Orden #${troquel}. Total: $${order.monto_total.toFixed(2)}.`,
+    mensaje: `Modificación completa guardada para Orden #${troquel}. Total: $${order.monto_total.toFixed(2)}.${autoReturnedForNewService ? ` Nuevo servicio agregado: orden regresada automáticamente de ${formatStageName(prevEstado)} a 4. Servicio para asignar en la Matriz de Destajo.` : ""}`,
     foto_adjunta_url: "",
     fecha_hora: getLocalIsoDateTime()
   });
@@ -27496,7 +27841,9 @@ function saveEditedCompleteOrder(orderId) {
   closeModal();
   renderApp();
   showToast(
-    shouldReopenSubs
+    autoReturnedForNewService
+      ? `Nuevo servicio agregado a Orden #${troquel}. Movida automáticamente a 4. Servicio para asignar en Matriz.`
+      : shouldReopenSubs
       ? `Orden #${troquel} actualizada y tareas reabiertas al técnico en 4. Servicio.`
       : `Orden #${troquel} actualizada correctamente.`
   );
