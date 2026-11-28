@@ -7681,6 +7681,123 @@ html[data-theme="light"] .worker-inline-photo-chip {
   border-color: rgba(56, 189, 248, 0.35);
 }
 
+/* v52: Rentabilidad por Ítems y Grupos / Metas */
+.profit-subview-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.profit-selector-card {
+  background: var(--bg-card);
+  border: 1.5px solid var(--gold-readable-bdr);
+  border-radius: 14px;
+  padding: 13px 15px;
+  margin-bottom: 12px;
+}
+.profit-groups-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.profit-group-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.profit-group-chip:hover {
+  border-color: var(--renacer-gold);
+  background: rgba(245, 223, 0, 0.12);
+}
+.profit-group-chip--saved {
+  border-color: rgba(2, 132, 199, 0.45);
+  background: rgba(2, 132, 199, 0.1);
+}
+.profit-group-chip.is-active {
+  background: #182254;
+  border-color: var(--renacer-gold);
+  color: #f5df00 !important;
+}
+.profit-group-chip.is-active * {
+  color: #f5df00 !important;
+}
+.profit-group-del {
+  background: rgba(220, 38, 38, 0.18);
+  color: #dc2626 !important;
+  border: none;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 900;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin-left: 2px;
+}
+.profit-group-chip.is-active .profit-group-del {
+  background: rgba(239, 68, 68, 0.35);
+  color: #fecaca !important;
+}
+.profit-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 7px;
+  max-height: 235px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.profit-picker-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-input);
+  cursor: pointer;
+  transition: all 0.14s ease;
+  user-select: none;
+}
+.profit-picker-item:hover {
+  border-color: var(--renacer-gold);
+}
+.profit-picker-item.is-checked {
+  border-color: #16a34a;
+  background: rgba(22, 163, 74, 0.1);
+}
+.profit-meta-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+.profit-meta-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+@media print {
+  .no-print-in-report {
+    display: none !important;
+  }
+}
+
 
 
 
