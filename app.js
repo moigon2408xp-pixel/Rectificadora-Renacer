@@ -68,7 +68,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.28.v51";
+const CURRENT_APP_VERSION = "2026.11.28.v52";
 
 /* ---------- Helpers Globales v49 (Saldos Iniciales, Adelantos Universales, Google Maps y Lista A->B) ---------- */
 function normalizeTextPlain(str) {
@@ -1785,7 +1785,9 @@ function prepareSheetsPayload(sourceDb) {
         inicio_activo_ts: activeStartTs,
         segundos_acumulados: savedSecs,
         updated_at: Number(s.updated_at) || 0,
-        qc_reset_ts: Number(s.qc_reset_ts) || 0
+        qc_reset_ts: Number(s.qc_reset_ts) || 0,
+        origen_servicio_cat_id: s.origen_servicio_cat_id || "",
+        origen_servicio_nombre: s.origen_servicio_nombre || ""
       }
     };
     return {
@@ -1929,6 +1931,7 @@ function prepareSheetsPayload(sourceDb) {
       bancos_cuentas: Array.isArray(d.config?.bancos_cuentas) && d.config.bancos_cuentas.length ? d.config.bancos_cuentas : undefined,
       bitacora_lecturas: d.config?.bitacora_lecturas && typeof d.config.bitacora_lecturas === "object" ? d.config.bitacora_lecturas : undefined,
       mapa_lista_a_b: Object.keys(mapaListaAB).length ? mapaListaAB : (d.config?.mapa_lista_a_b || undefined),
+      rentabilidad_grupos: Array.isArray(d.config?.rentabilidad_grupos) ? d.config.rentabilidad_grupos : undefined,
       migrations: d.config?.migrations || { javier_gerencia_v38: true },
       doc_template: d.config?.doc_template || {
         tipo_documento: "ORDEN Y PRESUPUESTO",
@@ -2416,6 +2419,8 @@ function hydrateDatabaseFromSheets(cloudData) {
       tiempo_neto_min: minVal,
       updated_at: Number(uMeta.updated_at) || 0,
       qc_reset_ts: Number(uMeta.qc_reset_ts) || 0,
+      origen_servicio_cat_id: String(uMeta.origen_servicio_cat_id || ""),
+      origen_servicio_nombre: String(uMeta.origen_servicio_nombre || ""),
       fecha_inicio: cleanDateISO(s.fecha_inicio, true),
       fecha_fin: cleanDateISO(s.fecha_fin || s.fecha_terminado, false),
       fecha_terminado: cleanDateISO(s.fecha_fin || s.fecha_terminado, false),
@@ -8540,10 +8545,15 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
     : (firstPay ? firstPay.metodo_label : "Saldado con Adelantos");
   const summaryRef = pagosDetalle.map((pd) => pd.referencia).filter(Boolean).join(" / ") || "Liquidación Semanal Gerencia";
 
-  // Crear y guardar Voucher oficial de nómina semanal (con desglose por orden y partida doble)
+  const linkedAdvancesList = (db.finanzas_movimientos || []).filter((m) =>
+    linkedIds.some((uid) => isAdvanceMovementForUser(m, uid))
+  );
+
+  // Crear y guardar Voucher oficial de nómina semanal (con desglose por orden, vales y partida doble)
   const voucher = createAndSavePayrollVoucher({
     user: p,
     subtasksPaid: paidPartnerSubs,
+    adelantosList: linkedAdvancesList,
     sueldoBase: baseUsed,
     totalComisiones: effectiveExtras,
     totalAdelantos: Number(totalAdelantos || 0),
@@ -13997,6 +14007,7 @@ function addCatalogServiceToTempOrder() {
   if (!item) return;
   tempNewOrderState.itemsPresupuesto.push({
     id_temp: "T-" + Date.now() + Math.random().toString(36).slice(2, 5),
+    id_cat: item.id_cat || "",
     descripcion: item.nombre,
     monto: Number(item.precio_sugerido),
     comision: Number(item.comision_sugerida)
@@ -14058,6 +14069,7 @@ function pickBudgetServiceFromDropdown(serviceId) {
   const unitPrice = Number(s.precio_sugerido) || 0;
   tempNewOrderState.itemsPresupuesto.push({
     id_temp: "T-" + Date.now() + Math.random().toString(36).slice(2, 5),
+    id_cat: s.id_cat || "",
     descripcion: s.nombre,
     por_unidad: Boolean(s.por_unidad),
     unidad_label: s.unidad_label || "",
@@ -14421,6 +14433,7 @@ function saveNewOrder(targetMode = false) {
     const itemUnitPrice = Number(it.precio_unitario !== undefined ? it.precio_unitario : itemTotal / itemQty) || 0;
     newOrder.servicios_cliente.push({
       id_item: `SRV-${cleanTroquel}-${idx + 1}-${Date.now().toString().slice(-3)}`,
+      id_cat: it.id_cat || "",
       descripcion: it.descripcion,
       por_unidad: Boolean(it.por_unidad || itemQty > 1),
       unidad_label: it.unidad_label || "",
@@ -15617,7 +15630,7 @@ function getExpectedListaBForOrder(order) {
       const w = destajoById.get(String(did));
       if (w && w.activo !== false && !seen.has(String(w.id_destajo))) {
         seen.add(String(w.id_destajo));
-        out.push({ work: w, sourceService: catMatch.nombre });
+        out.push({ work: w, sourceService: catMatch.nombre, sourceCatId: catMatch.id_cat || "" });
       }
     });
   });
@@ -15646,7 +15659,7 @@ function autoPopulateDestajoFromListaA(orderId) {
   );
   let added = 0;
 
-  expected.forEach(({ work }) => {
+  expected.forEach(({ work, sourceService, sourceCatId }) => {
     if (existingNorms.has(normalizeTextPlain(work.nombre))) return;
     let defaultTechId = null;
     let defaultTechName = "Sin asignar";
@@ -15679,7 +15692,9 @@ function autoPopulateDestajoFromListaA(orderId) {
       foto_terminado_url: "",
       fecha_terminado: work.es_outsourcing ? getLocalIsoDate() : null,
       comision_pagada: false,
-      auto_desde_lista_a: true
+      auto_desde_lista_a: true,
+      origen_servicio_cat_id: sourceCatId || "",
+      origen_servicio_nombre: sourceService || ""
     };
     enforceExternalSubtaskDirectState(newSub);
     tempAssignmentState.subtasks.push(newSub);
@@ -19658,6 +19673,56 @@ function groupSubtasksByOrderForVoucher(subtasks) {
   return Array.from(map.values());
 }
 
+function serializeAdvancesForVoucher(advList) {
+  return (Array.isArray(advList) ? advList : []).map((m) => ({
+    id_mov: String(m.id_mov || m.id_movimiento || ""),
+    fecha: cleanDateISO(m.fecha || "", false),
+    hora: String(m.hora || ""),
+    concepto: String(m.concepto || "Vale / Adelanto"),
+    categoria: String(m.categoria || "Adelanto / Vale"),
+    cuenta: String(m.cuenta || ""),
+    referencia: String(m.referencia || ""),
+    monto: Number(m.monto) || 0,
+    comprobante_foto: (m.comprobante_foto && !String(m.comprobante_foto).startsWith("data:")) ? String(m.comprobante_foto) : ""
+  }));
+}
+
+function isLedgerAdvanceOrValeMovement(m) {
+  if (!m || m.tipo !== "egreso") return false;
+  const ordId = String(m.orden_id || "").toUpperCase();
+  if (ordId === "ADELANTO") return true;
+  const cat = normalizeTextPlain(m.categoria || "");
+  return cat.includes("adelanto") || cat.includes("vale") || cat.includes("retiro de jefe");
+}
+
+function resolveVoucherAdvancesList(voucher) {
+  if (!voucher) return [];
+  if (voucher.es_prevoucher && voucher.usuario_id) {
+    const u = (db.usuarios || []).find((x) => x.id_usuario === voucher.usuario_id);
+    const scopeIds = u && isPartnerInManagementPayroll(u) ? getLinkedWorkshopUserIdsForPartner(u) : [voucher.usuario_id];
+    const liveList = getPendingUserAdvancesForIds(scopeIds).list || [];
+    if (liveList.length) return liveList;
+  }
+  const savedArr = Array.isArray(voucher.adelantos_detalle) ? voucher.adelantos_detalle : [];
+  if (savedArr.length) {
+    return savedArr.map((ad) => {
+      const movMatch = ad.id_mov
+        ? (db.finanzas_movimientos || []).find((m) => (m.id_mov || m.id_movimiento) === ad.id_mov)
+        : null;
+      return {
+        ...ad,
+        comprobante_foto: ad.comprobante_foto || (movMatch && movMatch.comprobante_foto) || ""
+      };
+    });
+  }
+  if (voucher.id_voucher && !voucher.es_prevoucher) {
+    return (db.finanzas_movimientos || []).filter(
+      (m) => m.voucher_id === voucher.id_voucher && isLedgerAdvanceOrValeMovement(m)
+    );
+  }
+  return [];
+}
+
 function buildLivePreVoucherForUser(userId) {
   const user = (db.usuarios || []).find((u) => u.id_usuario === userId);
   if (!user) return null;
@@ -19683,11 +19748,12 @@ function buildLivePreVoucherForUser(userId) {
     nombre_usuario: user.nombre,
     especialidad: user.especialidad || user.rol_label || "",
     tipo_perfil: isPartner ? "gerencia" : (user.es_externo || user.rol === "outsourcing" ? "outsourcing" : "tecnico"),
-    fecha_liquidacion: new Date().toISOString().slice(0, 10),
+    fecha_liquidacion: getLocalIsoDate(),
     periodo_label: `Semana Actual (${week.label})`,
     sueldo_base: sueldoBase,
     total_comisiones: totalComisiones,
     total_adelantos: totalAdelantos,
+    adelantos_detalle: serializeAdvancesForVoucher(advInfo.list),
     monto_pagado: montoPagado,
     tasa_bcv: Number(db.config?.tasaBcv) || 45.80,
     metodo_pago: "Pendiente de liquidación",
@@ -19706,6 +19772,7 @@ function buildLivePreVoucherForUser(userId) {
 function createAndSavePayrollVoucher({
   user,
   subtasksPaid = [],
+  adelantosList = [],
   sueldoBase = 0,
   totalComisiones = 0,
   totalAdelantos = 0,
@@ -19721,7 +19788,7 @@ function createAndSavePayrollVoucher({
 }) {
   if (!Array.isArray(db.vouchers_nomina)) db.vouchers_nomina = [];
   const week = getCurrentPayrollWeekRange();
-  const nowIso = new Date().toISOString().slice(0, 10);
+  const nowIso = getLocalIsoDate();
   const ordenesDetalle = groupSubtasksByOrderForVoucher(subtasksPaid);
   const safeMovIds = Array.isArray(movimientosIds) && movimientosIds.length
     ? movimientosIds.map((id) => String(id || "")).filter(Boolean)
@@ -19738,6 +19805,7 @@ function createAndSavePayrollVoucher({
     sueldo_base: Number(sueldoBase) || 0,
     total_comisiones: Number(totalComisiones) || 0,
     total_adelantos: Number(totalAdelantos) || 0,
+    adelantos_detalle: serializeAdvancesForVoucher(adelantosList),
     monto_pagado: Number(montoPagado) || 0,
     tasa_bcv: Number(db.config?.tasaBcv) || 45.80,
     metodo_pago: String(metodoPago || "efectivo"),
@@ -20115,6 +20183,55 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
         ${ordersBreakdownHtml}
       </div>
 
+      ${(() => {
+        const advList = resolveVoucherAdvancesList(voucher);
+        if (!advList.length && !(Number(voucher.total_adelantos) > 0)) return "";
+        const advTotalSum = advList.length
+          ? advList.reduce((acc, a) => acc + (Number(a.monto) || 0), 0)
+          : Number(voucher.total_adelantos || 0);
+        const advRows = advList.length
+          ? advList
+              .map((a) => {
+                const accObj = a.cuenta ? findBankAccountById(a.cuenta) : null;
+                const accLabel = accObj ? accObj.nombre : (a.cuenta || "-");
+                const pic = a.comprobante_foto || "";
+                const safePic = String(pic).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+                return `
+                  <tr>
+                    <td style="white-space:nowrap; font-size:11.5px;">${formatDateHuman(a.fecha, false)}${a.hora ? `<div style="font-size:10px; color:var(--text-muted);">${escapeHtml(a.hora)}</div>` : ""}</td>
+                    <td style="font-size:12px; font-weight:700;">${escapeHtml(a.concepto || "Vale / Adelanto")}${a.referencia && a.referencia !== "S/R" ? ` <span style="font-size:10.5px; color:var(--text-muted);">(Ref: ${escapeHtml(a.referencia)})</span>` : ""}</td>
+                    <td style="font-size:11.5px;">${escapeHtml(accLabel)}</td>
+                    <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#ef4444; text-align:right; white-space:nowrap;">-$${Number(a.monto || 0).toFixed(2)}</td>
+                    <td style="text-align:center;">${pic ? `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${safePic}', 'Soporte Vale — ${escapeHtml(voucher.nombre_usuario).replace(/'/g, "")}')" title="Ver foto del vale"><i class="fas fa-camera"></i></button>` : `<span style="font-size:10px; color:var(--text-muted);">-</span>`}</td>
+                  </tr>
+                `;
+              })
+              .join("")
+          : `<tr><td colspan="5" style="text-align:center; padding:10px; font-size:12px; color:var(--text-muted);">Adelantos acumulados descontados: -$${advTotalSum.toFixed(2)} (ver detalle en Libro Diario filtrando por persona).</td></tr>`;
+        return `
+          <div id="voucher-vales-breakdown-box" class="form-section-box" style="margin-bottom:14px; border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.05);">
+            <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; color:#d97706;">
+              <span><i class="fas fa-money-bill-transfer"></i> Desglose de Vales / Adelantos Descontados (${advList.length})</span>
+              <span style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#ef4444;">-$${advTotalSum.toFixed(2)}</span>
+            </div>
+            <div class="data-table-wrapper">
+              <table class="renacer-table" style="font-size:12px;">
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Concepto / Gasto del Vale</th>
+                    <th>Cuenta</th>
+                    <th style="text-align:right;">Monto</th>
+                    <th style="text-align:center;">Foto</th>
+                  </tr>
+                </thead>
+                <tbody>${advRows}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      })()}
+
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px;">
         <div class="form-section-box" style="margin-bottom:0;">
           <div class="form-section-title"><i class="fas fa-calculator"></i> Resumen de Liquidación</div>
@@ -20217,8 +20334,37 @@ function printPayrollVoucherDocument(voucherObj) {
           <div><strong>Fecha:</strong> ${formatDateHuman(v.fecha_liquidacion, false)} · <code>${escapeHtml(v.id_voucher)}</code></div>
         </div>
       </div>
-      <h3 style="margin:0 0 10px 0; font-size:13px; text-transform:uppercase; color:#0f1638;">Desglose Detallado por Orden (${ordenes.length} orden/es · ${Number(v.total_tareas) || 0} trabajo/s)</h3>
+      <h3 style="margin:0 0 10px 0; font-size:13px; text-transform:uppercase; color:#0f1638;">Desglose Detallado por Orden (${ordenes.length} orden/es · ${Number(v.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)} trabajo/s)</h3>
       ${rowsHtml}
+      ${(() => {
+        const advPrintList = resolveVoucherAdvancesList(v);
+        if (!advPrintList.length) return "";
+        const advRowsPrint = advPrintList
+          .map((a) => {
+            const accObj = a.cuenta ? findBankAccountById(a.cuenta) : null;
+            return `<tr>
+              <td style="border:1px solid #cbd5e1; padding:5px 8px; white-space:nowrap;">${formatDateHuman(a.fecha, false)}</td>
+              <td style="border:1px solid #cbd5e1; padding:5px 8px;">${escapeHtml(a.concepto || "Vale / Adelanto")}</td>
+              <td style="border:1px solid #cbd5e1; padding:5px 8px;">${escapeHtml(accObj ? accObj.nombre : (a.cuenta || "-"))}</td>
+              <td style="border:1px solid #cbd5e1; padding:5px 8px; text-align:right; font-weight:700; color:#dc2626;">-$${Number(a.monto || 0).toFixed(2)}</td>
+            </tr>`;
+          })
+          .join("");
+        return `
+          <h3 style="margin:14px 0 8px 0; font-size:13px; text-transform:uppercase; color:#b45309;">Desglose de Vales / Adelantos Descontados (${advPrintList.length})</h3>
+          <table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:12px;">
+            <thead>
+              <tr style="background:#fef3c7;">
+                <th style="border:1px solid #cbd5e1; padding:6px 8px; text-align:left;">Fecha</th>
+                <th style="border:1px solid #cbd5e1; padding:6px 8px; text-align:left;">Concepto / Detalle</th>
+                <th style="border:1px solid #cbd5e1; padding:6px 8px; text-align:left;">Cuenta</th>
+                <th style="border:1px solid #cbd5e1; padding:6px 8px; text-align:right;">Monto</th>
+              </tr>
+            </thead>
+            <tbody>${advRowsPrint}</tbody>
+          </table>
+        `;
+      })()}
       <div class="tot">
         ${Number(v.sueldo_base) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${Number(v.sueldo_base).toFixed(2)}</strong></div>` : ""}
         <div style="display:flex; justify-content:space-between;"><span>Total Destajo / Comisiones:</span><strong>+$${Number(v.total_comisiones || 0).toFixed(2)}</strong></div>
@@ -22069,6 +22215,7 @@ function confirmLiquidateExternalWorkshop(workshopId) {
   const voucher = createAndSavePayrollVoucher({
     user: ws,
     subtasksPaid: pendingSubs,
+    adelantosList: advInfo.list || [],
     sueldoBase: 0,
     totalComisiones: brutoSubs > 0 ? brutoSubs : (amount + advInfo.total),
     totalAdelantos: advInfo.total,
@@ -22627,6 +22774,7 @@ function confirmWorkerLiquidation(techId) {
   const voucher = createAndSavePayrollVoucher({
     user: tech,
     subtasksPaid: subsToPay,
+    adelantosList: advInfo.list || [],
     sueldoBase: 0,
     totalComisiones: brutoSubs > 0 ? brutoSubs : (amount + advInfo.total),
     totalAdelantos: advInfo.total,
@@ -23880,6 +24028,7 @@ function deleteAttendanceRecord(asistId) {
    LIBRO DIARIO DE INGRESOS, GASTOS, TRANSFERENCIAS, CATEGORÍAS EDITABLES Y FLUJO DE CAJA (v45)
    ============================================================================ */
 let ledgerClientFilter = "all";
+let ledgerStaffFilter = "all";
 let ledgerTypeFilter = "all"; // 'all' | 'ingreso' | 'egreso' | 'transferencia'
 let ledgerAccountFilter = "all";
 let ledgerCategoryFilter = "all";
@@ -24029,43 +24178,8 @@ function formatLedgerConceptClean(raw) {
   return txt.replace(/\s{2,}/g, " ").trim();
 }
 
-function renderFinancesLedgerScreen() {
+function getLedgerFilteredMovements() {
   const allMovs = Array.isArray(db.finanzas_movimientos) ? db.finanzas_movimientos : [];
-  const hasDateFilter = Boolean(ledgerDateFrom || ledgerDateTo);
-  const weekRange = getCurrentPayrollWeekRange();
-  const isWeekActive = isLedgerCurrentWeekActive();
-
-  // KPIs de Ingresos y Egresos Operativos: respetan filtro de fecha cuando está activo, excluyen Transferencias internas
-  const kpiPool = hasDateFilter
-    ? allMovs.filter((m) => {
-        const d = cleanDateISO(m.fecha);
-        if (ledgerDateFrom && d < ledgerDateFrom) return false;
-        if (ledgerDateTo && d > ledgerDateTo) return false;
-        return true;
-      })
-    : allMovs;
-
-  const ingresos = kpiPool
-    .filter((m) => m.tipo === "ingreso" && !isNonOperatingMovement(m))
-    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
-
-  const egresos = kpiPool
-    .filter((m) => m.tipo === "egreso" && !isNonOperatingMovement(m))
-    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
-
-  // Saldos líquidos reales SIEMPRE globales acumulados (jamás alterados por filtros de fecha)
-  const balances = getBalancesPorCuenta();
-  const utilidadNeta = balances.totalLiquido;
-  const cuentasPorCobrar = Number(
-    (
-      db.ordenes
-        .filter((o) => o.estado_actual !== "anulado")
-        .reduce((acc, o) => acc + (Number(o.saldo_pendiente) || 0), 0) +
-      getTotalManualReceivablesPending()
-    ).toFixed(2)
-  );
-
-  // Filtrado compuesto avanzado
   let filteredMovs = allMovs.slice();
 
   if (ledgerTypeFilter === "transferencia") {
@@ -24106,6 +24220,22 @@ function renderFinancesLedgerScreen() {
     });
   }
 
+  if (ledgerStaffFilter === "__ALL_VALES__") {
+    filteredMovs = filteredMovs.filter((m) => isLedgerAdvanceOrValeMovement(m));
+  } else if (ledgerStaffFilter !== "all") {
+    const staffUser = (db.usuarios || []).find((u) => u.id_usuario === ledgerStaffFilter);
+    const scopeIds = getWorkerPanelScopeIds(ledgerStaffFilter);
+    const baseName = staffUser ? normalizePersonBaseName(staffUser.nombre) : "";
+    const exactNorm = staffUser ? normalizeTextPlain(staffUser.nombre) : "";
+    filteredMovs = filteredMovs.filter((m) => {
+      if (m.usuario_id && scopeIds.includes(m.usuario_id)) return true;
+      const blob = normalizeTextPlain(`${m.concepto || ""} ${m.categoria || ""}`);
+      if (baseName.length >= 5 && blob.includes(baseName)) return true;
+      if (exactNorm.length >= 5 && blob.includes(exactNorm)) return true;
+      return false;
+    });
+  }
+
   if (ledgerDateFrom) {
     filteredMovs = filteredMovs.filter((m) => cleanDateISO(m.fecha) >= ledgerDateFrom);
   }
@@ -24113,8 +24243,195 @@ function renderFinancesLedgerScreen() {
     filteredMovs = filteredMovs.filter((m) => cleanDateISO(m.fecha) <= ledgerDateTo);
   }
 
-  // ORDEN ESTRICTO POR FECHA EN EL LIBRO DIARIO (v47): nunca desordenado por orden de carga
   filteredMovs.sort((a, b) => compareFinanceMovementsByDate(a, b, ledgerSortOrder));
+  return filteredMovs;
+}
+
+function buildLedgerStaffFilterOptionsHtml() {
+  const users = (db.usuarios || []).filter((u) => u && u.activo !== false);
+  const partners = users.filter((u) => !isExternalUser(u) && isPartnerInManagementPayroll(u));
+  const linkedTechIds = new Set();
+  partners.forEach((p) => {
+    getLinkedWorkshopUserIdsForPartner(p).forEach((id) => {
+      if (id !== p.id_usuario) linkedTechIds.add(id);
+    });
+  });
+  const techs = users.filter((u) => !isExternalUser(u) && !isPartnerInManagementPayroll(u) && !linkedTechIds.has(u.id_usuario));
+  const externals = users.filter((u) => isExternalUser(u));
+
+  let html = `<option value="all" ${ledgerStaffFilter === "all" ? "selected" : ""}>Todo el Personal (Vales / Nómina)</option>`;
+  html += `<option value="__ALL_VALES__" ${ledgerStaffFilter === "__ALL_VALES__" ? "selected" : ""}>Solo Todos los Vales y Adelantos</option>`;
+  if (partners.length) {
+    html += `<optgroup label="Gerencia / Administrativo">`;
+    partners.forEach((u) => {
+      html += `<option value="${u.id_usuario}" ${ledgerStaffFilter === u.id_usuario ? "selected" : ""}>${escapeHtml(u.nombre)}</option>`;
+    });
+    html += `</optgroup>`;
+  }
+  if (techs.length) {
+    html += `<optgroup label="Personal Técnico">`;
+    techs.forEach((u) => {
+      html += `<option value="${u.id_usuario}" ${ledgerStaffFilter === u.id_usuario ? "selected" : ""}>${escapeHtml(u.nombre)}</option>`;
+    });
+    html += `</optgroup>`;
+  }
+  if (externals.length) {
+    html += `<optgroup label="Talleres Aliados / Externos">`;
+    externals.forEach((u) => {
+      html += `<option value="${u.id_usuario}" ${ledgerStaffFilter === u.id_usuario ? "selected" : ""}>${escapeHtml(u.nombre)}</option>`;
+    });
+    html += `</optgroup>`;
+  }
+  return html;
+}
+
+function printFilteredLedgerExtract() {
+  const rows = getLedgerFilteredMovements();
+  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const activeLabels = [];
+  if (ledgerStaffFilter === "__ALL_VALES__") {
+    activeLabels.push("Personal: Solo Vales y Adelantos");
+  } else if (ledgerStaffFilter !== "all") {
+    const su = (db.usuarios || []).find((u) => u.id_usuario === ledgerStaffFilter);
+    activeLabels.push(`Persona: ${su ? su.nombre : ledgerStaffFilter}`);
+  }
+  if (ledgerTypeFilter !== "all") activeLabels.push(`Tipo: ${ledgerTypeFilter.toUpperCase()}`);
+  if (ledgerAccountFilter !== "all") {
+    const ba = findBankAccountById(ledgerAccountFilter);
+    activeLabels.push(`Cuenta: ${ba ? ba.nombre : ledgerAccountFilter}`);
+  }
+  if (ledgerCategoryFilter !== "all") activeLabels.push(`Categoría: ${ledgerCategoryFilter}`);
+  if (ledgerClientFilter !== "all") {
+    const cl = (db.clientes || []).find((c) => c.id_cliente === ledgerClientFilter);
+    activeLabels.push(`Cliente: ${cl ? (cl.nombre_completo || cl.nombre_cliente) : ledgerClientFilter}`);
+  }
+  if (ledgerDateFrom || ledgerDateTo) {
+    activeLabels.push(`Fechas: ${ledgerDateFrom ? formatDateHuman(ledgerDateFrom, false) : "Inicio"} al ${ledgerDateTo ? formatDateHuman(ledgerDateTo, false) : "Hoy"}`);
+  }
+  const filterSubtitle = activeLabels.length ? activeLabels.join(" · ") : "Todos los movimientos registrados";
+
+  const sumIng = rows.filter((m) => m.tipo === "ingreso" && !isNonOperatingMovement(m)).reduce((a, m) => a + (Number(m.monto) || 0), 0);
+  const sumEgr = rows.filter((m) => m.tipo === "egreso" && !isNonOperatingMovement(m)).reduce((a, m) => a + (Number(m.monto) || 0), 0);
+  const sumVales = rows.filter((m) => isLedgerAdvanceOrValeMovement(m)).reduce((a, m) => a + (Number(m.monto) || 0), 0);
+  const netVal = Number((sumIng - sumEgr).toFixed(2));
+  const netBs = Math.abs(netVal) * tasaBcv;
+
+  const tableRowsHtml = rows.length
+    ? rows
+        .map((m) => {
+          const isIng = m.tipo === "ingreso";
+          const isTrf = isTransferMovement(m);
+          const isInit = isInitialBalanceMovement(m);
+          const cId = m.cuenta || ((m.metodo === "pago_movil" || m.metodo === "transferencia") ? "mercantil" : "efectivo");
+          const bObj = findBankAccountById(cId);
+          const tipoTxt = isTrf ? (isIng ? "TRF +" : "TRF -") : isInit ? "SALDO INI" : (isIng ? "INGRESO" : "EGRESO");
+          const amtColor = isTrf || isInit ? "#0369a1" : (isIng ? "#15803d" : "#b91c1c");
+          return `
+            <tr>
+              <td style="white-space:nowrap;">${formatDateHuman(m.fecha, false)}${m.hora ? `<br/><small style="color:#64748b;">${escapeHtml(m.hora)}</small>` : ""}</td>
+              <td style="font-weight:700; white-space:nowrap;">${tipoTxt}</td>
+              <td>
+                <div style="font-weight:700;">${escapeHtml(formatLedgerConceptClean(m.concepto))}</div>
+                <div style="font-size:11px; color:#475569;">${escapeHtml(m.categoria || "General")}${m.referencia && m.referencia !== "S/R" ? ` · Ref: ${escapeHtml(m.referencia)}` : ""}</div>
+              </td>
+              <td style="white-space:nowrap;">${escapeHtml(bObj ? bObj.nombre : cId)}</td>
+              <td style="text-align:right; font-family:monospace; font-weight:800; color:${amtColor}; white-space:nowrap;">${isIng ? "+" : "-"}$${Number(m.monto || 0).toFixed(2)}</td>
+            </tr>
+          `;
+        })
+        .join("")
+    : `<tr><td colspan="5" style="text-align:center; padding:18px; color:#64748b;">No hay movimientos con los filtros actuales.</td></tr>`;
+
+  const htmlDoc = `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">
+    <title>Extracto Libro Diario — Rectificadora Renacer</title>
+    <style>
+      body { font-family: 'Segoe UI', Arial, sans-serif; color:#0f172a; margin:20px; font-size:12.5px; }
+      .top { display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid #0f1638; padding-bottom:8px; margin-bottom:12px; gap:12px; flex-wrap:wrap; }
+      .filters { background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px 12px; margin-bottom:12px; font-size:12px; }
+      .summary { display:flex; gap:16px; flex-wrap:wrap; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:8px 12px; margin-bottom:12px; font-size:12px; }
+      table { width:100%; border-collapse:collapse; }
+      th, td { border:1px solid #cbd5e1; padding:6px 8px; text-align:left; vertical-align:top; }
+      th { background:#0f1638; color:#fff; font-size:11.5px; text-transform:uppercase; }
+      @media print { .no-print { display:none !important; } body { margin:10px; } }
+    </style></head><body>
+      <div class="top">
+        <div>
+          <div style="font-size:17px; font-weight:900; color:#0f1638;">RECTIFICADORA RENACER — EXTRACTO DE LIBRO DIARIO</div>
+          <div style="font-size:11px; color:#475569;">Generado el ${formatDateHuman(getLocalIsoDate(), false)} · ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
+        </div>
+        <div class="no-print">
+          <button type="button" onclick="window.print()" style="padding:7px 14px; font-weight:800; background:#0f1638; color:#fff; border:none; border-radius:7px; cursor:pointer;">Imprimir / Guardar PDF</button>
+        </div>
+      </div>
+      <div class="filters"><strong>Filtro aplicado:</strong> ${escapeHtml(filterSubtitle)}</div>
+      <div class="summary">
+        <span><strong>Movimientos:</strong> ${rows.length}</span>
+        ${sumIng > 0 ? `<span><strong>Ingresos:</strong> <strong style="color:#15803d;">+$${sumIng.toFixed(2)}</strong></span>` : ""}
+        <span><strong>Egresos:</strong> <strong style="color:#b91c1c;">-$${sumEgr.toFixed(2)}</strong></span>
+        ${sumVales > 0 ? `<span><strong>Vales / Adelantos:</strong> <strong style="color:#b45309;">-$${sumVales.toFixed(2)}</strong></span>` : ""}
+        <span><strong>Neto Extracto:</strong> <strong>${netVal >= 0 ? "+" : "-"}$${Math.abs(netVal).toFixed(2)}</strong> (≈ Bs. ${netBs.toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} a BCV € ${tasaBcv.toFixed(2)})</span>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Fecha</th><th>Tipo</th><th>Concepto / Categoría</th><th>Cuenta</th><th style="text-align:right;">Monto ($)</th></tr>
+        </thead>
+        <tbody>${tableRowsHtml}</tbody>
+      </table>
+      <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 300); };</script>
+    </body></html>`;
+
+  const win = window.open("", "_blank");
+  if (!win) {
+    showToast("Permite las ventanas emergentes para imprimir o guardar el extracto en PDF.", "warning");
+    return htmlDoc;
+  }
+  win.document.write(htmlDoc);
+  win.document.close();
+  return htmlDoc;
+}
+
+function renderFinancesLedgerScreen() {
+  const allMovs = Array.isArray(db.finanzas_movimientos) ? db.finanzas_movimientos : [];
+  const hasDateFilter = Boolean(ledgerDateFrom || ledgerDateTo);
+  const weekRange = getCurrentPayrollWeekRange();
+  const isWeekActive = isLedgerCurrentWeekActive();
+
+  // KPIs de Ingresos y Egresos Operativos: respetan filtro de fecha cuando está activo, excluyen Transferencias internas
+  const kpiPool = hasDateFilter
+    ? allMovs.filter((m) => {
+        const d = cleanDateISO(m.fecha);
+        if (ledgerDateFrom && d < ledgerDateFrom) return false;
+        if (ledgerDateTo && d > ledgerDateTo) return false;
+        return true;
+      })
+    : allMovs;
+
+  const ingresos = kpiPool
+    .filter((m) => m.tipo === "ingreso" && !isNonOperatingMovement(m))
+    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+  const egresos = kpiPool
+    .filter((m) => m.tipo === "egreso" && !isNonOperatingMovement(m))
+    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+
+  // Saldos líquidos reales SIEMPRE globales acumulados (jamás alterados por filtros de fecha)
+  const balances = getBalancesPorCuenta();
+  const utilidadNeta = balances.totalLiquido;
+  const cuentasPorCobrar = Number(
+    (
+      db.ordenes
+        .filter((o) => o.estado_actual !== "anulado")
+        .reduce((acc, o) => acc + (Number(o.saldo_pendiente) || 0), 0) +
+      getTotalManualReceivablesPending()
+    ).toFixed(2)
+  );
+
+  // Filtrado compuesto avanzado (incluyendo Filtro por Persona / Personal — v51)
+  const filteredMovs = getLedgerFilteredMovements();
+  const staffFilterOptions = buildLedgerStaffFilterOptionsHtml();
+  const filteredValesSum = filteredMovs
+    .filter((m) => isLedgerAdvanceOrValeMovement(m))
+    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
 
   const filteredIngresosOp = filteredMovs
     .filter((m) => m.tipo === "ingreso" && !isNonOperatingMovement(m))
@@ -24290,6 +24607,7 @@ function renderFinancesLedgerScreen() {
     ledgerAccountFilter !== "all" ||
     ledgerCategoryFilter !== "all" ||
     ledgerClientFilter !== "all" ||
+    ledgerStaffFilter !== "all" ||
     ledgerDateFrom ||
     ledgerDateTo
   );
@@ -24421,6 +24739,15 @@ function renderFinancesLedgerScreen() {
         </select>
 
         <select
+          id="ledger-staff-filter"
+          style="padding:6px 10px; border-radius:8px; border:1.5px solid ${ledgerStaffFilter !== "all" ? "var(--renacer-gold)" : "var(--border-color)"}; background:var(--bg-input); color:var(--text-main); font-size:11.5px; font-weight:800;"
+          onchange="setLedgerFilter('staff', this.value)"
+          title="Filtrar vales, adelantos y liquidaciones por trabajador, socio o aliado externo"
+        >
+          ${staffFilterOptions}
+        </select>
+
+        <select
           style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-input); color:var(--text-main); font-size:11.5px; font-weight:700;"
           onchange="setLedgerFilter('client', this.value)"
         >
@@ -24465,6 +24792,17 @@ function renderFinancesLedgerScreen() {
           ${ledgerSortOrder === "asc" ? "Fecha: Antiguos ↑" : "Fecha: Recientes ↓"}
         </button>
 
+        <button
+          type="button"
+          id="btn-ledger-print-extract"
+          class="btn btn--gold btn--xs"
+          onclick="printFilteredLedgerExtract()"
+          style="padding:6px 10px; font-size:11.5px; font-weight:900;"
+          title="Imprimir o guardar en PDF exactamente la vista filtrada actual del Libro Diario"
+        >
+          <i class="fas fa-print"></i> Imprimir / PDF Extracto
+        </button>
+
         ${
           hasAnyFilter
             ? `<button type="button" class="btn btn--ghost" style="padding:4px 8px; font-size:11px;" onclick="resetLedgerFilters()" title="Limpiar filtros"><i class="fas fa-undo"></i> Limpiar</button>`
@@ -24481,6 +24819,7 @@ function renderFinancesLedgerScreen() {
                 ${filteredMovs.length} movimiento(s) ·
                 <span style="color:#16a34a; font-weight:800;">Ingresos: +$${filteredIngresosOp.toFixed(2)}</span> ·
                 <span style="color:#dc2626; font-weight:800;">Egresos: -$${filteredEgresosOp.toFixed(2)}</span>
+                ${filteredValesSum > 0 ? ` · <span style="color:#d97706; font-weight:800;">Vales/Adelantos: -$${filteredValesSum.toFixed(2)}</span>` : ""}
               </div>
               <span style="color:var(--text-muted); font-size:11px;"><i class="fas fa-lock" style="color:var(--gold-readable, var(--renacer-gold));"></i> Los saldos por cuenta arriba siguen mostrando el acumulado global real.</span>
             </div>
@@ -24736,6 +25075,7 @@ function setLedgerFilter(type, val) {
   if (type === "account") ledgerAccountFilter = val;
   if (type === "category") ledgerCategoryFilter = val;
   if (type === "client") ledgerClientFilter = val;
+  if (type === "staff") ledgerStaffFilter = val;
   if (type === "from") ledgerDateFrom = val;
   if (type === "to") ledgerDateTo = val;
   renderScreen();
@@ -24746,6 +25086,7 @@ function resetLedgerFilters() {
   ledgerAccountFilter = "all";
   ledgerCategoryFilter = "all";
   ledgerClientFilter = "all";
+  ledgerStaffFilter = "all";
   ledgerDateFrom = "";
   ledgerDateTo = "";
   renderScreen();
@@ -27433,6 +27774,7 @@ function addServiceToEditOrder() {
   const uPrice = Number(cat.precio_sugerido) || 0;
   tempEditOrderState.services.push({
     id_item: "SRV-" + Date.now() + "-" + Math.floor(Math.random() * 999),
+    id_cat: cat.id_cat || "",
     descripcion: cat.nombre,
     por_unidad: Boolean(cat.por_unidad),
     unidad_label: cat.unidad_label || "",
@@ -27503,6 +27845,7 @@ function pickEditServiceFromDropdown(catId) {
   const uPrice = Number(cat.precio_sugerido) || 0;
   tempEditOrderState.services.push({
     id_item: "SRV-" + Date.now() + "-" + Math.floor(Math.random() * 999),
+    id_cat: cat.id_cat || "",
     descripcion: cat.nombre,
     por_unidad: Boolean(cat.por_unidad),
     unidad_label: cat.unidad_label || "",
@@ -29393,6 +29736,567 @@ let activeReportTab = "rentabilidad";
 let reportDateFrom = "";
 let reportDateTo = "";
 let reportPeriodPreset = "semana";
+let reportProfitSubView = "items"; // "items" | "ordenes"
+let reportSelectedItemKeys = [];
+let reportActiveGroupId = "";
+let reportItemSearchQuery = "";
+let reportItemCatFilter = "todas";
+let reportItemPickerOpen = true;
+let reportShowItemOccurrences = true;
+
+function getProfitabilitySavedGroups() {
+  return Array.isArray(db?.config?.rentabilidad_grupos) ? db.config.rentabilidad_grupos : [];
+}
+
+function setReportProfitSubView(mode) {
+  reportProfitSubView = mode === "ordenes" ? "ordenes" : "items";
+  renderScreen();
+}
+
+function toggleReportItemPicker() {
+  reportItemPickerOpen = !reportItemPickerOpen;
+  renderScreen();
+}
+
+function toggleReportShowItemOccurrences() {
+  reportShowItemOccurrences = !reportShowItemOccurrences;
+  renderScreen();
+}
+
+function setReportItemCatFilter(cat) {
+  reportItemCatFilter = cat || "todas";
+  renderScreen();
+}
+
+function toggleReportProfitItemKey(itemKey) {
+  const k = String(itemKey || "");
+  if (!k) return;
+  const idx = reportSelectedItemKeys.indexOf(k);
+  if (idx >= 0) {
+    reportSelectedItemKeys.splice(idx, 1);
+  } else {
+    reportSelectedItemKeys.push(k);
+  }
+  reportActiveGroupId = "";
+  renderScreen();
+}
+
+function clearReportProfitSelection() {
+  reportSelectedItemKeys = [];
+  reportActiveGroupId = "";
+  renderScreen();
+}
+
+function selectReportProfitCategoryPreset(presetKey) {
+  const m = buildExecutiveReportsModel();
+  const catalog = m.itemProfitability ? m.itemProfitability.allItems : [];
+  let keys = [];
+  if (presetKey === "__SOLD__") {
+    keys = catalog.filter((it) => it.veces > 0).map((it) => it.key);
+  } else if (presetKey === "__OUTSOURCING__") {
+    keys = catalog.filter((it) => it.esOutsourcing).map((it) => it.key);
+  } else {
+    const targetNorm = normalizeTextPlain(presetKey);
+    keys = catalog.filter((it) => normalizeTextPlain(it.categoria) === targetNorm).map((it) => it.key);
+  }
+  reportSelectedItemKeys = [...new Set(keys)];
+  reportActiveGroupId = "";
+  renderScreen();
+  showToast(
+    keys.length
+      ? `${keys.length} ítem(s) seleccionados para cruce de rentabilidad.`
+      : "No hay ítems en esa categoría aún.",
+    keys.length ? "success" : "info"
+  );
+}
+
+function selectVisibleReportProfitItems() {
+  const m = buildExecutiveReportsModel();
+  const visible = getFilteredProfitPickerItems(m.itemProfitability ? m.itemProfitability.allItems : []);
+  const set = new Set(reportSelectedItemKeys);
+  visible.forEach((it) => set.add(it.key));
+  reportSelectedItemKeys = Array.from(set);
+  reportActiveGroupId = "";
+  renderScreen();
+}
+
+function applyProfitabilitySavedGroup(groupId) {
+  const grp = getProfitabilitySavedGroups().find((g) => g && g.id === groupId);
+  if (!grp) return;
+  reportSelectedItemKeys = Array.isArray(grp.item_keys) ? grp.item_keys.slice() : [];
+  reportActiveGroupId = grp.id;
+  reportItemPickerOpen = false;
+  renderScreen();
+}
+
+async function saveCurrentProfitabilityGroupPrompt() {
+  if (!reportSelectedItemKeys.length) {
+    showToast("Marca primero al menos 1 ítem de servicio para guardarlo como Grupo o Meta.", "warning");
+    return;
+  }
+  const existing = reportActiveGroupId
+    ? getProfitabilitySavedGroups().find((g) => g && g.id === reportActiveGroupId)
+    : null;
+  let nombre = existing ? existing.nombre : "";
+  let metaUsd = existing && Number(existing.meta_usd) > 0 ? Number(existing.meta_usd) : 0;
+
+  if (typeof Swal !== "undefined" && typeof Swal.fire === "function") {
+    const res = await Swal.fire({
+      title: existing ? "Actualizar Grupo / Meta de Rentabilidad" : "Guardar Grupo / Meta de Rentabilidad",
+      html: `
+        <div style="text-align:left; font-size:12.5px; display:flex; flex-direction:column; gap:10px;">
+          <p style="margin:0; color:#475569;">Agrupa estos <strong>${reportSelectedItemKeys.length} ítem(s)</strong> para consultarlos con 1 clic mes a mes (ej: <em>Máquina de Rectificación</em>, <em>Motores</em>, <em>Cámaras / Tapas</em>, <em>Construcción</em>).</p>
+          <div>
+            <label style="display:block; font-weight:800; margin-bottom:4px;">Nombre del Grupo o Meta *</label>
+            <input id="swal-pgrp-name" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box;" value="${escapeHtml(nombre)}" placeholder="Ej: Pago Máquina de Rectificación" />
+          </div>
+          <div>
+            <label style="display:block; font-weight:800; margin-bottom:4px;">Meta / Cuota Objetivo en USD (opcional)</label>
+            <input id="swal-pgrp-meta" type="number" step="0.01" min="0" class="swal2-input" style="margin:0; width:100%; box-sizing:border-box;" value="${metaUsd > 0 ? metaUsd : ""}" placeholder="Ej: 500 (déjalo vacío si no aplica)" />
+          </div>
+        </div>
+      `,
+      showCancelButton: true,
+      confirmButtonColor: "#182254",
+      confirmButtonText: "Guardar Grupo",
+      cancelButtonText: "Cancelar",
+      preConfirm: () => {
+        const nVal = String(document.getElementById("swal-pgrp-name")?.value || "").trim();
+        const mVal = Math.max(0, Number(document.getElementById("swal-pgrp-meta")?.value || 0) || 0);
+        if (!nVal) {
+          Swal.showValidationMessage("Escribe un nombre para el grupo o meta.");
+          return false;
+        }
+        return { nombre: nVal, meta_usd: mVal };
+      }
+    });
+    if (!res.isConfirmed || !res.value) return;
+    nombre = res.value.nombre;
+    metaUsd = res.value.meta_usd;
+  } else {
+    if (!nombre) nombre = `Grupo (${reportSelectedItemKeys.length} ítems)`;
+  }
+
+  return saveProfitabilityGroupRecord(nombre, reportSelectedItemKeys, metaUsd, existing ? existing.id : "");
+}
+
+function saveProfitabilityGroupRecord(nombre, itemKeys, metaUsd = 0, existingId = "") {
+  const cleanName = String(nombre || "").trim();
+  const keys = [...new Set((Array.isArray(itemKeys) ? itemKeys : []).map(String).filter(Boolean))];
+  if (!cleanName || !keys.length) return null;
+  if (!db.config) db.config = {};
+  if (!Array.isArray(db.config.rentabilidad_grupos)) db.config.rentabilidad_grupos = [];
+  const metaNum = Math.max(0, Number(metaUsd) || 0);
+
+  let saved = null;
+  if (existingId) {
+    const idx = db.config.rentabilidad_grupos.findIndex((g) => g && g.id === existingId);
+    if (idx >= 0) {
+      db.config.rentabilidad_grupos[idx] = {
+        ...db.config.rentabilidad_grupos[idx],
+        nombre: cleanName,
+        item_keys: keys,
+        meta_usd: metaNum,
+        actualizado_el: getLocalIsoDate()
+      };
+      saved = db.config.rentabilidad_grupos[idx];
+    }
+  }
+  if (!saved) {
+    saved = {
+      id: "PGRP-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+      nombre: cleanName,
+      item_keys: keys,
+      meta_usd: metaNum,
+      creado_el: getLocalIsoDate()
+    };
+    db.config.rentabilidad_grupos.push(saved);
+  }
+  reportActiveGroupId = saved.id;
+  reportSelectedItemKeys = keys.slice();
+  saveDatabase();
+  renderScreen();
+  showToast(`Grupo "${cleanName}" guardado con ${keys.length} ítem(s).`, "success");
+  return saved;
+}
+
+async function deleteProfitabilitySavedGroup(groupId, ev) {
+  if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+  const groups = getProfitabilitySavedGroups();
+  const grp = groups.find((g) => g && g.id === groupId);
+  if (!grp) return;
+  if (typeof Swal !== "undefined" && typeof Swal.fire === "function") {
+    const res = await Swal.fire({
+      title: `¿Eliminar grupo "${grp.nombre}"?`,
+      text: "Solo borra el acceso rápido del grupo; no afecta ninguna orden ni factura.",
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#dc2626",
+      confirmButtonText: "Sí, eliminar",
+      cancelButtonText: "Cancelar"
+    });
+    if (!res.isConfirmed) return;
+  }
+  if (db.config && Array.isArray(db.config.rentabilidad_grupos)) {
+    db.config.rentabilidad_grupos = db.config.rentabilidad_grupos.filter((g) => g && g.id !== groupId);
+  }
+  if (reportActiveGroupId === groupId) reportActiveGroupId = "";
+  saveDatabase();
+  renderScreen();
+  showToast(`Grupo "${grp.nombre}" eliminado.`, "info");
+}
+
+function getFilteredProfitPickerItems(allItems) {
+  const q = normalizeTextPlain(reportItemSearchQuery);
+  const catFilterNorm = normalizeTextPlain(reportItemCatFilter);
+  return (allItems || []).filter((it) => {
+    if (reportItemCatFilter !== "todas") {
+      if (reportItemCatFilter === "__SOLD__") {
+        if (it.veces <= 0) return false;
+      } else if (reportItemCatFilter === "__OUTSOURCING__") {
+        if (!it.esOutsourcing) return false;
+      } else if (normalizeTextPlain(it.categoria) !== catFilterNorm) {
+        return false;
+      }
+    }
+    if (q) {
+      const hay = normalizeTextPlain(`${it.nombre} ${it.categoria} ${(it.linkedDestajoNames || []).join(" ")}`);
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderProfitPickerGridHtml(allItems) {
+  const visible = getFilteredProfitPickerItems(allItems);
+  const selSet = new Set(reportSelectedItemKeys);
+  if (!visible.length) {
+    return `<div style="grid-column:1/-1; text-align:center; padding:14px; font-size:12px; color:var(--text-muted);">No hay ítems que coincidan con la búsqueda o categoría.</div>`;
+  }
+  return visible.map((it) => {
+    const checked = selSet.has(it.key);
+    const safeKeyAttr = escapeHtml(it.key).replace(/'/g, "\\'");
+    const destajoInfo = it.linkedDestajoNames.length
+      ? `${it.linkedDestajoNames.length} destajo(s) anclado(s)`
+      : (it.sinDestajoAuto ? "Sin destajo auto" : "Cruce por nombre");
+    return `
+      <label class="profit-picker-item ${checked ? "is-checked" : ""}" onclick="event.preventDefault(); toggleReportProfitItemKey('${safeKeyAttr}');">
+        <input type="checkbox" ${checked ? "checked" : ""} tabindex="-1" style="accent-color:#182254; width:16px; height:16px; flex-shrink:0;" />
+        <div style="min-width:0; flex:1;">
+          <div style="font-weight:800; font-size:12px; line-height:1.25; color:var(--text-main);">${escapeHtml(it.nombre)}</div>
+          <div style="font-size:10.5px; color:var(--text-muted); display:flex; gap:6px; flex-wrap:wrap; margin-top:2px;">
+            <span>${escapeHtml(it.categoria)}</span>
+            <span>· ${escapeHtml(destajoInfo)}</span>
+            ${it.veces > 0 ? `<span style="color:#16a34a; font-weight:800;">· ${it.veces} venta(s)</span>` : `<span style="opacity:0.7;">· 0 en período</span>`}
+          </div>
+        </div>
+      </label>
+    `;
+  }).join("");
+}
+
+function filterProfitPickerItemsLive(val) {
+  reportItemSearchQuery = val || "";
+  const grid = document.getElementById("profit-item-picker-grid");
+  if (!grid) {
+    renderScreen();
+    return;
+  }
+  const m = buildExecutiveReportsModel();
+  grid.innerHTML = renderProfitPickerGridHtml(m.itemProfitability ? m.itemProfitability.allItems : []);
+}
+
+function buildItemProfitabilityModel(periodOrders, invCostById) {
+  const catList = Array.isArray(db.catalogo_servicios) ? db.catalogo_servicios : [];
+  const destajoList = Array.isArray(db.catalogo_destajo) ? db.catalogo_destajo : [];
+  const destajoById = new Map(destajoList.map((w) => [String(w.id_destajo), w]));
+
+  const itemMap = new Map();
+  const catById = new Map();
+  const catByNorm = new Map();
+
+  catList.forEach((c) => {
+    if (!c || !c.nombre) return;
+    const key = normalizeTextPlain(c.nombre);
+    if (!key) return;
+    catById.set(String(c.id_cat || ""), c);
+    catByNorm.set(key, c);
+    const linkedWorks = (Array.isArray(c.destajo_ids) ? c.destajo_ids : [])
+      .map((did) => destajoById.get(String(did)))
+      .filter(Boolean);
+    const hasExtWork = linkedWorks.some((w) => Boolean(w.es_outsourcing));
+    if (!itemMap.has(key)) {
+      itemMap.set(key, {
+        key,
+        id_cat: c.id_cat || "",
+        nombre: c.nombre,
+        categoria: c.categoria || "Rectificación General",
+        precio_sugerido: Number(c.precio_sugerido) || 0,
+        esOutsourcing: Boolean(c.es_outsourcing || hasExtWork),
+        sinDestajoAuto: Boolean(c.sin_destajo_auto),
+        destajoIds: Array.isArray(c.destajo_ids) ? c.destajo_ids.slice() : [],
+        linkedDestajoNames: linkedWorks.map((w) => `${w.nombre} ($${Number(w.pago_destajo || 0).toFixed(2)})`),
+        linkedDestajoNorms: new Set(linkedWorks.map((w) => normalizeTextPlain(w.nombre)).filter(Boolean)),
+        veces: 0,
+        unidades: 0,
+        ventaBruta: 0,
+        costoDirecto: 0,
+        costoRepuestos: 0,
+        gananciaNeta: 0,
+        margenPct: 0,
+        occurrences: []
+      });
+    }
+  });
+
+  const unlinkedSubsReport = [];
+
+  (periodOrders || []).forEach((o) => {
+    const clientServices = getOrderClientServices(o);
+    if (!clientServices.length) return;
+
+    const orderSubs = (db.subtareas || []).filter((s) => s.orden_id === o.id_orden);
+    const orderInvMovs = (db.movimientos_inventario || []).filter(
+      (mv) => mv && mv.tipo === "salida_orden" && (mv.orden_id === o.id_orden || String(mv.codigo_troquel) === String(o.codigo_troquel))
+    );
+
+    // Preparar líneas de servicio facturadas en esta orden
+    const lineAllocations = clientServices.map((srv) => {
+      const desc = String(srv.descripcion || srv.nombre || "Servicio sin nombre").trim();
+      const srvNorm = normalizeTextPlain(desc);
+      const catMatch = (srv.id_cat && catById.get(String(srv.id_cat))) || catByNorm.get(srvNorm) || null;
+      const canonicalKey = catMatch ? normalizeTextPlain(catMatch.nombre) : (srvNorm || `custom-${srv.id_item || Math.random()}`);
+
+      if (!itemMap.has(canonicalKey)) {
+        itemMap.set(canonicalKey, {
+          key: canonicalKey,
+          id_cat: catMatch ? (catMatch.id_cat || "") : "",
+          nombre: catMatch ? catMatch.nombre : desc,
+          categoria: catMatch ? (catMatch.categoria || "Rectificación General") : "Servicios Personalizados / Otros",
+          precio_sugerido: Number(srv.precio_unitario ?? srv.monto) || 0,
+          esOutsourcing: Boolean(catMatch && catMatch.es_outsourcing),
+          sinDestajoAuto: Boolean(catMatch && catMatch.sin_destajo_auto),
+          destajoIds: [],
+          linkedDestajoNames: [],
+          linkedDestajoNorms: new Set(),
+          veces: 0,
+          unidades: 0,
+          ventaBruta: 0,
+          costoDirecto: 0,
+          costoRepuestos: 0,
+          gananciaNeta: 0,
+          margenPct: 0,
+          occurrences: []
+        });
+      }
+
+      const itemEntry = itemMap.get(canonicalKey);
+      return {
+        srv,
+        desc,
+        srvNorm,
+        catMatch,
+        itemEntry,
+        qty: Math.max(1, Number(srv.cantidad) || 1),
+        venta: Number(srv.monto) || 0,
+        directCost: 0,
+        repCost: 0,
+        matchedSubs: []
+      };
+    });
+
+    // Asignar cada subtarea (costo directo Lista B) a su(s) ítem(s) de Lista A SIN duplicar costos
+    orderSubs.forEach((sub) => {
+      const subCost = Number(sub.comision_base_tecnico) || 0;
+      const subNorm = normalizeTextPlain(sub.descripcion_servicio || "");
+      const subOrigCatId = String(sub.origen_servicio_cat_id || "");
+      const subOrigNameNorm = normalizeTextPlain(sub.origen_servicio_nombre || "");
+
+      // Prioridad 0: Vínculo directo legacy u origen explícito guardado al auto-poblar Lista A -> B
+      let matchedIdxs = [];
+      lineAllocations.forEach((la, idx) => {
+        if (
+          (la.srv._legacySubId && String(la.srv._legacySubId) === String(sub.id_subtarea)) ||
+          (subOrigCatId && la.catMatch && String(la.catMatch.id_cat) === subOrigCatId) ||
+          (subOrigNameNorm && (la.srvNorm === subOrigNameNorm || la.itemEntry.key === subOrigNameNorm))
+        ) {
+          matchedIdxs.push(idx);
+        }
+      });
+
+      // Prioridad 1: Anclaje Oficial Lista A -> Lista B (destajo múltiple: 1, 2 o más destajos por servicio)
+      if (!matchedIdxs.length && subNorm) {
+        lineAllocations.forEach((la, idx) => {
+          const norms = la.itemEntry.linkedDestajoNorms;
+          if (!norms || norms.size === 0) return;
+          if (norms.has(subNorm)) {
+            matchedIdxs.push(idx);
+            return;
+          }
+          for (const wn of norms) {
+            if (wn.length >= 4 && (subNorm.startsWith(wn) || wn.startsWith(subNorm))) {
+              matchedIdxs.push(idx);
+              return;
+            }
+          }
+        });
+      }
+
+      // Prioridad 2: Coincidencia exacta o fuerte por nombre cuando aún no está mapeado en Lista A->B
+      if (!matchedIdxs.length && subNorm) {
+        lineAllocations.forEach((la, idx) => {
+          if (la.itemEntry.sinDestajoAuto) return;
+          if (la.srvNorm === subNorm || (subNorm.length >= 5 && la.srvNorm.length >= 5 && (la.srvNorm.includes(subNorm) || subNorm.includes(la.srvNorm)))) {
+            matchedIdxs.push(idx);
+          }
+        });
+      }
+
+      // Prioridad 3: Si la orden tiene un único ítem facturado (y no está marcado sin destajo), sus subtareas le pertenecen
+      if (!matchedIdxs.length && lineAllocations.length === 1 && !lineAllocations[0].itemEntry.sinDestajoAuto) {
+        matchedIdxs.push(0);
+      }
+
+      if (!matchedIdxs.length) {
+        if (subCost > 0) {
+          unlinkedSubsReport.push({
+            troquel: o.codigo_troquel,
+            descripcion: sub.descripcion_servicio,
+            tecnico: sub.nombre_tecnico || "Sin asignar",
+            costo: subCost
+          });
+        }
+        return;
+      }
+
+      if (matchedIdxs.length === 1) {
+        const la = lineAllocations[matchedIdxs[0]];
+        la.directCost += subCost;
+        la.matchedSubs.push({
+          descripcion: sub.descripcion_servicio,
+          tecnico: sub.nombre_tecnico || "Sin asignar",
+          costo: subCost,
+          es_outsourcing: Boolean(sub.es_outsourcing),
+          prorrateado: false
+        });
+      } else {
+        // Prorrateo proporcional por monto facturado para CERO doble conteo si 2 servicios comparten 1 subtarea
+        const sumVentas = matchedIdxs.reduce((acc, idx) => acc + Math.max(0, lineAllocations[idx].venta), 0);
+        matchedIdxs.forEach((idx) => {
+          const la = lineAllocations[idx];
+          const weight = sumVentas > 0 ? Math.max(0, la.venta) / sumVentas : 1 / matchedIdxs.length;
+          const share = Number((subCost * weight).toFixed(2));
+          la.directCost += share;
+          la.matchedSubs.push({
+            descripcion: sub.descripcion_servicio,
+            tecnico: sub.nombre_tecnico || "Sin asignar",
+            costo: share,
+            es_outsourcing: Boolean(sub.es_outsourcing),
+            prorrateado: true
+          });
+        });
+      }
+    });
+
+    // Costos de repuestos de inventario vinculados al nombre del ítem (si aplica)
+    orderInvMovs.forEach((mv) => {
+      const mvCost = (Number(mv.cantidad) || 0) * (invCostById.get(mv.repuesto_id) || 0);
+      if (mvCost <= 0) return;
+      const mvNorm = normalizeTextPlain(mv.repuesto_nombre || "");
+      const target = lineAllocations.find((la) => mvNorm && (la.srvNorm === mvNorm || la.srvNorm.includes(mvNorm)));
+      if (target) {
+        target.repCost += mvCost;
+        target.matchedSubs.push({
+          descripcion: `Repuesto Inv.: ${mv.repuesto_nombre || "Repuesto"} (x${mv.cantidad})`,
+          tecnico: "Inventario",
+          costo: mvCost,
+          es_outsourcing: false,
+          es_repuesto: true
+        });
+      }
+    });
+
+    // Registrar cada línea en el acumulado del ítem + su historial de salidas
+    lineAllocations.forEach((la) => {
+      const totalDirect = Number((la.directCost + la.repCost).toFixed(2));
+      const ganancia = Number((la.venta - totalDirect).toFixed(2));
+      const margenPct = la.venta > 0 ? (ganancia / la.venta) * 100 : 0;
+      const entry = la.itemEntry;
+      entry.veces += 1;
+      entry.unidades += la.qty;
+      entry.ventaBruta = Number((entry.ventaBruta + la.venta).toFixed(2));
+      entry.costoDirecto = Number((entry.costoDirecto + totalDirect).toFixed(2));
+      entry.costoRepuestos = Number((entry.costoRepuestos + la.repCost).toFixed(2));
+      entry.occurrences.push({
+        orderId: o.id_orden,
+        troquel: o.codigo_troquel,
+        fecha: cleanDateISO(o.fecha_ingreso, false),
+        cliente: o.nombre_cliente || "Cliente",
+        motor: `${o.datos_motor?.modelo || ""} ${o.datos_motor?.marca || ""}`.trim(),
+        itemKey: entry.key,
+        itemNombre: entry.nombre,
+        cantidad: la.qty,
+        venta: la.venta,
+        costoDirecto: totalDirect,
+        ganancia,
+        margenPct,
+        matchedSubs: la.matchedSubs,
+        sinAsignar: orderSubs.length === 0 && !entry.sinDestajoAuto
+      });
+    });
+  });
+
+  const allItems = Array.from(itemMap.values()).map((it) => {
+    it.gananciaNeta = Number((it.ventaBruta - it.costoDirecto).toFixed(2));
+    it.margenPct = it.ventaBruta > 0 ? (it.gananciaNeta / it.ventaBruta) * 100 : 0;
+    it.occurrences.sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")));
+    return it;
+  }).sort((a, b) => {
+    if ((b.veces > 0) !== (a.veces > 0)) return b.veces > 0 ? 1 : -1;
+    if (b.gananciaNeta !== a.gananciaNeta) return b.gananciaNeta - a.gananciaNeta;
+    return String(a.nombre).localeCompare(String(b.nombre), "es");
+  });
+
+  const categories = [...new Set(allItems.map((it) => it.categoria).filter(Boolean))].sort((a, b) => a.localeCompare(b, "es"));
+  const hasSelection = Array.isArray(reportSelectedItemKeys) && reportSelectedItemKeys.length > 0;
+  const selSet = new Set(reportSelectedItemKeys || []);
+
+  const activeItems = hasSelection
+    ? allItems.filter((it) => selSet.has(it.key))
+    : allItems.filter((it) => it.veces > 0);
+
+  const activeOccurrences = activeItems
+    .flatMap((it) => it.occurrences)
+    .sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")) || String(b.troquel || "").localeCompare(String(a.troquel || "")));
+
+  const totalVeces = activeItems.reduce((acc, it) => acc + it.veces, 0);
+  const totalUnidades = activeItems.reduce((acc, it) => acc + it.unidades, 0);
+  const totalOrdenesUnicas = new Set(activeOccurrences.map((oc) => oc.orderId)).size;
+  const totalVenta = Number(activeItems.reduce((acc, it) => acc + it.ventaBruta, 0).toFixed(2));
+  const totalCostoDirecto = Number(activeItems.reduce((acc, it) => acc + it.costoDirecto, 0).toFixed(2));
+  const totalGanancia = Number((totalVenta - totalCostoDirecto).toFixed(2));
+  const margenPct = totalVenta > 0 ? (totalGanancia / totalVenta) * 100 : 0;
+  const activeGroup = reportActiveGroupId
+    ? getProfitabilitySavedGroups().find((g) => g && g.id === reportActiveGroupId) || null
+    : null;
+
+  return {
+    allItems,
+    categories,
+    hasSelection,
+    activeGroup,
+    activeItems,
+    activeOccurrences,
+    totalVeces,
+    totalUnidades,
+    totalOrdenesUnicas,
+    totalVenta,
+    totalCostoDirecto,
+    totalGanancia,
+    margenPct,
+    unlinkedSubsReport
+  };
+}
 
 function ensureReportDefaultPeriod() {
   if (!reportDateFrom && !reportDateTo && reportPeriodPreset === "semana") {
@@ -29523,6 +30427,9 @@ function buildExecutiveReportsModel() {
   const gananciaBrutaOrdenes = Number((sumFacturadoOrdenes - sumDestajoOrdenes - sumCostoRepOrdenes).toFixed(2));
   const margenBrutoPct = sumFacturadoOrdenes > 0 ? (gananciaBrutaOrdenes / sumFacturadoOrdenes) * 100 : 0;
   const margenNetoCajaPct = totalIngresosOp > 0 ? (flujoNetoOp / totalIngresosOp) * 100 : 0;
+
+  // 1B. Rentabilidad por Ítems y Grupos / Metas (v52: cruce Lista A vs Costos Directos Múltiples Lista B)
+  const itemProfitability = buildItemProfitabilityModel(periodOrders, invCostById);
 
   // 2. Agrupación por Categoría (Financiero & Análisis de Costos)
   const groupByCat = (list) => {
@@ -29658,6 +30565,7 @@ function buildExecutiveReportsModel() {
     trfCount: trfMovs.length,
     periodOrders,
     profitabilityOrders,
+    itemProfitability,
     sumFacturadoOrdenes,
     sumDestajoOrdenes,
     sumCostoRepOrdenes,
@@ -29691,7 +30599,271 @@ function renderReportsCenterScreen() {
   let bodyHtml = "";
 
   if (activeReportTab === "rentabilidad") {
-    bodyHtml = `
+    const ip = m.itemProfitability;
+    const savedGroups = getProfitabilitySavedGroups();
+    const activeGroup = ip.activeGroup;
+    const metaTarget = activeGroup && Number(activeGroup.meta_usd) > 0 ? Number(activeGroup.meta_usd) : 0;
+    const metaPct = metaTarget > 0 ? Math.min(100, Math.max(0, (ip.totalGanancia / metaTarget) * 100)) : 0;
+    const scopeLabel = activeGroup
+      ? `Grupo / Meta: ${activeGroup.nombre} (${ip.activeItems.length} ítem(s))`
+      : (ip.hasSelection ? `Selección Personalizada (${ip.activeItems.length} ítem(s))` : `Todos los Ítems Vendidos del Período (${ip.activeItems.length})`);
+
+    const subViewSwitchHtml = `
+      <div class="profit-subview-bar no-print-in-report">
+        <button type="button" class="btn ${reportProfitSubView === "items" ? "btn--gold" : "btn--ghost"} btn--sm" onclick="setReportProfitSubView('items')">
+          <i class="fas fa-layer-group"></i> Por Ítems y Grupos / Metas
+        </button>
+        <button type="button" class="btn ${reportProfitSubView === "ordenes" ? "btn--gold" : "btn--ghost"} btn--sm" onclick="setReportProfitSubView('ordenes')">
+          <i class="fas fa-file-invoice"></i> Por Orden / Troquel (${m.profitabilityOrders.length})
+        </button>
+        <span style="font-size:11.5px; color:var(--text-muted); margin-left:auto;">
+          <i class="fas fa-circle-info"></i> ${reportProfitSubView === "items" ? "Selecciona 1 o varios servicios para cruzar ventas vs destajos directos." : "Vista global de rentabilidad por cada orden emitida."}
+        </span>
+      </div>
+    `;
+
+    if (reportProfitSubView === "items") {
+      bodyHtml = `
+        ${subViewSwitchHtml}
+
+        <div class="profit-selector-card no-print-in-report">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <div style="font-size:12px; font-weight:900; color:var(--gold-readable); text-transform:uppercase;">
+                <i class="fas fa-bullseye"></i> Selector de Ítems y Grupos / Metas (Lista A ↔ Destajo Múltiple Lista B)
+              </div>
+              <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+                Agrupa ítems para metas específicas (ej: <em>Máquina de Rectificación</em>, <em>Motores</em>, <em>Cámaras / Tapas</em>, <em>Construcción</em>) y cruza al instante sus ganancias netas.
+              </div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn--gold btn--xs" onclick="saveCurrentProfitabilityGroupPrompt()" ${reportSelectedItemKeys.length ? "" : "disabled"} title="Guardar los ítems marcados como un Grupo o Meta reutilizable">
+                <i class="fas fa-bookmark"></i> ${activeGroup ? "Actualizar Grupo" : "Guardar como Grupo / Meta"}
+              </button>
+              <button type="button" class="btn btn--ghost btn--xs" onclick="toggleReportItemPicker()">
+                <i class="fas fa-${reportItemPickerOpen ? "chevron-up" : "chevron-down"}"></i> ${reportItemPickerOpen ? "Ocultar Catálogo" : `Elegir Ítems (${reportSelectedItemKeys.length || "Todos"})`}
+              </button>
+            </div>
+          </div>
+
+          <div class="profit-groups-row">
+            <button type="button" class="profit-group-chip ${!ip.hasSelection ? "is-active" : ""}" onclick="clearReportProfitSelection()">
+              <i class="fas fa-asterisk"></i> Todos los vendidos (${ip.allItems.filter((x) => x.veces > 0).length})
+            </button>
+            ${savedGroups.map((g) => `
+              <span class="profit-group-chip profit-group-chip--saved ${reportActiveGroupId === g.id ? "is-active" : ""}" onclick="applyProfitabilitySavedGroup('${escapeHtml(g.id)}')">
+                <i class="fas fa-bullseye"></i>
+                <span>${escapeHtml(g.nombre)} (${Array.isArray(g.item_keys) ? g.item_keys.length : 0})${Number(g.meta_usd) > 0 ? ` · Meta $${Number(g.meta_usd).toFixed(0)}` : ""}</span>
+                <button type="button" class="profit-group-del" title="Eliminar grupo" onclick="deleteProfitabilitySavedGroup('${escapeHtml(g.id)}', event)">&times;</button>
+              </span>
+            `).join("")}
+            ${ip.categories.map((cat) => `
+              <button type="button" class="profit-group-chip" onclick="selectReportProfitCategoryPreset('${escapeHtml(cat).replace(/'/g, "\\'")}')">
+                <i class="fas fa-folder"></i> ${escapeHtml(cat)}
+              </button>
+            `).join("")}
+            <button type="button" class="profit-group-chip" onclick="selectReportProfitCategoryPreset('__OUTSOURCING__')">
+              <i class="fas fa-handshake"></i> Trabajos Externos
+            </button>
+          </div>
+
+          ${reportItemPickerOpen ? `
+            <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border-subtle);">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+                <input
+                  type="search"
+                  id="profit-item-search-input"
+                  value="${escapeHtml(reportItemSearchQuery)}"
+                  oninput="filterProfitPickerItemsLive(this.value)"
+                  placeholder="Buscar ítem en catálogo (ej: block, cámara, pistón, cepillada)..."
+                  style="flex:1; min-width:210px; padding:7px 11px; border-radius:9px; border:1px solid var(--border-color); background:var(--bg-input); color:var(--text-main); font-size:12px;"
+                />
+                <select onchange="setReportItemCatFilter(this.value)" style="padding:7px 10px; border-radius:9px; border:1px solid var(--border-color); background:var(--bg-input); color:var(--text-main); font-size:12px;">
+                  <option value="todas" ${reportItemCatFilter === "todas" ? "selected" : ""}>Todas las categorías (${ip.allItems.length})</option>
+                  <option value="__SOLD__" ${reportItemCatFilter === "__SOLD__" ? "selected" : ""}>Solo con ventas en período (${ip.allItems.filter((x) => x.veces > 0).length})</option>
+                  <option value="__OUTSOURCING__" ${reportItemCatFilter === "__OUTSOURCING__" ? "selected" : ""}>Solo Externos / Outsourcing</option>
+                  ${ip.categories.map((cat) => `<option value="${escapeHtml(cat)}" ${reportItemCatFilter === cat ? "selected" : ""}>${escapeHtml(cat)}</option>`).join("")}
+                </select>
+                <button type="button" class="btn btn--primary btn--xs" onclick="selectVisibleReportProfitItems()">
+                  <i class="fas fa-check-double"></i> Marcar Visibles
+                </button>
+                ${reportSelectedItemKeys.length ? `
+                  <button type="button" class="btn btn--ghost btn--xs" onclick="clearReportProfitSelection()">
+                    <i class="fas fa-eraser"></i> Limpiar (${reportSelectedItemKeys.length})
+                  </button>
+                ` : ""}
+              </div>
+              <div id="profit-item-picker-grid" class="profit-picker-grid">
+                ${renderProfitPickerGridHtml(ip.allItems)}
+              </div>
+            </div>
+          ` : ""}
+        </div>
+
+        <div style="background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:12px; padding:10px 14px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div>
+            <span style="font-size:10.5px; font-weight:900; color:var(--gold-readable); text-transform:uppercase;">ALCANCE ACTIVO DEL INFORME</span>
+            <div style="font-size:14.5px; font-weight:900; color:var(--text-main);">${escapeHtml(scopeLabel)}</div>
+          </div>
+          ${metaTarget > 0 ? `
+            <div style="min-width:230px; flex:0 1 320px;">
+              <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:800; margin-bottom:3px;">
+                <span>Progreso hacia meta ($${metaTarget.toFixed(2)})</span>
+                <span style="color:${ip.totalGanancia >= metaTarget ? "#16a34a" : "#0284c7"};">${metaPct.toFixed(1)}%</span>
+              </div>
+              <div class="profit-meta-progress-track"><div class="profit-meta-progress-fill" style="width:${metaPct.toFixed(1)}%; background:${ip.totalGanancia >= metaTarget ? "#16a34a" : "#0284c7"};"></div></div>
+              <div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">
+                ${ip.totalGanancia >= metaTarget ? `¡Meta superada por +$${(ip.totalGanancia - metaTarget).toFixed(2)}!` : `Faltan $${Math.max(0, metaTarget - ip.totalGanancia).toFixed(2)} para cubrir la cuota.`}
+              </div>
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="kpi-strip" style="margin-bottom:14px;">
+          <div class="kpi-card">
+            <span class="kpi-label">Veces Vendido / Usado</span>
+            <div class="kpi-value" style="color:var(--text-main);">${ip.totalVeces}</div>
+            <span class="kpi-sub">${ip.totalUnidades !== ip.totalVeces ? `${ip.totalUnidades} uds. · ` : ""}${ip.totalOrdenesUnicas} orden(es) distintas</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Venta Bruta (Ítems)</span>
+            <div class="kpi-value" style="color:#0284c7;">$${ip.totalVenta.toFixed(2)}</div>
+            <span class="kpi-sub">≈ ${(ip.totalVenta * m.tasaBcv).toLocaleString("es-VE", { maximumFractionDigits: 0 })} Bs. (BCV €)</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Costos Directos Anclados</span>
+            <div class="kpi-value" style="color:#dc2626;">-$${ip.totalCostoDirecto.toFixed(2)}</div>
+            <span class="kpi-sub">Destajos múltiples (Lista B) + repuestos</span>
+          </div>
+          <div class="kpi-card" style="border:1.5px solid rgba(22,163,74,0.45);">
+            <span class="kpi-label">Ganancia Neta del Grupo</span>
+            <div class="kpi-value" style="color:${ip.totalGanancia >= 0 ? "#16a34a" : "#dc2626"};">$${ip.totalGanancia.toFixed(2)}</div>
+            <span class="kpi-sub">Margen Neto: <strong>${ip.margenPct.toFixed(1)}%</strong> · ≈ ${(ip.totalGanancia * m.tasaBcv).toLocaleString("es-VE", { maximumFractionDigits: 0 })} Bs.</span>
+          </div>
+        </div>
+
+        <h3 style="font-size:14px; font-weight:900; margin:6px 0 8px;">
+          <i class="fas fa-table-list" style="color:var(--gold-readable);"></i> Resumen de Rentabilidad por Ítem (${ip.activeItems.length})
+        </h3>
+        <div class="data-table-wrapper" style="margin-bottom:16px;">
+          <table class="renacer-table">
+            <thead>
+              <tr>
+                <th>Ítem de Servicio (Lista A)</th>
+                <th>Costos Directos Anclados (Lista B)</th>
+                <th style="text-align:center;">Veces</th>
+                <th style="text-align:right;">Venta Total ($)</th>
+                <th style="text-align:right;">Costo Directo ($)</th>
+                <th style="text-align:right;">Ganancia Neta ($)</th>
+                <th style="text-align:right;">Margen %</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ip.activeItems.length ? ip.activeItems.map((it) => `
+                <tr>
+                  <td>
+                    <div style="font-weight:900;">${escapeHtml(it.nombre)}</div>
+                    <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(it.categoria)}</div>
+                  </td>
+                  <td style="font-size:11px;">
+                    ${it.linkedDestajoNames.length
+                      ? it.linkedDestajoNames.map((n) => `<span class="lista-ab-chip" style="margin:1px 3px 1px 0;">${escapeHtml(n)}</span>`).join("")
+                      : (it.sinDestajoAuto
+                        ? `<span class="lista-ab-chip lista-ab-chip--neutral">Sin destajo directo</span>`
+                        : `<span class="lista-ab-chip lista-ab-chip--pending">Cruce por nombre / orden</span>`)}
+                  </td>
+                  <td style="text-align:center; font-family:'JetBrains Mono',monospace; font-weight:900;">
+                    ${it.veces}${it.unidades > it.veces ? `<div style="font-size:10px; color:var(--text-muted); font-weight:600;">(${it.unidades} uds)</div>` : ""}
+                  </td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">$${it.ventaBruta.toFixed(2)}</td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#d97706;">$${it.costoDirecto.toFixed(2)}</td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:900; color:${it.gananciaNeta >= 0 ? "#16a34a" : "#dc2626"};">$${it.gananciaNeta.toFixed(2)}</td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">${it.veces > 0 ? `${it.margenPct.toFixed(1)}%` : "—"}</td>
+                </tr>
+              `).join("") : `<tr><td colspan="7" style="text-align:center; padding:24px; color:var(--text-muted);">No hay ventas de servicios registradas en el período seleccionado.</td></tr>`}
+            </tbody>
+            ${ip.activeItems.length ? `
+            <tfoot>
+              <tr style="font-weight:900; background:var(--bg-subtle);">
+                <td colspan="2">TOTAL ${escapeHtml(activeGroup ? activeGroup.nombre.toUpperCase() : "SELECCIÓN")} (${ip.activeItems.length} ítem(s))</td>
+                <td style="text-align:center; font-family:'JetBrains Mono',monospace;">${ip.totalVeces}</td>
+                <td style="text-align:right; font-family:'JetBrains Mono',monospace;">$${ip.totalVenta.toFixed(2)}</td>
+                <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#d97706;">$${ip.totalCostoDirecto.toFixed(2)}</td>
+                <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:${ip.totalGanancia >= 0 ? "#16a34a" : "#dc2626"};">$${ip.totalGanancia.toFixed(2)}</td>
+                <td style="text-align:right; font-family:'JetBrains Mono',monospace;">${ip.margenPct.toFixed(1)}%</td>
+              </tr>
+            </tfoot>` : ""}
+          </table>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0;">
+          <h3 style="font-size:14px; font-weight:900; margin:0;">
+            <i class="fas fa-list-check" style="color:var(--gold-readable);"></i> Cruce Detallado por Cada Salida (${ip.activeOccurrences.length} registro(s))
+          </h3>
+          <button type="button" class="btn btn--ghost btn--xs no-print-in-report" onclick="toggleReportShowItemOccurrences()">
+            <i class="fas fa-${reportShowItemOccurrences ? "eye-slash" : "eye"}"></i> ${reportShowItemOccurrences ? "Ocultar Detalle" : "Mostrar Detalle"}
+          </button>
+        </div>
+
+        ${reportShowItemOccurrences ? `
+        <div class="data-table-wrapper">
+          <table class="renacer-table">
+            <thead>
+              <tr>
+                <th>Troquel / Fecha</th>
+                <th>Cliente / Motor</th>
+                <th>Ítem Vendido</th>
+                <th style="text-align:right;">Venta ($)</th>
+                <th>Desglose Costos Directos (Destajo Múltiple)</th>
+                <th style="text-align:right;">Costo ($)</th>
+                <th style="text-align:right;">Ganancia ($)</th>
+                <th style="text-align:right;">Margen</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ip.activeOccurrences.length ? ip.activeOccurrences.map((oc) => `
+                <tr>
+                  <td style="white-space:nowrap;">
+                    <strong>#${escapeHtml(oc.troquel)}</strong>
+                    <div style="font-size:10.5px; color:var(--text-muted);">${formatDateHuman(oc.fecha, false)}</div>
+                  </td>
+                  <td>
+                    <div style="font-weight:800;">${escapeHtml(oc.cliente)}</div>
+                    <div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(oc.motor || "—")}</div>
+                  </td>
+                  <td>
+                    <div style="font-weight:800;">${escapeHtml(oc.itemNombre)}</div>
+                    ${oc.cantidad > 1 ? `<div style="font-size:10.5px; color:var(--text-muted);">Cantidad: x${oc.cantidad}</div>` : ""}
+                  </td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">$${oc.venta.toFixed(2)}</td>
+                  <td style="font-size:11px;">
+                    ${oc.matchedSubs.length
+                      ? oc.matchedSubs.map((ms) => `<div><strong>${escapeHtml(ms.descripcion)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(ms.tecnico)}${ms.prorrateado ? " · prorrateado" : ""})</span>: <span style="font-family:'JetBrains Mono',monospace; color:#d97706;">$${Number(ms.costo || 0).toFixed(2)}</span></div>`).join("")
+                      : `<span style="color:var(--text-muted); font-style:italic;">${oc.sinAsignar ? "Pendiente de asignar destajo" : "Sin costo directo registrado"}</span>`}
+                  </td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#d97706;">$${oc.costoDirecto.toFixed(2)}</td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:900; color:${oc.ganancia >= 0 ? "#16a34a" : "#dc2626"};">$${oc.ganancia.toFixed(2)}</td>
+                  <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">${oc.margenPct.toFixed(1)}%</td>
+                </tr>
+              `).join("") : `<tr><td colspan="8" style="text-align:center; padding:22px; color:var(--text-muted);">No hay salidas individuales de los ítems seleccionados en este período.</td></tr>`}
+            </tbody>
+          </table>
+        </div>` : ""}
+
+        ${ip.unlinkedSubsReport.length ? `
+        <div class="no-print-in-report" style="margin-top:12px; padding:10px 14px; border-radius:12px; background:rgba(245,158,11,0.1); border:1px dashed rgba(217,119,6,0.5); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:11.5px;">
+          <div>
+            <strong style="color:#d97706;"><i class="fas fa-link-slash"></i> ${ip.unlinkedSubsReport.length} destajo(s) sin vínculo Lista A→B en este período</strong>
+            (total $${ip.unlinkedSubsReport.reduce((a, x) => a + x.costo, 0).toFixed(2)}): vincula tus servicios en <strong>Catálogo Lista A → Lista B</strong> para que crucen automáticamente al 100%.
+          </div>
+          <button type="button" class="btn btn--warning btn--xs" onclick="navigateTab('catalog')">
+            <i class="fas fa-sliders"></i> Ir a Catálogo Lista A→B
+          </button>
+        </div>` : ""}
+      `;
+    } else {
+      bodyHtml = `
+      ${subViewSwitchHtml}
       <div class="kpi-strip" style="margin-bottom:14px;">
         <div class="kpi-card">
           <span class="kpi-label">Facturado Órdenes (Período)</span>
@@ -29761,6 +30933,7 @@ function renderReportsCenterScreen() {
         </table>
       </div>
     `;
+    }
   } else if (activeReportTab === "financiero") {
     const patrimonio = Number((m.balances.totalLiquido + m.totalCxC - m.totalCxP).toFixed(2));
     bodyHtml = `
@@ -30190,8 +31363,15 @@ function printActiveExecutiveReport() {
   const m = buildExecutiveReportsModel();
   const area = document.getElementById("executive-report-printable-area");
   if (!area) return;
+  const rentTitle = reportProfitSubView === "items"
+    ? (m.itemProfitability && m.itemProfitability.activeGroup
+        ? `Informe de Rentabilidad por Ítems — ${m.itemProfitability.activeGroup.nombre}`
+        : (m.itemProfitability && m.itemProfitability.hasSelection
+            ? `Informe de Rentabilidad por Ítems (${m.itemProfitability.activeItems.length} seleccionados)`
+            : "Informe de Rentabilidad por Ítems"))
+    : "Informe de Rentabilidad por Orden";
   const titles = {
-    rentabilidad: "Informe de Rentabilidad",
+    rentabilidad: rentTitle,
     financiero: "Informe Financiero y Estado de Cuentas",
     costos: "Análisis de Costos y Gastos",
     ventas: "Corrido de Ventas",
@@ -30207,6 +31387,7 @@ function printActiveExecutiveReport() {
   win.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8" /><title>${escapeHtml(repTitle)} — Rectificadora Renacer</title>
     <style>
       body{font-family:Inter,Arial,sans-serif;color:#0f172a;padding:24px;font-size:12px;}
+      .no-print-in-report{display:none!important;}
       .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #182254;padding-bottom:12px;margin-bottom:16px;}
       .hdr h1{margin:0;font-size:18px;color:#182254;}
       .hdr small{color:#475569;font-weight:700;}
@@ -30215,6 +31396,9 @@ function printActiveExecutiveReport() {
       .kpi-label{font-size:10px;font-weight:800;color:#475569;text-transform:uppercase;display:block;}
       .kpi-value{font-size:17px;font-weight:900;margin:4px 0;}
       .kpi-sub{font-size:10px;color:#64748b;}
+      .lista-ab-chip{display:inline-block;padding:1px 5px;border:1px solid #cbd5e1;border-radius:4px;font-size:9.5px;margin:1px 2px 1px 0;}
+      .profit-meta-progress-track{height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden;}
+      .profit-meta-progress-fill{height:100%;}
       table{width:100%;border-collapse:collapse;margin-bottom:14px;font-size:11px;}
       th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;}
       th{background:#182254;color:#fff;font-weight:800;}
@@ -30245,20 +31429,70 @@ function exportActiveExecutiveReportCsv() {
   let filename = `Renacer_${activeReportTab}_${getLocalIsoDate()}.csv`;
 
   if (activeReportTab === "rentabilidad") {
-    rows.push(["Troquel", "Fecha", "Cliente", "Vehiculo", "Facturado_USD", "Destajo_ListaB_USD", "Costo_Repuestos_USD", "Ganancia_Orden_USD", "Margen_Pct"]);
-    m.profitabilityOrders.forEach((r) => {
+    if (reportProfitSubView === "items" && m.itemProfitability) {
+      const ip = m.itemProfitability;
+      filename = `Renacer_rentabilidad_items_${getLocalIsoDate()}.csv`;
+      rows.push(["Seccion", "Item_Servicio", "Categoria", "Destajos_Anclados", "Veces_Vendido", "Unidades", "Venta_Bruta_USD", "Costo_Directo_USD", "Ganancia_Neta_USD", "Margen_Pct"]);
+      ip.activeItems.forEach((it) => {
+        rows.push([
+          "RESUMEN_ITEM",
+          it.nombre,
+          it.categoria,
+          it.linkedDestajoNames.join(" + ") || (it.sinDestajoAuto ? "Sin destajo directo" : "Cruce por nombre"),
+          it.veces,
+          it.unidades,
+          it.ventaBruta.toFixed(2),
+          it.costoDirecto.toFixed(2),
+          it.gananciaNeta.toFixed(2),
+          it.margenPct.toFixed(1) + "%"
+        ]);
+      });
       rows.push([
-        "#" + r.order.codigo_troquel,
-        cleanDateISO(r.order.fecha_ingreso, false),
-        r.order.nombre_cliente,
-        `${r.order.datos_motor?.modelo || ""} ${r.order.datos_motor?.marca || ""}`.trim(),
-        r.facturado.toFixed(2),
-        r.costoDestajo.toFixed(2),
-        r.costoRepInv.toFixed(2),
-        r.gananciaOrden.toFixed(2),
-        r.margenPct.toFixed(1) + "%"
+        "TOTAL_GRUPO",
+        ip.activeGroup ? ip.activeGroup.nombre : "Selección Activa",
+        "",
+        "",
+        ip.totalVeces,
+        ip.totalUnidades,
+        ip.totalVenta.toFixed(2),
+        ip.totalCostoDirecto.toFixed(2),
+        ip.totalGanancia.toFixed(2),
+        ip.margenPct.toFixed(1) + "%"
       ]);
-    });
+      rows.push([]);
+      rows.push(["Seccion", "Fecha", "Troquel", "Cliente", "Vehiculo", "Item_Vendido", "Unidades", "Venta_USD", "Desglose_Costos_Directos", "Costo_Directo_USD", "Ganancia_Neta_USD", "Margen_Pct"]);
+      ip.activeOccurrences.forEach((oc) => {
+        rows.push([
+          "SALIDA_DETALLE",
+          oc.fecha,
+          "#" + oc.troquel,
+          oc.cliente,
+          oc.motor,
+          oc.itemNombre,
+          oc.cantidad,
+          oc.venta.toFixed(2),
+          oc.matchedSubs.map((ms) => `${ms.descripcion} (${ms.tecnico}): $${Number(ms.costo || 0).toFixed(2)}`).join(" | ") || "Sin costo directo",
+          oc.costoDirecto.toFixed(2),
+          oc.ganancia.toFixed(2),
+          oc.margenPct.toFixed(1) + "%"
+        ]);
+      });
+    } else {
+      rows.push(["Troquel", "Fecha", "Cliente", "Vehiculo", "Facturado_USD", "Destajo_ListaB_USD", "Costo_Repuestos_USD", "Ganancia_Orden_USD", "Margen_Pct"]);
+      m.profitabilityOrders.forEach((r) => {
+        rows.push([
+          "#" + r.order.codigo_troquel,
+          cleanDateISO(r.order.fecha_ingreso, false),
+          r.order.nombre_cliente,
+          `${r.order.datos_motor?.modelo || ""} ${r.order.datos_motor?.marca || ""}`.trim(),
+          r.facturado.toFixed(2),
+          r.costoDestajo.toFixed(2),
+          r.costoRepInv.toFixed(2),
+          r.gananciaOrden.toFixed(2),
+          r.margenPct.toFixed(1) + "%"
+        ]);
+      });
+    }
   } else if (activeReportTab === "financiero") {
     rows.push(["Seccion", "Categoria_o_Cuenta", "Cantidad_Movs", "Monto_USD"]);
     m.ingresosByCat.forEach((c) => rows.push(["Ingreso Operativo", c.categoria, c.count, c.total.toFixed(2)]));
