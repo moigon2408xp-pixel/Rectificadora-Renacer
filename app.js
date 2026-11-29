@@ -68,7 +68,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.28.v52";
+const CURRENT_APP_VERSION = "2026.11.29.v52.1";
 
 /* ---------- Helpers Globales v49 (Saldos Iniciales, Adelantos Universales, Google Maps y Lista A->B) ---------- */
 function normalizeTextPlain(str) {
@@ -7585,7 +7585,9 @@ function renderReceptionScreen() {
             <tr>
               <td>
                 <strong style="font-family:'JetBrains Mono',monospace; color:var(--renacer-gold); font-size:14px;">#${escapeHtml(o.codigo_troquel)}</strong>
-                <div style="font-size:11px; color:var(--text-muted);">${formatDateHuman(o.fecha_ingreso, false)}</div>
+                <div style="font-size:11px; color:var(--text-muted);">
+              Ent: ${formatDateHuman(o.fecha_ingreso, false)}${getOrderExitDateIso(o) ? ` · <span style="color:#22c55e; font-weight:700;">Sal: ${formatDateHuman(getOrderExitDateIso(o), false)}</span>` : ""}
+            </div>
               </td>
               <td>
                 <strong>${escapeHtml(o.nombre_cliente)}</strong>
@@ -9923,6 +9925,96 @@ function renderEnriqueHub() {
 
 /* ---------- 2. TABLERO DE LOS 6 ESTADOS OFICIALES DEL TALLER RENACER (JESÚS ANDRADE) ---------- */
 let pipelineWarrantySubfilter = "all"; // "all" | "active_warranty"
+let pipelineDateMode = "entrada"; // "entrada" | "salida"
+let pipelineDateFrom = "";
+let pipelineDateTo = "";
+let pipelineDatePreset = ""; // "" | "hoy" | "semana" | "mes" | "custom"
+
+function getOrderEntryDateIso(order) {
+  if (!order) return "";
+  return cleanDateISO(order.fecha_ingreso || "", false);
+}
+
+function getOrderExitDateIso(order) {
+  if (!order) return "";
+  const direct = cleanDateISO(order.fecha_entrega || order.fecha_archivado || "", false);
+  if (direct) return direct;
+  if (order.estado_actual === "archivado") {
+    const garIso = cleanDateISO(order.fecha_garantia_hasta || "", false);
+    if (garIso && /^\d{4}-\d{2}-\d{2}$/.test(garIso)) {
+      const prevYear = Number(garIso.slice(0, 4)) - 1;
+      return `${prevYear}${garIso.slice(4)}`;
+    }
+    return cleanDateISO(order.ultima_actualizacion || order.fecha_ingreso || "", false);
+  }
+  return "";
+}
+
+function matchesPipelineDateFilter(order) {
+  if (!pipelineDateFrom && !pipelineDateTo) return true;
+  const targetIso = pipelineDateMode === "salida" ? getOrderExitDateIso(order) : getOrderEntryDateIso(order);
+  if (!targetIso) return false;
+  if (pipelineDateFrom && targetIso < pipelineDateFrom) return false;
+  if (pipelineDateTo && targetIso > pipelineDateTo) return false;
+  return true;
+}
+
+function setPipelineDateMode(mode) {
+  pipelineDateMode = mode === "salida" ? "salida" : "entrada";
+  if (pipelineDateFrom || pipelineDateTo) {
+    currentPhaseFilter = "all";
+  }
+  renderScreen();
+}
+
+function setPipelineDateValue(which, val) {
+  const wasActive = Boolean(pipelineDateFrom || pipelineDateTo);
+  if (which === "from") pipelineDateFrom = val || "";
+  if (which === "to") pipelineDateTo = val || "";
+  const isNowActive = Boolean(pipelineDateFrom || pipelineDateTo);
+  pipelineDatePreset = isNowActive ? "custom" : "";
+  if (!wasActive && isNowActive) {
+    currentPhaseFilter = "all";
+  }
+  renderScreen();
+}
+
+function setPipelineDatePreset(preset) {
+  if (!preset || preset === "clear") {
+    pipelineDateFrom = "";
+    pipelineDateTo = "";
+    pipelineDatePreset = "";
+    renderScreen();
+    return;
+  }
+  const now = new Date();
+  if (preset === "hoy") {
+    const today = getLocalIsoDate(now);
+    pipelineDateFrom = today;
+    pipelineDateTo = today;
+  } else if (preset === "semana") {
+    const wk = getCurrentPayrollWeekRange();
+    pipelineDateFrom = wk.startIso;
+    pipelineDateTo = wk.endIso;
+  } else if (preset === "mes") {
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const lastDay = new Date(y, now.getMonth() + 1, 0).getDate();
+    pipelineDateFrom = `${y}-${m}-01`;
+    pipelineDateTo = `${y}-${m}-${String(lastDay).padStart(2, "0")}`;
+  }
+  pipelineDatePreset = preset;
+  currentPhaseFilter = "all";
+  renderScreen();
+}
+
+function clearPipelineDateFilter() {
+  pipelineDateFrom = "";
+  pipelineDateTo = "";
+  pipelineDatePreset = "";
+  renderScreen();
+}
+
 let pipelineSortOrder = (function () {
   try {
     const saved = localStorage.getItem("RENACER_PIPELINE_SORT");
@@ -9958,23 +10050,29 @@ function renderPipelineScreen(forcedState) {
     return renderWorkerPanelScreen();
   }
   const activeFilter = forcedState && forcedState !== "all" ? forcedState : currentPhaseFilter;
+  const hasDateFilter = Boolean(pipelineDateFrom || pipelineDateTo);
+  const dateBaseOrders = hasDateFilter
+    ? db.ordenes.filter((o) => matchesPipelineDateFilter(o))
+    : db.ordenes.slice();
 
-  const countArchivados = db.ordenes.filter((o) => o.estado_actual === "archivado" || o.estado_actual === "anulado").length;
-  const countGarantias = db.ordenes.filter((o) => Boolean(o.garantia_activa)).length;
+  const countArchivados = dateBaseOrders.filter((o) => o.estado_actual === "archivado" || o.estado_actual === "anulado").length;
+  const countGarantias = dateBaseOrders.filter((o) => Boolean(o.garantia_activa)).length;
 
   const counts = {
-    all: db.ordenes.filter((o) => o.estado_actual !== "anulado" && o.estado_actual !== "archivado").length,
-    recepcion: db.ordenes.filter((o) => o.estado_actual === "recepcion" || o.estado_actual === "diagnostico_presupuesto").length,
-    diagnostico: db.ordenes.filter((o) => o.estado_actual === "diagnostico").length,
-    aprobacion: db.ordenes.filter((o) => o.estado_actual === "aprobacion" || o.estado_actual === "esperando_aprobacion_abono").length,
-    servicio: db.ordenes.filter((o) => o.estado_actual === "servicio" || o.estado_actual === "asignacion_ejecucion" || o.estado_actual === "terminado").length,
-    calidad: db.ordenes.filter((o) => o.estado_actual === "calidad" || o.estado_actual === "control_calidad").length,
-    entrega: db.ordenes.filter((o) => (o.estado_actual === "entrega" || o.estado_actual === "entregado") && o.estado_actual !== "archivado").length,
+    all: hasDateFilter
+      ? dateBaseOrders.filter((o) => o.estado_actual !== "anulado").length
+      : dateBaseOrders.filter((o) => o.estado_actual !== "anulado" && o.estado_actual !== "archivado").length,
+    recepcion: dateBaseOrders.filter((o) => o.estado_actual === "recepcion" || o.estado_actual === "diagnostico_presupuesto").length,
+    diagnostico: dateBaseOrders.filter((o) => o.estado_actual === "diagnostico").length,
+    aprobacion: dateBaseOrders.filter((o) => o.estado_actual === "aprobacion" || o.estado_actual === "esperando_aprobacion_abono").length,
+    servicio: dateBaseOrders.filter((o) => o.estado_actual === "servicio" || o.estado_actual === "asignacion_ejecucion" || o.estado_actual === "terminado").length,
+    calidad: dateBaseOrders.filter((o) => o.estado_actual === "calidad" || o.estado_actual === "control_calidad").length,
+    entrega: dateBaseOrders.filter((o) => (o.estado_actual === "entrega" || o.estado_actual === "entregado") && o.estado_actual !== "archivado").length,
     archivados: countArchivados,
     garantias: countGarantias
   };
 
-  let filteredOrders = db.ordenes.slice();
+  let filteredOrders = dateBaseOrders.slice();
   if (activeFilter === "archivado") {
     filteredOrders = filteredOrders.filter((o) => o.estado_actual === "archivado" || o.estado_actual === "anulado");
     if (pipelineWarrantySubfilter === "active_warranty") {
@@ -9993,9 +10091,14 @@ function renderPipelineScreen(forcedState) {
   } else if (activeFilter === "entrega" || activeFilter === "entregado") {
     filteredOrders = filteredOrders.filter((o) => (o.estado_actual === "entrega" || o.estado_actual === "entregado") && o.estado_actual !== "archivado");
   } else {
-    // En 'all', mostrar piezas activas del taller (excluye archivadas y anuladas)
-    filteredOrders = filteredOrders.filter((o) => o.estado_actual !== "anulado" && o.estado_actual !== "archivado");
+    // Sin filtro de fecha: mostrar activas (excluye archivadas/anuladas).
+    // Con filtro de fecha (Entrada o Salida): mostrar TODAS las órdenes del período INCLUYENDO las Archivadas.
+    filteredOrders = hasDateFilter
+      ? filteredOrders.filter((o) => o.estado_actual !== "anulado")
+      : filteredOrders.filter((o) => o.estado_actual !== "anulado" && o.estado_actual !== "archivado");
   }
+
+  const matchedArchivedInView = filteredOrders.filter((o) => o.estado_actual === "archivado").length;
 
   if (searchQuery) {
     filteredOrders = filteredOrders.filter((o) => {
@@ -10069,7 +10172,7 @@ function renderPipelineScreen(forcedState) {
         </button>
 
         <button type="button" class="btn ${activeFilter === "all" ? "btn--primary" : "btn--ghost"}" onclick="setPhaseFilter('all')">
-          Activas en Taller (${counts.all})
+          ${hasDateFilter ? `Todas del Período (${counts.all})` : `Activas en Taller (${counts.all})`}
         </button>
         <button type="button" class="btn btn--gold" onclick="openNewOrderModal()">
           <i class="fas fa-plus"></i> Nueva Orden
@@ -10100,9 +10203,53 @@ function renderPipelineScreen(forcedState) {
       <button type="button" class="stage-pill-btn ${activeFilter === "archivado" ? "active" : ""}" onclick="setPhaseFilter('archivado')" style="border-color:rgba(148, 163, 184, 0.4);" title="Órdenes Archivadas y Garantías">
         <i class="fas fa-archive"></i> Archivados &amp; Garantía <span class="count-badge" style="background:rgba(255,255,255,0.15); color:#fff;">${counts.archivados}</span>
       </button>
-      <button type="button" class="stage-pill-reset" onclick="setPhaseFilter('all')" title="Ver todas las órdenes activas (${counts.all})">
+      <button type="button" class="stage-pill-reset" onclick="setPhaseFilter('all')" title="Ver todas las órdenes (${counts.all})">
         <i class="fas fa-filter-circle-xmark"></i>
       </button>
+    </div>
+
+    <!-- BARRA DE FILTRO POR FECHA (ENTRADA / SALIDA POR INDIVIDUAL · INCLUYE ARCHIVADAS) (v52.1) -->
+    <div class="pipeline-date-filter-bar ${hasDateFilter ? "is-filtered" : ""}">
+      <div class="pipeline-date-mode-group">
+        <span class="pipeline-date-label"><i class="fas fa-calendar-days"></i> Filtrar por:</span>
+        <button type="button" id="btn-pipeline-date-entrada" class="pipeline-date-mode-btn ${pipelineDateMode === "entrada" ? "active" : ""}" onclick="setPipelineDateMode('entrada')">
+          <i class="fas fa-calendar-plus"></i> Fecha de Entrada
+        </button>
+        <button type="button" id="btn-pipeline-date-salida" class="pipeline-date-mode-btn ${pipelineDateMode === "salida" ? "active" : ""}" onclick="setPipelineDateMode('salida')">
+          <i class="fas fa-calendar-check"></i> Fecha de Salida
+        </button>
+      </div>
+
+      <div class="pipeline-date-inputs-group">
+        <label class="pipeline-date-field">
+          <span>Desde</span>
+          <input type="date" id="pipeline-date-from" value="${escapeHtml(pipelineDateFrom)}" onchange="setPipelineDateValue('from', this.value)" />
+        </label>
+        <label class="pipeline-date-field">
+          <span>Hasta</span>
+          <input type="date" id="pipeline-date-to" value="${escapeHtml(pipelineDateTo)}" onchange="setPipelineDateValue('to', this.value)" />
+        </label>
+        <div class="pipeline-date-presets">
+          <button type="button" class="btn ${pipelineDatePreset === "hoy" ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setPipelineDatePreset('hoy')">Hoy</button>
+          <button type="button" class="btn ${pipelineDatePreset === "semana" ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setPipelineDatePreset('semana')">Semana</button>
+          <button type="button" class="btn ${pipelineDatePreset === "mes" ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setPipelineDatePreset('mes')">Mes</button>
+          ${hasDateFilter ? `
+            <button type="button" id="btn-pipeline-date-clear" class="btn btn--danger btn--xs" onclick="clearPipelineDateFilter()" title="Quitar filtro de fecha">
+              <i class="fas fa-times"></i> Quitar
+            </button>
+          ` : ""}
+        </div>
+      </div>
+      ${hasDateFilter ? `
+        <div class="pipeline-date-active-banner">
+          <i class="fas fa-filter"></i>
+          <span>
+            Filtro activo por <strong>${pipelineDateMode === "salida" ? "Fecha de Salida" : "Fecha de Entrada"}</strong>
+            (${pipelineDateFrom ? formatDateHuman(pipelineDateFrom, false) : "Inicio"} al ${pipelineDateTo ? formatDateHuman(pipelineDateTo, false) : "Hoy"}):
+            <strong>${filteredOrders.length} orden(es)</strong>${matchedArchivedInView > 0 ? ` · incluye <strong>${matchedArchivedInView} Archivada(s)</strong>` : " (incluye Archivadas)"}
+          </span>
+        </div>
+      ` : ""}
     </div>
 
     ${
@@ -10176,7 +10323,9 @@ function renderOrdersCompactTable(orders) {
             <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:14px; color:var(--renacer-gold);">
               TROQUEL #${o.codigo_troquel}
             </div>
-            <div style="font-size:11px; color:var(--text-muted);">${formatDateHuman(o.fecha_ingreso, false)}</div>
+            <div style="font-size:11px; color:var(--text-muted);">
+              Ent: ${formatDateHuman(o.fecha_ingreso, false)}${getOrderExitDateIso(o) ? ` · <span style="color:#22c55e; font-weight:700;">Sal: ${formatDateHuman(getOrderExitDateIso(o), false)}</span>` : ""}
+            </div>
           </td>
           <td>
             <div style="font-weight:800;">${o.nombre_cliente}</div>
@@ -10633,10 +10782,30 @@ function renderOrderCardTelegramStyle(order) {
         </div>
       </div>
 
-      <!-- 2. DATOS DE VEHÍCULO / MOTOR Y CLIENTE (DISEÑO IMAGEN 6) -->
+      <!-- 2. DATOS DE VEHÍCULO / MOTOR, FECHAS (ENTRADA / SALIDA) Y CLIENTE -->
       <div class="order-clean-subheader">
-        <div class="order-clean-brand">
-          ${formatVehicleModelFirstHtml(order.datos_motor, "card")}
+        <div class="order-clean-title-row">
+          <div class="order-clean-brand">
+            ${formatVehicleModelFirstHtml(order.datos_motor, "card")}
+          </div>
+          ${(() => {
+            const entIso = getOrderEntryDateIso(order);
+            const salIso = getOrderExitDateIso(order);
+            const entTxt = entIso ? formatDateHuman(entIso, false) : "Sin fecha";
+            const salTxt = salIso ? formatDateHuman(salIso, false) : "";
+            return `
+              <div class="order-card-dates-box" title="Fecha de Entrada${salTxt ? " y Fecha de Salida" : ""}">
+                <span class="order-date-pill order-date-pill--in">
+                  <i class="fas fa-calendar-plus"></i> Ent: ${escapeHtml(entTxt)}
+                </span>
+                ${salTxt ? `
+                  <span class="order-date-pill order-date-pill--out">
+                    <i class="fas fa-calendar-check"></i> Sal: ${escapeHtml(salTxt)}
+                  </span>
+                ` : ""}
+              </div>
+            `;
+          })()}
         </div>
         <div class="order-clean-client-info">
           <span><i class="fas fa-user"></i> ${order.nombre_cliente}</span>
@@ -27483,6 +27652,16 @@ function openEditCompleteOrderModal(orderId) {
               </select>
             </div>
           </div>
+          <div class="form-grid-2" style="margin-top:10px;">
+            <div class="form-field">
+              <label><i class="fas fa-calendar-plus"></i> Fecha de Entrada</label>
+              <input type="date" id="edit-ord-fecha-ingreso" value="${escapeHtml(getOrderEntryDateIso(order))}" />
+            </div>
+            <div class="form-field">
+              <label><i class="fas fa-calendar-check"></i> Fecha de Salida / Entrega <span style="font-size:10px; font-weight:700; color:var(--text-muted);">(Si ya salió)</span></label>
+              <input type="date" id="edit-ord-fecha-entrega" value="${escapeHtml(getOrderExitDateIso(order))}" />
+            </div>
+          </div>
           <div id="edit-ord-reopen-subs-wrap" class="hidden" style="margin-top:10px; padding:10px 12px; border-radius:10px; background:rgba(220,38,38,0.12); border:1.5px solid rgba(220,38,38,0.45);">
             <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:800; font-size:12.5px; color:#fca5a5;">
               <input type="checkbox" id="edit-ord-reopen-subs" checked style="width:17px; height:17px; accent-color:#dc2626;" />
@@ -27992,6 +28171,9 @@ function saveEditedCompleteOrder(orderId) {
   const troquel = (document.getElementById("edit-ord-troquel")?.value || "").trim();
   const estado = document.getElementById("edit-ord-estado")?.value || order.estado_actual;
   const condPago = document.getElementById("edit-ord-pago-condicion")?.value || order.tipo_condicion_pago;
+  const editFechaIngreso = (document.getElementById("edit-ord-fecha-ingreso")?.value || "").trim();
+  const editFechaEntregaEl = document.getElementById("edit-ord-fecha-entrega");
+  const editFechaEntrega = editFechaEntregaEl ? String(editFechaEntregaEl.value || "").trim() : null;
   const isPriority = Boolean(document.getElementById("edit-ord-priority")?.checked);
   const reopenWrap = document.getElementById("edit-ord-reopen-subs-wrap");
   const shouldReopenSubs = Boolean(
@@ -28031,6 +28213,13 @@ function saveEditedCompleteOrder(orderId) {
   order.estado_actual = estado;
   order.tipo_condicion_pago = condPago;
   order.prioridad_alta = isPriority;
+  if (editFechaIngreso && /^\d{4}-\d{2}-\d{2}$/.test(editFechaIngreso)) {
+    const prevTimeMatch = String(order.fecha_ingreso || "").match(/\s(\d{2}:\d{2}(?::\d{2})?)$/);
+    order.fecha_ingreso = prevTimeMatch ? `${editFechaIngreso} ${prevTimeMatch[1]}` : editFechaIngreso;
+  }
+  if (editFechaEntrega !== null) {
+    order.fecha_entrega = /^\d{4}-\d{2}-\d{2}$/.test(editFechaEntrega) ? editFechaEntrega : "";
+  }
   order.updated_at = nowTs;
   if (estado !== prevEstado) {
     order.stage_updated_at = nowTs;
