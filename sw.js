@@ -1,4 +1,4 @@
-const CACHE_NAME = 'renacer-taller-v52-2';
+const CACHE_NAME = 'renacer-taller-v52-3';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -15,7 +15,7 @@ const STATIC_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return Promise.allSettled(STATIC_ASSETS.map((asset) => cache.add(asset).catch(() => {})));
+      return Promise.all(STATIC_ASSETS.map((asset) => cache.add(asset).catch(() => null)));
     }).then(() => self.skipWaiting())
   );
 });
