@@ -13,6 +13,22 @@
  * ============================================================================
  */
 
+function safeLocalStorageGet(key) {
+  try {
+    return typeof localStorage !== "undefined" && localStorage ? localStorage.getItem(key) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function safeLocalStorageSet(key, val) {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      localStorage.setItem(key, val);
+    }
+  } catch (e) {}
+}
+
 const STORAGE_KEY = "RECTIFICADORA_RENACER_DB_V8";
 const SESSION_KEY = "RECTIFICADORA_RENACER_SESSION_V6";
 const DIRTY_FLAG_KEY = "RECTIFICADORA_RENACER_DIRTY_V8";
@@ -22,10 +38,10 @@ const LOCAL_BACKUPS_KEY = "RECTIFICADORA_RENACER_LOCAL_BACKUPS_V8";
 const CATALOGS_VAULT_KEY = "RECTIFICADORA_RENACER_CATALOGS_VAULT_V1";
 const BITACORA_READS_KEY = "RECTIFICADORA_RENACER_BITACORA_READS_V1";
 const DEFAULT_GAS_API_URL = "https://script.google.com/macros/s/AKfycbxyK00PgiP58wNO8bWhsmnfq_V424dcUh3_bcktKeeepTXEWWJmA4QuPN9k_aLB6mrWCA/exec";
-let GAS_API_URL = localStorage.getItem("RENACER_GAS_API_URL") || DEFAULT_GAS_API_URL;
+let GAS_API_URL = safeLocalStorageGet("RENACER_GAS_API_URL") || DEFAULT_GAS_API_URL;
 if (!GAS_API_URL || !GAS_API_URL.includes("AKfycbxyK00PgiP58wNO8bWhsmnfq_V424dcUh3_bcktKeeepTXEWWJmA4QuPN9k_aLB6mrWCA")) {
   GAS_API_URL = DEFAULT_GAS_API_URL;
-  localStorage.setItem("RENACER_GAS_API_URL", DEFAULT_GAS_API_URL);
+  safeLocalStorageSet("RENACER_GAS_API_URL", DEFAULT_GAS_API_URL);
 }
 let lastCloudSyncTime = "Conectado";
 let cloudSyncStatus = "online"; // 'online' | 'syncing' | 'pending' | 'error'
@@ -34,15 +50,15 @@ let cloudPushInFlight = false;
 let cloudPushPending = false;
 let cloudPushDebounceTimer = null;
 let cloudRetryTimer = null;
-let hasUnsyncedLocalChanges = Boolean(localStorage.getItem(DIRTY_FLAG_KEY));
-let lastKnownCloudRevision = Number(localStorage.getItem(CLOUD_REV_KEY) || "0") || 0;
+let hasUnsyncedLocalChanges = Boolean(safeLocalStorageGet(DIRTY_FLAG_KEY));
+let lastKnownCloudRevision = Number(safeLocalStorageGet(CLOUD_REV_KEY) || "0") || 0;
 let cloudBackupsSupported = false;
 let cloudDedicatedTabsSupported = false;
 let cloudTurboSyncSupported = false;
 let lastSyncedTabHashes = {};
 let lastSyncedRecordDigests = (function () {
   try {
-    const raw = localStorage.getItem(SYNC_BASE_DIGESTS_KEY);
+    const raw = safeLocalStorageGet(SYNC_BASE_DIGESTS_KEY);
     return raw ? JSON.parse(raw) || {} : {};
   } catch (e) {
     return {};
@@ -57,7 +73,7 @@ function isDoubleActionGuard(actionKey, windowMs = 1800) {
   return false;
 }
 let lastLocalBackupSaveTs = 0;
-let lastLocalMutationTs = Number(localStorage.getItem(DIRTY_FLAG_KEY) || "0") || 0;
+let lastLocalMutationTs = Number(safeLocalStorageGet(DIRTY_FLAG_KEY) || "0") || 0;
 let lastCloudPushDoneTs = 0;
 let lastCloudPullDoneTs = 0;
 let cloudPushConsecutiveFailures = 0;
@@ -68,7 +84,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.30.v52.3";
+const CURRENT_APP_VERSION = "2026.11.30.v52.4";
 const WARRANTY_DAYS_RENACER = 30;
 
 function addDaysToIsoDate(baseDateOrIso, days = WARRANTY_DAYS_RENACER) {
@@ -1122,7 +1138,7 @@ let currentUser = null;
 let currentTab = "pipeline";
 let currentPhaseFilter = "all";
 let searchQuery = "";
-let currentViewMode = localStorage.getItem("RENACER_VIEW_MODE") || "table"; // 'table' (compacta) | 'cards' (detallada)
+let currentViewMode = safeLocalStorageGet("RENACER_VIEW_MODE") || "table"; // 'table' (compacta) | 'cards' (detallada)
 
 function setViewMode(mode) {
   currentViewMode = mode;
@@ -1803,7 +1819,8 @@ function prepareSheetsPayload(sourceDb) {
         cuenta_pago: o.cuenta_pago || "",
         updated_at: Number(o.updated_at) || 0,
         fin_updated_at: Number(o.fin_updated_at) || 0,
-        stage_updated_at: Number(o.stage_updated_at) || 0
+        stage_updated_at: Number(o.stage_updated_at) || 0,
+        photos_updated_at: Number(o.photos_updated_at) || 0
       }),
       foto_entrega_final: sanitizeSheetsCellStr(o.foto_entrega_final || "", 44000),
       ultima_actualizacion: nowStr
@@ -1976,8 +1993,8 @@ function prepareSheetsPayload(sourceDb) {
       rentabilidad_grupos: Array.isArray(((_o1) => (_o1 != null ? _o1.rentabilidad_grupos : undefined))(d.config)) ? d.config.rentabilidad_grupos : undefined,
       migrations: ((_o1) => (_o1 != null ? _o1.migrations : undefined))(d.config) || { javier_gerencia_v38: true },
       doc_template: ((_o1) => (_o1 != null ? _o1.doc_template : undefined))(d.config) || {
-        tipo_documento: "ORDEN Y PRESUPUESTO",
-        razon_social: "RECTIFICADORA RENACER C.A.",
+        tipo_documento: "NOTA DE ENTREGA",
+        razon_social: "RECTIFICADORA RENACER",
         subtitulo: "Especialistas en Rectificación de Motores, Cámaras, Cigüeñales y Bloques · Maracaibo, Zulia",
         rif: "",
         direccion_fiscal: "Maracaibo, Edo. Zulia",
@@ -2385,7 +2402,7 @@ function hydrateDatabaseFromSheets(cloudData) {
         serial: motorObj.serial || "S/N",
         observaciones: motorObj.observaciones || ""
       },
-      galeria_fotos_pieza: Array.isArray(fotosPieza) && fotosPieza.length ? fotosPieza : [DEMO_PHOTOS.camaraCorsa],
+      galeria_fotos_pieza: Array.isArray(fotosPieza) && (fotosPieza.length || Number(qcMeta.photos_updated_at) > 0) ? fotosPieza : [DEMO_PHOTOS.camaraCorsa],
       galeria_fotos_repuestos: Array.isArray(fotosRep) ? fotosRep : [],
       repuestos_comprados_taller: Boolean(motorObj.repuestos_comprados_taller),
       items_repuestos: Array.isArray(motorObj.items_repuestos) ? motorObj.items_repuestos : [],
@@ -2416,7 +2433,8 @@ function hydrateDatabaseFromSheets(cloudData) {
       cuenta_pago: String(qcMeta.cuenta_pago || o.cuenta_pago || ""),
       updated_at: Number(qcMeta.updated_at) || 0,
       fin_updated_at: Number(qcMeta.fin_updated_at) || 0,
-      stage_updated_at: Number(qcMeta.stage_updated_at) || 0
+      stage_updated_at: Number(qcMeta.stage_updated_at) || 0,
+      photos_updated_at: Number(qcMeta.photos_updated_at) || 0
     };
   });
 
@@ -3000,15 +3018,19 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
   // 2. Registros ya guardados en db (si el usuario pulsó Guardar antes de terminar Drive en segundo plano)
   (db.ordenes || []).forEach((o) => {
     if (!o) return;
+    let orderGallerySwapped = false;
     if (Array.isArray(o.galeria_fotos_pieza)) {
       o.galeria_fotos_pieza.forEach((u, i) => {
-        if (u === oldDataUrl) { o.galeria_fotos_pieza[i] = newDriveUrl; changedDb = true; }
+        if (u === oldDataUrl) { o.galeria_fotos_pieza[i] = newDriveUrl; changedDb = true; orderGallerySwapped = true; }
       });
     }
     if (Array.isArray(o.galeria_fotos_repuestos)) {
       o.galeria_fotos_repuestos.forEach((u, i) => {
-        if (u === oldDataUrl) { o.galeria_fotos_repuestos[i] = newDriveUrl; changedDb = true; }
+        if (u === oldDataUrl) { o.galeria_fotos_repuestos[i] = newDriveUrl; changedDb = true; orderGallerySwapped = true; }
       });
+    }
+    if (orderGallerySwapped) {
+      o.photos_updated_at = Math.max(Date.now(), (Number(o.photos_updated_at) || 0) + 1);
     }
     if (o.comprobante_pago_foto === oldDataUrl) { o.comprobante_pago_foto = newDriveUrl; changedDb = true; }
     if (o.foto_entrega_final === oldDataUrl) { o.foto_entrega_final = newDriveUrl; changedDb = true; }
@@ -3375,9 +3397,51 @@ function mergePhotoArraysUnion(arrA, arrB) {
   return Array.isArray(arrA) && arrA.length ? arrA : (Array.isArray(arrB) ? arrB : []);
 }
 
+function resolveOrderPhotosMerge(serverOrd, localOrd, actorIsAdmin) {
+  const sPhotoTs = Number(serverOrd && serverOrd.photos_updated_at) || 0;
+  const lPhotoTs = Number(localOrd && localOrd.photos_updated_at) || 0;
+  const maxPhotoTs = Math.max(sPhotoTs, lPhotoTs);
+
+  if (!actorIsAdmin) {
+    if (sPhotoTs > lPhotoTs) {
+      return {
+        galeria_fotos_pieza: Array.isArray(serverOrd.galeria_fotos_pieza) ? serverOrd.galeria_fotos_pieza.slice() : [],
+        galeria_fotos_repuestos: Array.isArray(serverOrd.galeria_fotos_repuestos) ? serverOrd.galeria_fotos_repuestos.slice() : [],
+        photos_updated_at: maxPhotoTs
+      };
+    }
+    return {
+      galeria_fotos_pieza: mergePhotoArraysUnion(serverOrd.galeria_fotos_pieza, localOrd.galeria_fotos_pieza),
+      galeria_fotos_repuestos: mergePhotoArraysUnion(serverOrd.galeria_fotos_repuestos, localOrd.galeria_fotos_repuestos),
+      photos_updated_at: maxPhotoTs
+    };
+  }
+
+  if (lPhotoTs > sPhotoTs) {
+    return {
+      galeria_fotos_pieza: Array.isArray(localOrd.galeria_fotos_pieza) ? localOrd.galeria_fotos_pieza.slice() : [],
+      galeria_fotos_repuestos: Array.isArray(localOrd.galeria_fotos_repuestos) ? localOrd.galeria_fotos_repuestos.slice() : [],
+      photos_updated_at: maxPhotoTs
+    };
+  }
+  if (sPhotoTs > lPhotoTs) {
+    return {
+      galeria_fotos_pieza: Array.isArray(serverOrd.galeria_fotos_pieza) ? serverOrd.galeria_fotos_pieza.slice() : [],
+      galeria_fotos_repuestos: Array.isArray(serverOrd.galeria_fotos_repuestos) ? serverOrd.galeria_fotos_repuestos.slice() : [],
+      photos_updated_at: maxPhotoTs
+    };
+  }
+  return {
+    galeria_fotos_pieza: mergePhotoArraysUnion(serverOrd.galeria_fotos_pieza, localOrd.galeria_fotos_pieza),
+    galeria_fotos_repuestos: mergePhotoArraysUnion(serverOrd.galeria_fotos_repuestos, localOrd.galeria_fotos_repuestos),
+    photos_updated_at: maxPhotoTs
+  };
+}
+
 function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
   const s = serverOrd;
   const l = localOrd;
+  const mergedPhotos = resolveOrderPhotosMerge(s, l, actorIsAdmin);
 
   // FIREWALL ESTRICTO PARA TÉCNICOS / RECEPCIÓN:
   // Jamás pueden sobrescribir montos, abonos, saldos, servicios, comprobantes ni retroceder etapas avanzadas.
@@ -3396,8 +3460,9 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     }
     out.tiempo_neto_minutos = Math.max(Number(s.tiempo_neto_minutos) || 0, Number(l.tiempo_neto_minutos) || 0);
     out.fecha_inicio_produccion = s.fecha_inicio_produccion || l.fecha_inicio_produccion || "";
-    out.galeria_fotos_pieza = mergePhotoArraysUnion(s.galeria_fotos_pieza, l.galeria_fotos_pieza);
-    out.galeria_fotos_repuestos = mergePhotoArraysUnion(s.galeria_fotos_repuestos, l.galeria_fotos_repuestos);
+    out.galeria_fotos_pieza = mergedPhotos.galeria_fotos_pieza;
+    out.galeria_fotos_repuestos = mergedPhotos.galeria_fotos_repuestos;
+    out.photos_updated_at = mergedPhotos.photos_updated_at;
     out.updated_at = Math.max(Number(s.updated_at) || 0, Number(l.updated_at) || 0);
     return out;
   }
@@ -3440,10 +3505,11 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     foto_entrega_final: stageWinner.foto_entrega_final || s.foto_entrega_final || l.foto_entrega_final || "",
     factura_bloqueada: Boolean(stageWinner.factura_bloqueada || stageWinner.estado_actual === "archivado"),
     stage_updated_at: Math.max(sStageTs, lStageTs),
-    // Acumulativos (jamás decrecen ni pierden fotos)
+    // Acumulativos y dominio multimedia (respeta eliminaciones/reemplazos explícitos más recientes vía photos_updated_at)
     tiempo_neto_minutos: Math.max(Number(s.tiempo_neto_minutos) || 0, Number(l.tiempo_neto_minutos) || 0),
-    galeria_fotos_pieza: mergePhotoArraysUnion(s.galeria_fotos_pieza, l.galeria_fotos_pieza),
-    galeria_fotos_repuestos: mergePhotoArraysUnion(s.galeria_fotos_repuestos, l.galeria_fotos_repuestos),
+    galeria_fotos_pieza: mergedPhotos.galeria_fotos_pieza,
+    galeria_fotos_repuestos: mergedPhotos.galeria_fotos_repuestos,
+    photos_updated_at: mergedPhotos.photos_updated_at,
     updated_at: Math.max(Number(s.updated_at) || 0, Number(l.updated_at) || 0)
   };
 }
@@ -4147,7 +4213,10 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
 
   // BLINDAJE ANTI-PÉRDIDA: si hay cambios locales que aún NO han sido confirmados por Google Sheets,
   // JAMÁS bajar datos viejos encima del trabajo del usuario. Primero subir los cambios pendientes.
-  if (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending || cloudPushDebounceTimer) {
+  // Excepción controlada (v52.4): en pantalla de login sin sesión iniciada (!currentUser && forceFull),
+  // permitir refrescar la lista de usuarios desde la nube sin quedar bloqueado por una marca sucia previa.
+  const bypassDirtyForLogin = Boolean(forceFull && !currentUser);
+  if (!bypassDirtyForLogin && (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending || cloudPushDebounceTimer)) {
     if (silent) {
       if (!cloudPushInFlight && !cloudPushDebounceTimer) {
         _executeSingleCloudPush(true);
@@ -4201,7 +4270,7 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       }
 
       // PROTECCIÓN ANTI-SOBREESCRITURA: si el usuario hizo un cambio local o abrió un modal mientras esta lectura viajaba, descartarla
-      if (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending || lastLocalMutationTs > pullStartTs || (silent && isAnyModalOpen())) {
+      if (!bypassDirtyForLogin && (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending || lastLocalMutationTs > pullStartTs || (silent && isAnyModalOpen()))) {
         updateCloudSyncBadge(hasUnsyncedLocalChanges ? "syncing" : "online");
         return false;
       }
@@ -5408,6 +5477,15 @@ async function handleManualLogin(e) {
   return false;
 }
 window.handleManualLogin = handleManualLogin;
+(function markLoginBootReady() {
+  try {
+    const st = document.getElementById("login-boot-status");
+    if (st) {
+      st.style.color = "#4ade80";
+      st.textContent = "v52.4 · Motor listo";
+    }
+  } catch (e) {}
+})();
 
 /* ---------- Autenticación Biométrica Real (WebAuthn: Huella Android / Face ID iPhone — v49) ---------- */
 const WEBAUTHN_STORAGE_KEY = "RENACER_WEBAUTHN_CREDS_V1";
@@ -6525,8 +6603,8 @@ function getTabsForRole(role) {
     ];
   }
 
-  // PERFIL SIMPLIFICADO ENRIQUE ANDRADE (ADMINISTRACIÓN) (v50):
-  // MI MESA DE TRABAJO destacada en oro + Seguimiento de Órdenes, Finanzas, Personal y Comisiones, Asistencia Semanal
+  // PERFIL SIMPLIFICADO ENRIQUE ANDRADE (ADMINISTRACIÓN) (v50 / v52.4):
+  // MI MESA DE TRABAJO destacada en oro + Seguimiento de Órdenes, Finanzas, Personal y Comisiones, Facturas por cobrar, Asistencia Semanal
   if (isEnriqueAdminUser(currentUser)) {
     const enrScopeIds = getWorkerPanelScopeIds(currentUser.id_usuario);
     const myTasks = (db.subtareas || []).filter(
@@ -6537,6 +6615,7 @@ function getTabsForRole(role) {
       { id: "pipeline", label: "Seguimiento de Órdenes", shortLabel: "Órdenes", icon: "fa-clipboard-list", badge: db.ordenes.length },
       { id: "finances_ledger", label: "Finanzas", shortLabel: "Finanzas", icon: "fa-chart-line" },
       { id: "commissions_hr", label: "Personal y Comisiones", shortLabel: "Personal", icon: "fa-user-check" },
+      { id: "accounts_receivable", label: "Facturas por cobrar", shortLabel: "Cobrar", icon: "fa-file-invoice-dollar", badge: countAR },
       { id: "attendance", label: "Asistencia Semanal", shortLabel: "Asistencia", icon: "fa-calendar-week" }
     ];
   }
@@ -6641,9 +6720,9 @@ function navigateTab(tabId) {
     if (tabId === "default") tabId = "inventario";
   }
   if (isEnriqueAdminUser(currentUser)) {
-    const allowedForEnrique = ["worker_panel", "pipeline", "finances_ledger", "commissions_hr", "attendance", "default"];
+    const allowedForEnrique = ["worker_panel", "pipeline", "finances_ledger", "commissions_hr", "accounts_receivable", "attendance", "default"];
     if (!allowedForEnrique.includes(tabId)) {
-      showToast("Tu perfil simplificado incluye Mi Mesa de Trabajo, Órdenes, Finanzas, Personal y Asistencia.", "info");
+      showToast("Tu perfil simplificado incluye Mi Mesa de Trabajo, Órdenes, Finanzas, Personal, Facturas por Cobrar y Asistencia.", "info");
       tabId = "worker_panel";
     }
     if (tabId === "default") tabId = "worker_panel";
@@ -6842,6 +6921,10 @@ function renderApp() {
           <i class="fas fa-clipboard-list"></i>
           <span>Órdenes</span>
         </button>
+        <button type="button" class="bottom-nav-item ${currentTab === "accounts_receivable" ? "active" : ""}" onclick="navigateTab('accounts_receivable')">
+          <i class="fas fa-file-invoice-dollar"></i>
+          <span>Cobrar</span>
+        </button>
         <button type="button" class="bottom-nav-item ${currentTab === "finances_ledger" ? "active" : ""}" onclick="navigateTab('finances_ledger')">
           <i class="fas fa-chart-line"></i>
           <span>Finanzas</span>
@@ -6849,10 +6932,6 @@ function renderApp() {
         <button type="button" class="bottom-nav-item ${currentTab === "commissions_hr" ? "active" : ""}" onclick="navigateTab('commissions_hr')">
           <i class="fas fa-user-check"></i>
           <span>Personal</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "attendance" ? "active" : ""}" onclick="navigateTab('attendance')">
-          <i class="fas fa-calendar-week"></i>
-          <span>Asistencia</span>
         </button>
       `;
     } else if (currentUser.rol === "tecnico") {
@@ -12548,8 +12627,13 @@ function quickViewOrderDetails(orderId) {
 
       <!-- Fotos -->
       <div style="margin-bottom:14px;">
-        <div style="font-size:11.5px; font-weight:800; color:var(--renacer-gold); text-transform:uppercase; margin-bottom:6px;">
-          <i class="fas fa-camera"></i> Soporte Visual (Pieza y Repuestos)
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+          <div style="font-size:11.5px; font-weight:800; color:var(--renacer-gold); text-transform:uppercase;">
+            <i class="fas fa-camera"></i> Soporte Visual (Pieza y Repuestos) (${fotos.length})
+          </div>
+          <button type="button" class="btn btn--gold btn--xs" style="font-weight:800;" onclick="openDualGalleryInspector('${order.id_orden}')">
+            <i class="fas fa-images"></i> Gestionar / Corregir Fotos
+          </button>
         </div>
         ${fotosHtml}
       </div>
@@ -20969,15 +21053,61 @@ function openDualGalleryInspector(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
+  const canEditPhotos = Boolean(
+    currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "recepcion")
+  );
+  const safeOrderId = escapeHtml(order.id_orden);
+  const safeTroquel = escapeHtml(order.codigo_troquel);
+
+  const renderPhotoEditBar = (galleryType, idx) => {
+    if (!canEditPhotos) return "";
+    const accentColor = galleryType === "pieza" ? "#38bdf8" : "#facc15";
+    const accentBorder = galleryType === "pieza" ? "rgba(56,189,248,0.45)" : "rgba(250,204,21,0.5)";
+    return `
+      <div style="padding:7px 8px; background:#0b1224; border-top:1px solid rgba(255,255,255,0.1); display:flex; gap:6px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:4px 8px; font-size:11px; border-color:${accentBorder}; color:${accentColor};" title="Reemplazar esta foto tomando una nueva con la cámara">
+            <i class="fas fa-camera"></i> Cámara
+            <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="replaceOrderGalleryPhoto(event, '${safeOrderId}', '${galleryType}', ${idx})" />
+          </label>
+          <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:4px 8px; font-size:11px; border-color:rgba(148,163,184,0.45); color:#e2e8f0;" title="Reemplazar esta foto eligiendo otra de la galería">
+            <i class="fas fa-sync-alt"></i> Cambiar
+            <input type="file" accept="image/*" style="display:none;" onchange="replaceOrderGalleryPhoto(event, '${safeOrderId}', '${galleryType}', ${idx})" />
+          </label>
+        </div>
+        <button type="button" class="btn btn--ghost btn--xs" style="font-weight:800; padding:4px 8px; font-size:11px; border-color:rgba(239,68,68,0.55); color:#f87171; background:rgba(239,68,68,0.12);" title="Eliminar esta foto" onclick="deleteOrderGalleryPhoto('${safeOrderId}', '${galleryType}', ${idx})">
+          <i class="fas fa-trash-alt"></i> Quitar
+        </button>
+      </div>
+    `;
+  };
+
+  const renderFloatingRemoveBtn = (galleryType, idx) => {
+    if (!canEditPhotos) return "";
+    return `
+      <button type="button"
+        title="Quitar esta foto"
+        aria-label="Quitar foto ${idx + 1}"
+        onclick="event.stopPropagation(); deleteOrderGalleryPhoto('${safeOrderId}', '${galleryType}', ${idx})"
+        style="position:absolute; top:8px; right:8px; z-index:4; width:30px; height:30px; border-radius:50%; border:2px solid #ffffff; background:rgba(220,38,38,0.95); color:#ffffff; font-size:18px; line-height:1; font-weight:900; display:flex; align-items:center; justify-content:center; cursor:pointer; box-shadow:0 2px 10px rgba(0,0,0,0.55);">
+        &times;
+      </button>
+    `;
+  };
+
   const piezaImgs = (order.galeria_fotos_pieza || [])
     .map(
       (url, i) => `
-      <div style="border-radius:12px; overflow:hidden; border:1.5px solid var(--border-color); background:#000; position:relative; cursor:zoom-in;" onclick="openPhotoLightbox('${url}', 'Troquel #${order.codigo_troquel} · Estado de Pieza #${i + 1}')">
-        <img src="${url}" alt="Pieza ${i + 1}" style="width:100%; height:210px; object-fit:cover; display:block;" />
-        <div style="padding:6px 10px; font-size:11.5px; font-weight:800; color:#fff; background:#0f172a; display:flex; justify-content:space-between; align-items:center;">
-          <span>Foto Pieza #${i + 1} · Troquel #${order.codigo_troquel}</span>
-          <span style="color:var(--renacer-gold); font-size:10px;"><i class="fas fa-search-plus"></i> Ampliar 4K</span>
+      <div style="border-radius:12px; overflow:hidden; border:1.5px solid var(--border-color); background:#000; position:relative;">
+        ${renderFloatingRemoveBtn("pieza", i)}
+        <div style="cursor:zoom-in;" onclick="openPhotoLightbox('${url}', 'Troquel #${safeTroquel} · Estado de Pieza #${i + 1}')">
+          <img src="${url}" alt="Pieza ${i + 1}" style="width:100%; height:210px; object-fit:cover; display:block;" />
+          <div style="padding:6px 10px; font-size:11.5px; font-weight:800; color:#fff; background:#0f172a; display:flex; justify-content:space-between; align-items:center;">
+            <span>Foto Pieza #${i + 1} · Troquel #${safeTroquel}</span>
+            <span style="color:var(--renacer-gold); font-size:10px;"><i class="fas fa-search-plus"></i> Ampliar 4K</span>
+          </div>
         </div>
+        ${renderPhotoEditBar("pieza", i)}
       </div>
     `
     )
@@ -20987,12 +21117,16 @@ function openDualGalleryInspector(orderId) {
     ? order.galeria_fotos_repuestos
         .map(
           (url, i) => `
-          <div style="border-radius:12px; overflow:hidden; border:2px solid var(--renacer-gold); background:#000; position:relative; cursor:zoom-in;" onclick="openPhotoLightbox('${url}', 'Troquel #${order.codigo_troquel} · Repuestos #${i + 1}')">
-            <img src="${url}" alt="Repuestos ${i + 1}" style="width:100%; height:210px; object-fit:cover; display:block;" />
-            <div style="padding:6px 10px; font-size:11.5px; font-weight:800; color:#0f1638; background:var(--renacer-gold); display:flex; justify-content:space-between; align-items:center;">
-              <span><i class="fas fa-camera"></i> Repuestos del Cliente #${i + 1}</span>
-              <span style="font-size:10px;"><i class="fas fa-search-plus"></i> Ampliar 4K</span>
+          <div style="border-radius:12px; overflow:hidden; border:2px solid var(--renacer-gold); background:#000; position:relative;">
+            ${renderFloatingRemoveBtn("repuestos", i)}
+            <div style="cursor:zoom-in;" onclick="openPhotoLightbox('${url}', 'Troquel #${safeTroquel} · Repuestos #${i + 1}')">
+              <img src="${url}" alt="Repuestos ${i + 1}" style="width:100%; height:210px; object-fit:cover; display:block;" />
+              <div style="padding:6px 10px; font-size:11.5px; font-weight:800; color:#0f1638; background:var(--renacer-gold); display:flex; justify-content:space-between; align-items:center;">
+                <span><i class="fas fa-camera"></i> Repuestos del Cliente #${i + 1}</span>
+                <span style="font-size:10px;"><i class="fas fa-search-plus"></i> Ampliar 4K</span>
+              </div>
             </div>
+            ${renderPhotoEditBar("repuestos", i)}
           </div>
         `
         )
@@ -21003,7 +21137,7 @@ function openDualGalleryInspector(orderId) {
     ? `
       <div class="form-section-box" style="margin-top:14px; border-color:rgba(34,197,94,0.55); background:rgba(34,197,94,0.05);">
         <div class="form-section-title" style="color:#22c55e;"><i class="fas fa-handshake"></i> Galería 3: Foto del Producto Final Entregado al Cliente</div>
-        <img src="${order.foto_entrega_final}" alt="Producto Final Entregado" style="max-width:340px; border-radius:12px; border:2px solid #22c55e; cursor:zoom-in;" onclick="openPhotoLightbox('${order.foto_entrega_final}', 'Producto Final Entregado · Troquel #${escapeHtml(order.codigo_troquel)}')" />
+        <img src="${order.foto_entrega_final}" alt="Producto Final Entregado" style="max-width:340px; border-radius:12px; border:2px solid #22c55e; cursor:zoom-in;" onclick="openPhotoLightbox('${order.foto_entrega_final}', 'Producto Final Entregado · Troquel #${safeTroquel}')" />
       </div>
     `
     : "";
@@ -21012,7 +21146,7 @@ function openDualGalleryInspector(orderId) {
     ? `
       <div class="form-section-box" style="margin-top:14px;">
         <div class="form-section-title"><i class="fas fa-receipt"></i> Comprobante Fotográfico de Pago / Abono (${(order.metodo_pago || "efectivo").toUpperCase()})</div>
-        <img src="${order.comprobante_pago_foto}" style="max-width:320px; border-radius:12px; border:1.5px solid var(--border-color); cursor:zoom-in;" onclick="openPhotoLightbox('${order.comprobante_pago_foto}', 'Comprobante de Pago · Troquel #${order.codigo_troquel}')" />
+        <img src="${order.comprobante_pago_foto}" style="max-width:320px; border-radius:12px; border:1.5px solid var(--border-color); cursor:zoom-in;" onclick="openPhotoLightbox('${order.comprobante_pago_foto}', 'Comprobante de Pago · Troquel #${safeTroquel}')" />
       </div>
     `
     : "";
@@ -21030,11 +21164,11 @@ function openDualGalleryInspector(orderId) {
           <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
             <label class="btn btn--primary btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; background:#0284c7;" title="Tomar foto con la cámara del teléfono">
               <i class="fas fa-camera"></i> Tomar Foto
-              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${order.id_orden}', 'pieza')" />
+              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
             </label>
             <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir fotos de la galería">
               <i class="fas fa-images"></i> Galería
-              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${order.id_orden}', 'pieza')" />
+              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
             </label>
           </div>
         </div>
@@ -21051,16 +21185,16 @@ function openDualGalleryInspector(orderId) {
           <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
             <label class="btn btn--gold btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px;" title="Tomar foto con la cámara del teléfono">
               <i class="fas fa-camera"></i> Tomar Foto
-              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${order.id_orden}', 'repuestos')" />
+              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
             </label>
             <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(245,223,0,0.5); color:#fde047;" title="Elegir fotos de repuestos de la galería">
               <i class="fas fa-images"></i> Galería
-              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${order.id_orden}', 'repuestos')" />
+              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
             </label>
           </div>
         </div>
         <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-          Soporte visual exclusivo para que el técnico verifique en su mesa con qué guías, válvulas, sellos o empacaduras cuenta físicamente. Toca cualquier foto para ampliarla en pantalla completa con zoom.
+          Soporte visual exclusivo para que el técnico verifique en su mesa con qué guías, válvulas, sellos o empacaduras cuenta físicamente. Toca cualquier foto para ampliarla en pantalla completa con zoom.${canEditPhotos ? " Puedes quitar cualquier foto equivocada con la X roja o reemplazarla desde los botones debajo de cada imagen." : ""}
         </p>
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:12px;">
           ${repuestosImgs}
@@ -21074,50 +21208,181 @@ function openDualGalleryInspector(orderId) {
   });
 }
 
+async function deleteOrderGalleryPhoto(orderId, galleryType, idx) {
+  const canEdit = Boolean(
+    currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "recepcion")
+  );
+  if (!canEdit) {
+    showToast("Solo Gerencia, Jefe de Taller o Recepción pueden eliminar fotos.", "warning");
+    return false;
+  }
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return false;
+  const field = galleryType === "pieza" ? "galeria_fotos_pieza" : "galeria_fotos_repuestos";
+  const arr = Array.isArray(order[field]) ? order[field] : [];
+  const index = Number(idx);
+  if (isNaN(index) || index < 0 || index >= arr.length) return false;
+
+  const label = galleryType === "pieza" ? "Estado de la Pieza" : "Repuestos del Cliente";
+  let confirmed = true;
+  if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+    const res = await Swal.fire({
+      title: "¿Quitar esta foto?",
+      html: `Se eliminará la <strong>Foto #${index + 1}</strong> de <strong>${escapeHtml(label)}</strong> (Troquel #${escapeHtml(order.codigo_troquel)}).<br><span style="font-size:12px; color:#94a3b8;">Luego puedes tomar una nueva foto o reemplazarla desde esta misma ventana.</span>`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#dc2626",
+      confirmButtonText: "Sí, quitar foto",
+      cancelButtonText: "Cancelar"
+    });
+    confirmed = Boolean(res && res.isConfirmed);
+  }
+  if (!confirmed) return false;
+
+  arr.splice(index, 1);
+  order[field] = arr;
+  order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
+  order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+
+  saveDatabase(`Foto eliminada (${label}) Troquel #${order.codigo_troquel}`);
+  openDualGalleryInspector(orderId);
+  renderApp();
+  showToast(`Foto #${index + 1} eliminada de ${label}.`, "success");
+  if (typeof flushCloudPush === "function") {
+    flushCloudPush(true, `Foto eliminada Troquel #${order.codigo_troquel}`).catch(() => {});
+  }
+  return true;
+}
+
+async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
+  const canEdit = Boolean(
+    currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "recepcion")
+  );
+  if (!canEdit) {
+    showToast("Solo Gerencia, Jefe de Taller o Recepción pueden reemplazar fotos.", "warning");
+    return false;
+  }
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return false;
+  const files = Array.from((event && event.target && event.target.files) ? event.target.files : []);
+  if (!files.length) return false;
+
+  const field = galleryType === "pieza" ? "galeria_fotos_pieza" : "galeria_fotos_repuestos";
+  if (!Array.isArray(order[field])) order[field] = [];
+  const index = Number(idx);
+  if (isNaN(index) || index < 0 || index >= order[field].length) return false;
+
+  const orderFolder = buildOrderDriveFolderName(order);
+  const category = galleryType === "pieza" ? "recepcion_pieza" : "recepcion_repuestos";
+  const label = galleryType === "pieza" ? "Estado de la Pieza" : "Repuestos del Cliente";
+
+  const compressed = await compressImageFastLocal(files[0], 1080, 195000);
+  if (!compressed || !compressed.driveDataUrl) {
+    showToast("No se pudo procesar la nueva foto. Intenta nuevamente.", "warning");
+    return false;
+  }
+
+  const localPreview = compressed.getFallback();
+  order[field][index] = localPreview;
+  order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
+  order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+
+  if (event && event.target) {
+    try { event.target.value = ""; } catch (e) {}
+  }
+
+  saveDatabase(`Foto reemplazada (${label}) Troquel #${order.codigo_troquel}`);
+  openDualGalleryInspector(orderId);
+  renderApp();
+  showToast(`Foto #${index + 1} reemplazada · respaldando en Drive (${orderFolder})...`, "success");
+
+  if (typeof flushCloudPush === "function") {
+    flushCloudPush(true, `Foto reemplazada Troquel #${order.codigo_troquel}`).catch(() => {});
+  }
+
+  uploadImageDataUrlToDrive(compressed.driveDataUrl, category, 14000, {
+    orderFolder,
+    codigoTroquel: order.codigo_troquel,
+    clienteNombre: order.nombre_cliente,
+    category
+  }).then((driveUrl) => {
+    if (driveUrl && driveUrl.startsWith("http")) {
+      replacePhotoDataUrlEverywhere(localPreview, driveUrl);
+    }
+  }).catch(() => {});
+
+  return true;
+}
+
+let inspectionPhotoUploadBusy = false;
+
 async function handleInspectionMultiUpload(event, orderId, galleryType) {
+  if (inspectionPhotoUploadBusy) {
+    showToast("Espera un momento, ya se está cargando la foto anterior...", "info");
+    if (event && event.target) {
+      try { event.target.value = ""; } catch (e) {}
+    }
+    return;
+  }
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
-  const files = Array.from(event.target.files || []);
+  const files = Array.from((event && event.target && event.target.files) ? event.target.files : []);
   if (!files.length) return;
   const orderFolder = buildOrderDriveFolderName(order);
   const category = galleryType === "pieza" ? "recepcion_pieza" : "recepcion_repuestos";
 
-  // Compresión paralela en <200ms -> visualización inmediata
-  const compressedList = await Promise.all(files.map((f) => compressImageFastLocal(f, 1080, 195000)));
-  const validItems = compressedList.filter((item) => item && item.driveDataUrl);
-  if (!validItems.length) return;
+  inspectionPhotoUploadBusy = true;
+  showToast(`Procesando ${files.length} foto(s)...`, "info");
 
-  if (galleryType === "pieza") {
-    if (!order.galeria_fotos_pieza) order.galeria_fotos_pieza = [];
-    validItems.forEach((item) => {
-      item._localPreview = item.getFallback();
-      order.galeria_fotos_pieza.push(item._localPreview);
-    });
-  } else {
-    if (!order.galeria_fotos_repuestos) order.galeria_fotos_repuestos = [];
-    validItems.forEach((item) => {
-      item._localPreview = item.getFallback();
-      order.galeria_fotos_repuestos.push(item._localPreview);
-    });
-  }
-  saveDatabase(`Fotos agregadas Troquel #${order.codigo_troquel}`);
-  openDualGalleryInspector(orderId);
-  showToast(`${validItems.length} foto(s) agregada(s) · respaldando en Drive (${orderFolder})...`, "info");
+  try {
+    // Compresión paralela en <200ms -> visualización inmediata
+    const compressedList = await Promise.all(files.map((f) => compressImageFastLocal(f, 1080, 195000)));
+    const validItems = compressedList.filter((item) => item && item.driveDataUrl);
+    if (!validItems.length) return;
 
-  // Subida en paralelo a Google Drive en la carpeta del pedido + sustitución silenciosa
-  Promise.all(
-    validItems.map(async (item) => {
-      const driveUrl = await uploadImageDataUrlToDrive(item.driveDataUrl, category, 14000, {
-        orderFolder,
-        codigoTroquel: order.codigo_troquel,
-        clienteNombre: order.nombre_cliente,
-        category
+    if (galleryType === "pieza") {
+      if (!order.galeria_fotos_pieza) order.galeria_fotos_pieza = [];
+      validItems.forEach((item) => {
+        item._localPreview = item.getFallback();
+        if (!order.galeria_fotos_pieza.includes(item._localPreview)) {
+          order.galeria_fotos_pieza.push(item._localPreview);
+        }
       });
-      if (driveUrl && driveUrl.startsWith("http")) {
-        replacePhotoDataUrlEverywhere(item._localPreview, driveUrl);
-      }
-    })
-  );
+    } else {
+      if (!order.galeria_fotos_repuestos) order.galeria_fotos_repuestos = [];
+      validItems.forEach((item) => {
+        item._localPreview = item.getFallback();
+        if (!order.galeria_fotos_repuestos.includes(item._localPreview)) {
+          order.galeria_fotos_repuestos.push(item._localPreview);
+        }
+      });
+    }
+    order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+    if (event && event.target) {
+      try { event.target.value = ""; } catch (e) {}
+    }
+    saveDatabase(`Fotos agregadas Troquel #${order.codigo_troquel}`);
+    openDualGalleryInspector(orderId);
+    renderApp();
+    showToast(`${validItems.length} foto(s) agregada(s) · respaldando en Drive (${orderFolder})...`, "info");
+
+    // Subida en paralelo a Google Drive en la carpeta del pedido + sustitución silenciosa
+    Promise.all(
+      validItems.map(async (item) => {
+        const driveUrl = await uploadImageDataUrlToDrive(item.driveDataUrl, category, 14000, {
+          orderFolder,
+          codigoTroquel: order.codigo_troquel,
+          clienteNombre: order.nombre_cliente,
+          category
+        });
+        if (driveUrl && driveUrl.startsWith("http")) {
+          replacePhotoDataUrlEverywhere(item._localPreview, driveUrl);
+        }
+      })
+    );
+  } finally {
+    inspectionPhotoUploadBusy = false;
+  }
 }
 
 let tempCrmPhotoUrl = "";
@@ -21328,6 +21593,16 @@ function sendCrmMessage(orderId) {
 /* ============================================================================
    GESTIÓN DE PERSONAL POR DESTAJO, FICHA DE TRABAJOS/TIEMPOS Y PERFILES/PIN
    ============================================================================ */
+function countUniqueTroquelesFromSubtasks(list) {
+  const keys = new Set();
+  (Array.isArray(list) ? list : []).forEach((s) => {
+    if (!s) return;
+    const key = String(s.orden_id || s.codigo_troquel || s.id_subtarea || "").trim();
+    if (key) keys.add(key);
+  });
+  return keys.size;
+}
+
 function renderCommissionsAndStaffScreen() {
   const technicians = db.usuarios.filter((u) => u.rol === "tecnico" && !u.es_externo && u.rol !== "outsourcing");
   const outsourcingWorkshops = db.usuarios.filter((u) => u.rol === "outsourcing" || u.tipo === "taller_externo" || u.es_externo);
@@ -21351,6 +21626,9 @@ function renderCommissionsAndStaffScreen() {
         return true;
       });
       const completedInPeriod = subsInPeriod.filter((s) => s.estado_subtarea === "terminado");
+      const unpaidTroquelesCount = countUniqueTroquelesFromSubtasks(completedUnpaid);
+      const inMesaTroquelesCount = countUniqueTroquelesFromSubtasks(inProgress);
+      const periodTroquelesCount = countUniqueTroquelesFromSubtasks(completedInPeriod);
 
       // Troqueles únicos trabajados por este técnico
       const troquelesMap = new Map();
@@ -21394,14 +21672,14 @@ function renderCommissionsAndStaffScreen() {
           </td>
           <td>
             <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
-              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${completedUnpaid.length > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'por_liquidar')" title="Abrir Ficha de Trabajos Por Liquidar">
-                <i class="fas fa-hand-holding-dollar"></i> <strong>${completedUnpaid.length}</strong> por liquidar
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${unpaidTroquelesCount > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'por_liquidar')" title="Abrir Ficha Por Liquidar (${unpaidTroquelesCount} troquel/es · ${completedUnpaid.length} tarea/s)">
+                <i class="fas fa-hand-holding-dollar"></i> <strong>${unpaidTroquelesCount}</strong> por liquidar
               </button>
-              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${inProgress.length > 0 ? "border-color:rgba(245,158,11,0.55); color:#f59e0b; background:rgba(245,158,11,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'en_mesa')" title="Abrir Ficha de Trabajos en Mesa (sin terminar)">
-                <i class="fas fa-hammer"></i> <strong>${inProgress.length}</strong> en mesa
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${inMesaTroquelesCount > 0 ? "border-color:rgba(245,158,11,0.55); color:#f59e0b; background:rgba(245,158,11,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'en_mesa')" title="Abrir Ficha en Mesa (${inMesaTroquelesCount} troquel/es · ${inProgress.length} tarea/s sin terminar)">
+                <i class="fas fa-hammer"></i> <strong>${inMesaTroquelesCount}</strong> en mesa
               </button>
-              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'periodo')" title="Abrir Ficha de Trabajos Realizados en el periodo">
-                <i class="fas fa-list-check"></i> <strong>${completedInPeriod.length}</strong> en periodo
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${t.id_usuario}', 'periodo')" title="Abrir Ficha en el periodo (${periodTroquelesCount} troquel/es · ${completedInPeriod.length} tarea/s realizadas)">
+                <i class="fas fa-list-check"></i> <strong>${periodTroquelesCount}</strong> en periodo
               </button>
             </div>
           </td>
@@ -21464,11 +21742,11 @@ function renderCommissionsAndStaffScreen() {
         .map(([ordId, tr]) => renderClickableTroquelBadge(ordId, "#"))
         .join(" ");
 
-      const detailSummaryParts = [];
-      if (worksUnpaidCount > 0) detailSummaryParts.push(`<strong>${worksUnpaidCount}</strong> trabajo(s)`);
-      if (sparesUnpaidCount > 0) detailSummaryParts.push(`<strong style="color:#38bdf8;">${sparesUnpaidCount}</strong> repuesto(s)`);
-      const detailSummaryText = detailSummaryParts.length
-        ? `${detailSummaryParts.join(" · ")} por liquidar`
+      const unpaidOutTroqueles = countUniqueTroquelesFromSubtasks(unpaidSubs);
+      const totalOutTroqueles = countUniqueTroquelesFromSubtasks(subs);
+      const paidOutTroqueles = countUniqueTroquelesFromSubtasks(paidSubs);
+      const detailSummaryText = unpaidOutTroqueles > 0
+        ? `<strong>${unpaidOutTroqueles}</strong> troquel(es) por liquidar${sparesUnpaidCount > 0 ? ` <span style="color:#38bdf8;">(${sparesUnpaidCount} rep.)</span>` : ""}`
         : `<strong>0</strong> por liquidar`;
       const extAddrHtml = w.direccion ? ` · ${renderGoogleMapsAddressHtml(w.direccion, { compact: true, emptyLabel: "" })}` : "";
 
@@ -21491,11 +21769,11 @@ function renderCommissionsAndStaffScreen() {
           </td>
           <td>
             <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
-              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${unpaidSubs.length > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'por_liquidar')" title="Ver trabajos y repuestos pendientes por liquidar">
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${unpaidOutTroqueles > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'por_liquidar')" title="Ver troqueles y repuestos pendientes por liquidar (${unpaidSubs.length} ítem/s)">
                 <i class="fas fa-hand-holding-dollar"></i> ${detailSummaryText}
               </button>
-              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'periodo')" title="Ver historial completo de trabajos enviados al aliado">
-                <i class="fas fa-list-check"></i> <strong>${subs.length}</strong> en historial${paidSubs.length > 0 ? ` (${paidSubs.length} pagado/s)` : ""}
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'periodo')" title="Ver historial completo de troqueles enviados al aliado (${subs.length} ítem/s)">
+                <i class="fas fa-list-check"></i> <strong>${totalOutTroqueles}</strong> en historial${paidOutTroqueles > 0 ? ` (${paidOutTroqueles} pagado/s)` : ""}
               </button>
             </div>
           </td>
@@ -23278,20 +23556,77 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
     return `<span class="state-badge state-badge--diag" style="font-size:10.5px;"><i class="fas fa-hourglass-start"></i> Sin Iniciar</span>`;
   };
 
-  const rowsHtml = activeList.length
-    ? activeList
-        .map((s) => {
-          const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
-          const troquelCode = ord ? ord.codigo_troquel : (s.codigo_troquel || s.orden_id);
-          const motorInfo = ord ? `${ord.datos_motor.marca} ${ord.datos_motor.modelo} (${ord.datos_motor.tipo_pieza})` : "Motor N/A";
+  const porLiquidarTroqueles = countUniqueTroquelesFromSubtasks(porLiquidarSubs);
+  const enMesaTroqueles = countUniqueTroquelesFromSubtasks(enMesaSubs);
+  const periodTroqueles = countUniqueTroquelesFromSubtasks(completedInPeriodSubs);
+
+  // Agrupar por Troquel / Orden para que 1 fila = 1 Troquel (con todas sus tareas listadas adentro)
+  const groupedByTroquelMap = new Map();
+  activeList.forEach((s) => {
+    const key = String(s.orden_id || s.codigo_troquel || s.id_subtarea || "").trim();
+    if (!groupedByTroquelMap.has(key)) {
+      const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
+      groupedByTroquelMap.set(key, {
+        key,
+        ord,
+        ordenId: ord ? ord.id_orden : s.orden_id,
+        troquelCode: ord ? ord.codigo_troquel : (s.codigo_troquel || s.orden_id),
+        items: []
+      });
+    }
+    groupedByTroquelMap.get(key).items.push(s);
+  });
+  const groupedByTroquel = Array.from(groupedByTroquelMap.values());
+
+  const renderGroupStatusBadge = (items) => {
+    if (isExt || items.every((s) => s.estado_subtarea === "terminado")) {
+      const allPaid = items.every((s) => Boolean(s.comision_pagada));
+      const anyPaid = items.some((s) => Boolean(s.comision_pagada));
+      if (allPaid) {
+        return `<span class="state-badge state-badge--done" style="font-size:10.5px;"><i class="fas fa-check-double"></i> Liquidada</span>`;
+      }
+      if (anyPaid) {
+        return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-clock"></i> Parcial</span>`;
+      }
+      return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-clock"></i> Por Liquidar</span>`;
+    }
+    if (items.some((s) => s.estado_subtarea === "empezado")) {
+      return `<span class="state-badge state-badge--exec" style="font-size:10.5px;"><i class="fas fa-wrench"></i> En Proceso</span>`;
+    }
+    if (items.some((s) => s.estado_subtarea === "pausado")) {
+      return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-pause-circle"></i> Pausado</span>`;
+    }
+    return `<span class="state-badge state-badge--diag" style="font-size:10.5px;"><i class="fas fa-hourglass-start"></i> Sin Iniciar</span>`;
+  };
+
+  const rowsHtml = groupedByTroquel.length
+    ? groupedByTroquel
+        .map((g) => {
+          const ord = g.ord;
+          const motorInfo = ord && ord.datos_motor
+            ? `${ord.datos_motor.marca || ""} ${ord.datos_motor.modelo || ""} (${ord.datos_motor.tipo_pieza || "Pieza"})`.trim()
+            : "Motor N/A";
           const clientName = ord ? ord.nombre_cliente : "Cliente N/A";
           const photoThumb = ord && ord.galeria_fotos_pieza && ord.galeria_fotos_pieza[0]
             ? `<img src="${ord.galeria_fotos_pieza[0]}" style="width:36px; height:36px; border-radius:6px; object-fit:cover; margin-right:8px;" />`
             : "";
-          const timeText =
-            s.estado_subtarea === "empezado"
-              ? formatLiveSubtaskTimer(s)
-              : formatMinutes(s.minutos_acumulados || 0);
+
+          const groupCommission = g.items.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+          const activeLiveSub = g.items.find((s) => s.estado_subtarea === "empezado");
+          const groupMinutes = g.items.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
+          const timeText = activeLiveSub && g.items.length === 1
+            ? formatLiveSubtaskTimer(activeLiveSub)
+            : (activeLiveSub ? `${formatMinutes(groupMinutes)} (activo)` : formatMinutes(groupMinutes));
+          const allFinishedOrExt = isExt || g.items.every((s) => s.estado_subtarea === "terminado");
+
+          const tasksListHtml = g.items
+            .map((s) => `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; font-size:12px;">
+                <span style="font-weight:700;">• ${escapeHtml(formatSubtaskDisplayLabel(s))}</span>
+                <span style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--text-muted); white-space:nowrap;">$${Number(s.comision_base_tecnico || 0).toFixed(2)}</span>
+              </div>
+            `)
+            .join("");
 
           return `
             <tr>
@@ -23299,25 +23634,27 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
                 <div style="display:flex; align-items:center;">
                   ${photoThumb}
                   <div>
-                    <button type="button" class="btn-troquel-clickable" style="font-size:11px; padding:2px 7px;" onclick="quickViewOrderDetails('${ord ? ord.id_orden : s.orden_id}')" title="Inspeccionar ficha técnica">
-                      <i class="fas fa-barcode"></i> TROQUEL #${escapeHtml(troquelCode)}
+                    <button type="button" class="btn-troquel-clickable" style="font-size:11px; padding:2px 7px;" onclick="quickViewOrderDetails('${g.ordenId}')" title="Inspeccionar ficha técnica">
+                      <i class="fas fa-barcode"></i> TROQUEL #${escapeHtml(g.troquelCode)}
                     </button>
                     <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${escapeHtml(clientName)}</div>
                   </div>
                 </div>
               </td>
               <td>
-                <div style="font-weight:700; font-size:12.5px;">${escapeHtml(formatSubtaskDisplayLabel(s))}</div>
-                <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(motorInfo)}</div>
+                <div style="font-size:11px; color:var(--renacer-gold); font-weight:800; margin-bottom:2px;">
+                  ${escapeHtml(motorInfo)}${g.items.length > 1 ? ` · ${g.items.length} tareas` : ""}
+                </div>
+                ${tasksListHtml}
               </td>
               <td style="font-family:'JetBrains Mono',monospace; font-weight:800; font-size:12px;">
                 <i class="fas fa-stopwatch" style="opacity:0.75;"></i> ${timeText}
               </td>
-              <td style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:13.5px; color:${s.estado_subtarea === "terminado" || isExt ? "#16a34a" : "#f59e0b"};">
-                $${Number(s.comision_base_tecnico || 0).toFixed(2)}
+              <td style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:13.5px; color:${allFinishedOrExt ? "#16a34a" : "#f59e0b"};">
+                $${groupCommission.toFixed(2)}
               </td>
               <td>
-                ${renderStatusBadge(s)}
+                ${renderGroupStatusBadge(g.items)}
               </td>
             </tr>
           `;
@@ -23328,15 +23665,15 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
   const filterTabsHtml = `
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
       <button type="button" class="btn ${mode === "por_liquidar" ? "btn--success" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'por_liquidar')">
-        <i class="fas fa-hand-holding-dollar"></i> Por Liquidar (${porLiquidarSubs.length})
+        <i class="fas fa-hand-holding-dollar"></i> Por Liquidar (${porLiquidarTroqueles})
       </button>
       ${!isExt ? `
         <button type="button" class="btn ${mode === "en_mesa" ? "btn--warning" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'en_mesa')">
-          <i class="fas fa-hammer"></i> En Mesa (${enMesaSubs.length})
+          <i class="fas fa-hammer"></i> En Mesa (${enMesaTroqueles})
         </button>
       ` : ""}
       <button type="button" class="btn ${mode === "periodo" ? "btn--primary" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'periodo')">
-        <i class="fas fa-list-check"></i> ${isExt ? "Historial Completo" : "En Período"} (${completedInPeriodSubs.length})
+        <i class="fas fa-list-check"></i> ${isExt ? "Historial Completo" : "En Período"} (${periodTroqueles})
       </button>
     </div>
   `;
@@ -23351,7 +23688,7 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
       <div style="display:flex; justify-content:space-between; align-items:center; background:var(--bg-input); padding:10px 16px; border-radius:12px; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
         <div>
           <div style="font-weight:800; font-size:14px;">${escapeHtml(tech.nombre)}${tech.especialidad ? ` (${escapeHtml(tech.especialidad)})` : ""}</div>
-          <div style="font-size:12px; color:var(--text-muted);"><i class="fas fa-calendar-alt"></i> ${filterPeriodLabel}</div>
+          <div style="font-size:12px; color:var(--text-muted);"><i class="fas fa-calendar-alt"></i> ${filterPeriodLabel} · <strong style="color:var(--renacer-gold);">${groupedByTroquel.length} troquel(es)</strong> (${activeList.length} tarea/s)</div>
         </div>
         <div style="display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
           ${!isExt ? `
@@ -27844,12 +28181,17 @@ function openEditCompleteOrderModal(orderId) {
       <form id="form-edit-complete-order" onsubmit="event.preventDefault(); saveEditedCompleteOrder('${order.id_orden}');">
         <!-- 0. CABECERA: TROQUEL, ESTADO ACTUAL Y PRIORIDAD -->
         <div class="form-section-box" style="border-color:rgba(245,196,0,0.7); background:rgba(245,196,0,0.05);">
-          <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center;">
+          <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <span><i class="fas fa-tag"></i> 0. Correlativo, Estado Actual y Prioridad</span>
-            <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:800; color:#ef4444;">
-              <input type="checkbox" id="edit-ord-priority" ${order.prioridad_alta ? "checked" : ""} style="accent-color:#ef4444; width:17px; height:17px;" />
-              <i class="fas fa-bolt"></i> Prioridad Alta / Urgente
-            </label>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <button type="button" class="btn btn--ghost btn--xs" style="border-color:rgba(245,223,0,0.55); color:var(--renacer-gold); font-weight:800;" onclick="openDualGalleryInspector('${order.id_orden}')" title="Ver, reemplazar o quitar fotos de pieza y repuestos">
+                <i class="fas fa-images"></i> Fotos (${(order.galeria_fotos_pieza || []).length + (order.galeria_fotos_repuestos || []).length}) · Corregir / Quitar
+              </button>
+              <label style="display:flex; align-items:center; gap:6px; cursor:pointer; font-weight:800; color:#ef4444;">
+                <input type="checkbox" id="edit-ord-priority" ${order.prioridad_alta ? "checked" : ""} style="accent-color:#ef4444; width:17px; height:17px;" />
+                <i class="fas fa-bolt"></i> Prioridad Alta / Urgente
+              </label>
+            </div>
           </div>
           <div class="form-grid-3">
             <div class="form-field">
@@ -29028,7 +29370,7 @@ async function ensureHtml5QrcodeLoaded() {
   let ctor = resolveHtml5QrcodeCtor();
   if (ctor) return ctor;
   const sources = [
-    `./html5-qrcode.min.js?v=20261130_v52_3`,
+    `./html5-qrcode.min.js?v=20261130_v52_4`,
     "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js",
     "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"
   ];
@@ -29501,14 +29843,16 @@ function buildOrderPrintableBodySection(order) {
   const clientServices = getOrderClientServices(order);
   const repuestos = Array.isArray(order.items_repuestos) ? order.items_repuestos : [];
   const docCfg = (db.config && db.config.doc_template) || {};
-  const docTitle = docCfg.modo_factura_activa ? "FACTURA DE SERVICIO" : (docCfg.tipo_documento || "ORDEN Y PRESUPUESTO");
-  const companyName = docCfg.razon_social || "RECTIFICADORA RENACER C.A.";
+  const rawDocTitle = String(docCfg.tipo_documento || "").trim();
+  const docTitle = docCfg.modo_factura_activa
+    ? "FACTURA DE SERVICIO"
+    : (!rawDocTitle || rawDocTitle.toUpperCase() === "ORDEN Y PRESUPUESTO" ? "NOTA DE ENTREGA" : rawDocTitle);
+  const rawCompanyName = String(docCfg.razon_social || "").trim();
+  const companyName = (!rawCompanyName || rawCompanyName.toUpperCase() === "RECTIFICADORA RENACER C.A.")
+    ? "RECTIFICADORA RENACER"
+    : rawCompanyName;
   const companySub = docCfg.subtitulo || "Especialistas en Rectificación de Motores, Cámaras, Cigüeñales y Bloques · Maracaibo, Zulia";
   const companyRif = docCfg.rif ? ` · RIF: ${escapeHtml(docCfg.rif)}` : "";
-  const isWaitingApproval =
-    order.estado_actual === "diagnostico_presupuesto" ||
-    order.estado_actual === "esperando_aprobacion_abono" ||
-    order.estado_actual === "aprobacion";
 
   let itemsHtml = "";
   let counter = 1;
@@ -29522,8 +29866,6 @@ function buildOrderPrintableBodySection(order) {
       <tr>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${counter++}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px;"><strong>${escapeHtml(s.descripcion)}</strong>${qty > 1 ? ` <span style="font-size:11px; color:#475569;">(${qty}${unitDesc})</span>` : ""}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">Servicio Técnico</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px;">Taller Renacer</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${qty}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right;">$${unitVal.toFixed(2)}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800;">$${totalVal.toFixed(2)}</td>
@@ -29537,8 +29879,6 @@ function buildOrderPrintableBodySection(order) {
       <tr>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${counter++}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px;"><strong>${escapeHtml(r.nombre)}</strong> (Repuesto)</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">Repuesto Taller</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px;">Inventario / Gerencia</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${r.cantidad}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right;">$${Number(r.precio_unitario).toFixed(2)}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800;">$${sub.toFixed(2)}</td>
@@ -29563,14 +29903,9 @@ function buildOrderPrintableBodySection(order) {
         </div>
       </div>
 
-      ${
-        isWaitingApproval
-          ? `<div class="approval-banner">
-               <span>⏳ ESTADO DEL PRESUPUESTO: ESPERANDO APROBACIÓN DEL CLIENTE</span>
-               <span>Plazo de vigencia / retiro: 3 días</span>
-             </div>`
-          : ""
-      }
+      <div class="doc-title-strip">
+        <span>${escapeHtml(docTitle)}</span>
+      </div>
 
       <div class="grid-info">
         <div class="info-card">
@@ -29593,13 +29928,11 @@ function buildOrderPrintableBodySection(order) {
       <table>
         <thead>
           <tr>
-            <th>#</th>
+            <th style="width:42px;">#</th>
             <th style="text-align:left;">Descripción del Trabajo / Repuesto</th>
-            <th>Categoría</th>
-            <th style="text-align:left;">Responsable</th>
-            <th>Cant.</th>
-            <th style="text-align:right;">P. Unit ($)</th>
-            <th style="text-align:right;">Total ($)</th>
+            <th style="width:72px;">Cant.</th>
+            <th style="width:98px; text-align:right;">P. Unit ($)</th>
+            <th style="width:98px; text-align:right;">Total ($)</th>
           </tr>
         </thead>
         <tbody>
@@ -29608,17 +29941,9 @@ function buildOrderPrintableBodySection(order) {
       </table>
 
       <table class="totals-table">
-        <tr>
-          <td style="padding:4px 8px; font-weight:bold;">${docCfg.modo_factura_activa ? "Total Factura:" : "Total Presupuesto:"}</td>
-          <td style="padding:4px 8px; text-align:right; font-weight:900; font-size:16px;">$${Number(order.monto_total).toFixed(2)}</td>
-        </tr>
-        <tr>
-          <td style="padding:4px 8px; color:#16a34a; font-weight:bold;">Monto Abonado:</td>
-          <td style="padding:4px 8px; text-align:right; color:#16a34a; font-weight:900;">$${Number(order.monto_abonado).toFixed(2)}</td>
-        </tr>
-        <tr style="border-top:2px solid #0f1638;">
-          <td style="padding:6px 8px; font-weight:bold; color:${order.saldo_pendiente > 0 ? '#dc2626' : '#16a34a'};">Saldo Pendiente:</td>
-          <td style="padding:6px 8px; text-align:right; font-weight:900; font-size:16px; color:${order.saldo_pendiente > 0 ? '#dc2626' : '#16a34a'};">$${Number(order.saldo_pendiente).toFixed(2)}</td>
+        <tr style="border-top:2px solid #0f1638; border-bottom:2px solid #0f1638;">
+          <td style="padding:7px 8px; font-weight:800; font-size:14px; color:#0f1638;">${docCfg.modo_factura_activa ? "Total Factura:" : "Total:"}</td>
+          <td style="padding:7px 8px; text-align:right; font-weight:900; font-size:17px; color:#0f1638;">$${Number(order.monto_total).toFixed(2)}</td>
         </tr>
       </table>
 
@@ -29633,8 +29958,8 @@ function buildOrderPrintableBodySection(order) {
       </div>
 
       <div class="signatures-grid">
-        <div class="sig-line">Firma Técnico / Gerencia</div>
-        <div class="sig-line">Firma Control de Calidad</div>
+        <div></div>
+        <div></div>
         <div class="sig-line">Firma y Cédula del Cliente</div>
       </div>
     </div>
@@ -29643,19 +29968,20 @@ function buildOrderPrintableBodySection(order) {
 
 const ORDER_PDF_SHARED_CSS = `
   body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 20px; line-height: 1.4; font-size: 13px; }
-  .header-box { border-bottom: 2px solid #0f1638; padding-bottom: 12px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; }
+  .header-box { border-bottom: 2px solid #0f1638; padding-bottom: 12px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; }
   .title-company { font-size: 22px; font-weight: 900; color: #0f1638; letter-spacing: 0.5px; }
   .biblical-quote { font-style: italic; font-size: 11px; color: #b45309; font-weight: bold; }
   .order-badge-box { text-align: right; background: #f8fafc; border: 2px solid #cbd5e1; border-radius: 8px; padding: 8px 14px; }
-  .approval-banner { background: #fef9c3; border: 1.5px solid #ca8a04; color: #854d0e; border-radius: 8px; padding: 8px 14px; margin-bottom: 14px; font-size: 12px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+  .doc-title-strip { margin-bottom: 14px; display: flex; align-items: center; }
+  .doc-title-strip span { display: inline-block; font-size: 15px; font-weight: 900; letter-spacing: 0.8px; color: #0f1638; text-transform: uppercase; background: #f8fafc; border: 1.5px solid #cbd5e1; border-left: 4px solid #0f1638; border-radius: 6px; padding: 5px 14px; }
   .grid-info { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
   .info-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; }
   .info-card h4 { margin: 0 0 6px 0; font-size: 12px; color: #0f1638; text-transform: uppercase; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
   th { background: #0f1638; color: #ffffff; padding: 8px 10px; font-size: 11px; text-transform: uppercase; }
-  .totals-table { width: 320px; margin-left: auto; margin-bottom: 16px; }
-  .policies-box { background: #fffbeb; border: 1px dashed #d97706; border-radius: 8px; padding: 10px 14px; font-size: 11px; margin-bottom: 24px; }
-  .signatures-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; margin-top: 40px; text-align: center; }
+  .totals-table { width: 280px; margin-left: auto; margin-bottom: 16px; }
+  .policies-box { background: #fffbeb; border: 1px dashed #d97706; border-radius: 8px; padding: 10px 14px; font-size: 11px; margin-bottom: 28px; }
+  .signatures-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; margin-top: 56px; text-align: center; }
   .sig-line { border-top: 1px solid #475569; padding-top: 6px; font-size: 11.5px; font-weight: bold; }
   .action-bar { margin-top: 24px; padding: 14px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 10px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
   .action-btn { padding: 10px 16px; font-size: 13px; font-weight: bold; border: none; border-radius: 8px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
@@ -29725,7 +30051,7 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
     `
     : "";
 
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${escapeHtml(safeClientTitle)} Orden #${escapeHtml(order.codigo_troquel)}</title><style>${ORDER_PDF_SHARED_CSS}</style></head><body>${bodyHtml}${actionBlock}</body></html>`;
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${escapeHtml(safeClientTitle)} Nota de Entrega #${escapeHtml(order.codigo_troquel)}</title><style>${ORDER_PDF_SHARED_CSS}</style></head><body>${bodyHtml}${actionBlock}</body></html>`;
 }
 
 function printOrderExcelSheet(orderId) {
@@ -29873,8 +30199,8 @@ function printBatchOrdersPdfByDate() {
       <div class="page-break">
         <div class="header-box">
           <div>
-            <div class="title-company">RECTIFICADORA RENACER C.A.</div>
-            <div class="biblical-quote">EXPEDIENTE CONSOLIDADO DE ÓRDENES / FACTURAS POR FECHA</div>
+            <div class="title-company">RECTIFICADORA RENACER</div>
+            <div class="biblical-quote">EXPEDIENTE CONSOLIDADO DE NOTAS DE ENTREGA / ÓRDENES POR FECHA</div>
             <div style="font-size:12px; color:#475569; margin-top:4px;">Período: <strong>${escapeHtml(rangeLabel)}</strong> · Total documentos: <strong>${matched.length}</strong></div>
           </div>
           <div class="order-badge-box">
