@@ -68,7 +68,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.30.v52.2";
+const CURRENT_APP_VERSION = "2026.11.30.v52.3";
 const WARRANTY_DAYS_RENACER = 30;
 
 function addDaysToIsoDate(baseDateOrIso, days = WARRANTY_DAYS_RENACER) {
@@ -124,7 +124,7 @@ function isAdvanceMovementForUser(m, userId) {
 }
 
 function getPendingUserAdvances(userId) {
-  const list = (db?.finanzas_movimientos || []).filter((m) => isAdvanceMovementForUser(m, userId));
+  const list = (((_o0) => (_o0 != null ? _o0.finanzas_movimientos : undefined))(db) || []).filter((m) => isAdvanceMovementForUser(m, userId));
   const total = Number(list.reduce((acc, m) => acc + (Number(m.monto) || 0), 0).toFixed(2));
   return { list, total };
 }
@@ -132,7 +132,7 @@ function getPendingUserAdvances(userId) {
 function getPendingUserAdvancesForIds(userIds) {
   const ids = Array.from(new Set((Array.isArray(userIds) ? userIds : [userIds]).map((x) => String(x || "")).filter(Boolean)));
   if (!ids.length) return { list: [], total: 0 };
-  const list = (db?.finanzas_movimientos || []).filter((m) => ids.some((uid) => isAdvanceMovementForUser(m, uid)));
+  const list = (((_o0) => (_o0 != null ? _o0.finanzas_movimientos : undefined))(db) || []).filter((m) => ids.some((uid) => isAdvanceMovementForUser(m, uid)));
   const total = Number(list.reduce((acc, m) => acc + (Number(m.monto) || 0), 0).toFixed(2));
   return { list, total };
 }
@@ -153,7 +153,7 @@ function getLinkedWorkshopUserIdsForPartner(partnerUser) {
   const ids = [partnerUser.id_usuario];
   if (!isPartnerInManagementPayroll(partnerUser)) return ids;
   const baseName = normalizePersonBaseName(partnerUser.nombre);
-  const users = Array.isArray(db?.usuarios) ? db.usuarios : [];
+  const users = Array.isArray(((_o0) => (_o0 != null ? _o0.usuarios : undefined))(db)) ? db.usuarios : [];
   users.forEach((u) => {
     if (!u || !u.id_usuario || u.id_usuario === partnerUser.id_usuario) return;
     if (isExternalUser(u)) return;
@@ -169,7 +169,7 @@ function getLinkedWorkshopUserIdsForPartner(partnerUser) {
 
 function getLinkedManagementPartnerForTech(techUser) {
   if (!techUser || !techUser.id_usuario || isExternalUser(techUser) || techUser.rol !== "tecnico") return null;
-  const users = Array.isArray(db?.usuarios) ? db.usuarios : [];
+  const users = Array.isArray(((_o0) => (_o0 != null ? _o0.usuarios : undefined))(db)) ? db.usuarios : [];
   return (
     users.find(
       (p) =>
@@ -203,7 +203,7 @@ function isOrderMigrationEntity(o) {
 }
 
 function getActiveManualReceivables() {
-  return (db?.cuentas_por_cobrar_manuales || []).filter(
+  return (((_o0) => (_o0 != null ? _o0.cuentas_por_cobrar_manuales : undefined))(db) || []).filter(
     (c) => c && c.estado !== "cobrada" && Number(c.saldo_pendiente) > 0.01
   );
 }
@@ -318,7 +318,7 @@ function isEnriqueAdminUser(user) {
 function getWorkerPanelScopeIds(workerId) {
   const id = String(workerId || "").trim();
   if (!id) return [];
-  const u = (db?.usuarios || []).find((x) => x.id_usuario === id);
+  const u = (((_o0) => (_o0 != null ? _o0.usuarios : undefined))(db) || []).find((x) => x.id_usuario === id);
   if (!u) return [id];
   if (isPartnerInManagementPayroll(u)) {
     return getLinkedWorkshopUserIdsForPartner(u);
@@ -333,7 +333,7 @@ function getWorkerPanelScopeIds(workerId) {
 function canOrderAutoAdvanceToQuality(order, allOrderSubs) {
   const subs = Array.isArray(allOrderSubs)
     ? allOrderSubs
-    : (db?.subtareas || []).filter((s) => s.orden_id === (order && order.id_orden));
+    : (((_o0) => (_o0 != null ? _o0.subtareas : undefined))(db) || []).filter((s) => s.orden_id === (order && order.id_orden));
   if (!subs.length) return false;
   // v50: Si existe alguna tarea sin técnico asignado ("Por asignar después"), anclar orden en 4. Servicio
   if (subs.some((s) => !s.tecnico_id)) return false;
@@ -668,7 +668,7 @@ function getBalancesPorCuenta() {
   const defaultVesId = (accounts.find((b) => b.moneda === "VES") || accounts[0]).id;
   const defaultUsdId = (accounts.find((b) => b.id === "efectivo") || accounts.find((b) => b.moneda === "USD") || accounts[0]).id;
 
-  (db?.finanzas_movimientos || []).forEach((m) => {
+  (((_o0) => (_o0 != null ? _o0.finanzas_movimientos : undefined))(db) || []).forEach((m) => {
     const monto = Number(m.monto) || 0;
     let c = m.cuenta;
     if (!c || balances[c] === undefined) {
@@ -705,7 +705,7 @@ async function fetchLiveExchangeRates(silent = false) {
     if (euroRes.status === "fulfilled" && euroRes.value && euroRes.value.ok) {
       try {
         const euroData = await euroRes.value.json();
-        const avg = Number(euroData?.promedio || euroData?.venta || euroData?.compra || 0);
+        const avg = Number(((_o0) => (_o0 != null ? _o0.promedio : undefined))(euroData) || ((_o0) => (_o0 != null ? _o0.venta : undefined))(euroData) || ((_o0) => (_o0 != null ? _o0.compra : undefined))(euroData) || 0);
         if (avg > 0) euroBcvVal = avg;
       } catch (e) {}
     }
@@ -716,7 +716,7 @@ async function fetchLiveExchangeRates(silent = false) {
         const fbRes = await fetch("https://open.er-api.com/v6/latest/EUR", { cache: "no-cache" });
         if (fbRes.ok) {
           const fbData = await fbRes.json();
-          const vesRate = Number(fbData?.rates?.VES || 0);
+          const vesRate = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.VES : undefined))(_o0.rates) : undefined))(fbData) || 0);
           if (vesRate > 0) euroBcvVal = vesRate;
         }
       } catch (e) {}
@@ -725,7 +725,7 @@ async function fetchLiveExchangeRates(silent = false) {
     if (paraleloRes.status === "fulfilled" && paraleloRes.value && paraleloRes.value.ok) {
       try {
         const parData = await paraleloRes.value.json();
-        const avg = Number(parData?.promedio || parData?.venta || parData?.compra || 0);
+        const avg = Number(((_o0) => (_o0 != null ? _o0.promedio : undefined))(parData) || ((_o0) => (_o0 != null ? _o0.venta : undefined))(parData) || ((_o0) => (_o0 != null ? _o0.compra : undefined))(parData) || 0);
         if (avg > 0) paraleloVal = avg;
       } catch (e) {}
     }
@@ -1197,7 +1197,7 @@ function normalizeDatabaseSchema(d) {
         total_comisiones: Number(v.total_comisiones) || 0,
         total_adelantos: Number(v.total_adelantos) || 0,
         monto_pagado: Number(v.monto_pagado) || 0,
-        tasa_bcv: Number(v.tasa_bcv) || Number(d.config?.tasaBcv) || 45.80,
+        tasa_bcv: Number(v.tasa_bcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(d.config)) || 45.80,
         metodo_pago: String(v.metodo_pago || "efectivo"),
         cuenta: String(v.cuenta || ""),
         referencia: String(v.referencia || ""),
@@ -1448,8 +1448,8 @@ function normalizeDatabaseSchema(d) {
           id_cat: String(c.id_cat || c.id_servicio || ("CAT-" + Math.random().toString(36).slice(2, 7))),
           categoria: String(c.categoria || c.categoria_pieza || "Rectificación General"),
           nombre: String(c.nombre || c.descripcion_servicio || "").trim(),
-          precio_sugerido: Number(c.precio_sugerido ?? c.precio_sugerido_usd ?? 0),
-          comision_sugerida: Number(c.comision_sugerida ?? c.comision_tecnico_usd ?? 0),
+          precio_sugerido: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (c.precio_sugerido_usd)))(c.precio_sugerido))),
+          comision_sugerida: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (c.comision_tecnico_usd)))(c.comision_sugerida))),
           es_outsourcing: Boolean(c.es_outsourcing),
           taller_externo_nombre: String(c.taller_externo_nombre || ""),
           activo: c.activo !== false && String(c.activo).toLowerCase() !== "false"
@@ -1475,7 +1475,7 @@ function normalizeDatabaseSchema(d) {
         id_destajo: String(x.id_destajo || ("DES-" + Math.random().toString(36).slice(2, 7))),
         categoria: String(x.categoria || "Rectificación General"),
         nombre: String(x.nombre || "").trim(),
-        pago_destajo: Math.max(0, Number(x.pago_destajo ?? x.comision_sugerida ?? 0)),
+        pago_destajo: Math.max(0, Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (x.comision_sugerida)))(x.pago_destajo)))),
         es_outsourcing: Boolean(x.es_outsourcing),
         taller_externo_nombre: String(x.taller_externo_nombre || ""),
         por_unidad: Boolean(x.por_unidad),
@@ -1561,7 +1561,7 @@ function normalizeDatabaseSchema(d) {
         tipo: String(f.tipo_movimiento || f.tipo || "ingreso").toLowerCase(),
         categoria: f.categoria_cuenta || f.categoria || "General",
         concepto: f.concepto || "",
-        monto: Number(f.monto_usd ?? f.monto ?? 0),
+        monto: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (f.monto)))(f.monto_usd))),
         metodo: f.metodo_pago || f.metodo || "efectivo",
         cuenta: f.cuenta || "",
         referencia: f.referencia || "",
@@ -1813,7 +1813,7 @@ function prepareSheetsPayload(sourceDb) {
   const subtareas = (d.subtareas || []).map((s) => {
     const parentOrd = (d.ordenes || []).find((o) => o.id_orden === s.orden_id);
     const activeStartTs = s.estado_subtarea === "empezado" && s.inicio_activo_ts ? Number(s.inicio_activo_ts) : null;
-    const savedSecs = Math.max(0, Number(s.segundos_acumulados) || ((Number(s.minutos_acumulados ?? s.tiempo_neto_min ?? 0)) * 60));
+    const savedSecs = Math.max(0, Number(s.segundos_acumulados) || ((Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (s.tiempo_neto_min)))(s.minutos_acumulados)))) * 60));
     const checklistPayload = {
       ...(s.checklist_salida && typeof s.checklist_salida === "object" ? s.checklist_salida : {}),
       _unidad_meta: {
@@ -1844,7 +1844,7 @@ function prepareSheetsPayload(sourceDb) {
       estado_subtarea: s.estado_subtarea || "pendiente",
       fecha_inicio: s.fecha_inicio || "",
       fecha_fin: s.fecha_fin || s.fecha_terminado || "",
-      tiempo_neto_min: Number(s.minutos_acumulados ?? s.tiempo_neto_min ?? 0),
+      tiempo_neto_min: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (s.tiempo_neto_min)))(s.minutos_acumulados))),
       foto_evidencia_terminado: sanitizeSheetsCellStr(s.foto_terminado_url || s.foto_evidencia_terminado || "", 44000),
       checklist_salida_json: JSON.stringify(checklistPayload),
       comision_pagada: Boolean(s.comision_pagada),
@@ -1960,22 +1960,22 @@ function prepareSheetsPayload(sourceDb) {
   const metaState = {
     v: 2,
     config: {
-      tasaBcv: Number(d.config?.tasaBcv) || 45.80,
-      tasaBcvMoneda: d.config?.tasaBcvMoneda || "EUR",
-      tasaBinance: Number(d.config?.tasaBinance) || 52.40,
-      tasaFechaActualizacion: d.config?.tasaFechaActualizacion || "",
-      qcStandbyMode: Boolean(d.config?.qcStandbyMode),
-      candado_asistencia_obligatorio: d.config?.candado_asistencia_obligatorio !== false,
-      correlativoTroquelActual: Number(d.config?.correlativoTroquelActual) || 5021,
-      correlativoOrdenActual: Number(d.config?.correlativoOrdenActual) || 1007,
-      forzar_actualizacion_version: d.config?.forzar_actualizacion_version || "",
-      cuentasFinancieras: Array.isArray(d.config?.cuentasFinancieras) ? d.config.cuentasFinancieras : undefined,
-      bancos_cuentas: Array.isArray(d.config?.bancos_cuentas) && d.config.bancos_cuentas.length ? d.config.bancos_cuentas : undefined,
-      bitacora_lecturas: d.config?.bitacora_lecturas && typeof d.config.bitacora_lecturas === "object" ? d.config.bitacora_lecturas : undefined,
-      mapa_lista_a_b: Object.keys(mapaListaAB).length ? mapaListaAB : (d.config?.mapa_lista_a_b || undefined),
-      rentabilidad_grupos: Array.isArray(d.config?.rentabilidad_grupos) ? d.config.rentabilidad_grupos : undefined,
-      migrations: d.config?.migrations || { javier_gerencia_v38: true },
-      doc_template: d.config?.doc_template || {
+      tasaBcv: Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(d.config)) || 45.80,
+      tasaBcvMoneda: ((_o1) => (_o1 != null ? _o1.tasaBcvMoneda : undefined))(d.config) || "EUR",
+      tasaBinance: Number(((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(d.config)) || 52.40,
+      tasaFechaActualizacion: ((_o1) => (_o1 != null ? _o1.tasaFechaActualizacion : undefined))(d.config) || "",
+      qcStandbyMode: Boolean(((_o1) => (_o1 != null ? _o1.qcStandbyMode : undefined))(d.config)),
+      candado_asistencia_obligatorio: ((_o1) => (_o1 != null ? _o1.candado_asistencia_obligatorio : undefined))(d.config) !== false,
+      correlativoTroquelActual: Number(((_o1) => (_o1 != null ? _o1.correlativoTroquelActual : undefined))(d.config)) || 5021,
+      correlativoOrdenActual: Number(((_o1) => (_o1 != null ? _o1.correlativoOrdenActual : undefined))(d.config)) || 1007,
+      forzar_actualizacion_version: ((_o1) => (_o1 != null ? _o1.forzar_actualizacion_version : undefined))(d.config) || "",
+      cuentasFinancieras: Array.isArray(((_o1) => (_o1 != null ? _o1.cuentasFinancieras : undefined))(d.config)) ? d.config.cuentasFinancieras : undefined,
+      bancos_cuentas: Array.isArray(((_o1) => (_o1 != null ? _o1.bancos_cuentas : undefined))(d.config)) && d.config.bancos_cuentas.length ? d.config.bancos_cuentas : undefined,
+      bitacora_lecturas: ((_o1) => (_o1 != null ? _o1.bitacora_lecturas : undefined))(d.config) && typeof d.config.bitacora_lecturas === "object" ? d.config.bitacora_lecturas : undefined,
+      mapa_lista_a_b: Object.keys(mapaListaAB).length ? mapaListaAB : (((_o1) => (_o1 != null ? _o1.mapa_lista_a_b : undefined))(d.config) || undefined),
+      rentabilidad_grupos: Array.isArray(((_o1) => (_o1 != null ? _o1.rentabilidad_grupos : undefined))(d.config)) ? d.config.rentabilidad_grupos : undefined,
+      migrations: ((_o1) => (_o1 != null ? _o1.migrations : undefined))(d.config) || { javier_gerencia_v38: true },
+      doc_template: ((_o1) => (_o1 != null ? _o1.doc_template : undefined))(d.config) || {
         tipo_documento: "ORDEN Y PRESUPUESTO",
         razon_social: "RECTIFICADORA RENACER C.A.",
         subtitulo: "Especialistas en Rectificación de Motores, Cámaras, Cigüeñales y Bloques · Maracaibo, Zulia",
@@ -2077,8 +2077,8 @@ function prepareSheetsPayload(sourceDb) {
     id_servicio: c.id_cat || c.id_servicio || "",
     categoria_pieza: c.categoria || c.categoria_pieza || "Rectificación General",
     descripcion_servicio: c.nombre || c.descripcion_servicio || "",
-    precio_sugerido_usd: Number(c.precio_sugerido ?? c.precio_sugerido_usd ?? 0),
-    comision_tecnico_usd: Number(c.comision_sugerida ?? c.comision_tecnico_usd ?? 0),
+    precio_sugerido_usd: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (c.precio_sugerido_usd)))(c.precio_sugerido))),
+    comision_tecnico_usd: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (c.comision_tecnico_usd)))(c.comision_sugerida))),
     activo: c.activo !== false,
     por_unidad: Boolean(c.por_unidad),
     unidad_label: String(c.unidad_label || ""),
@@ -2094,7 +2094,7 @@ function prepareSheetsPayload(sourceDb) {
     id_destajo: w.id_destajo || "",
     categoria: w.categoria || "Rectificación General",
     nombre: w.nombre || "",
-    pago_destajo: Math.max(0, Number(w.pago_destajo ?? 0)),
+    pago_destajo: Math.max(0, Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(w.pago_destajo))),
     es_outsourcing: Boolean(w.es_outsourcing),
     taller_externo_nombre: String(w.taller_externo_nombre || ""),
     por_unidad: Boolean(w.por_unidad),
@@ -2110,7 +2110,7 @@ function prepareSheetsPayload(sourceDb) {
     concepto: m.concepto || "",
     orden_id: m.orden_id || "-",
     codigo_troquel: String(m.codigo_troquel || "-"),
-    monto_usd: Number(m.monto ?? m.monto_usd ?? 0),
+    monto_usd: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (m.monto_usd)))(m.monto))),
     metodo_pago: m.metodo || m.metodo_pago || "efectivo",
     referencia: m.referencia || "",
     comprobante_foto: sanitizeSheetsCellStr(m.comprobante_foto || m.soporte_foto || "", 44000),
@@ -2174,7 +2174,7 @@ function prepareSheetsPayload(sourceDb) {
     total_comisiones: Number(v.total_comisiones) || 0,
     total_adelantos: Number(v.total_adelantos) || 0,
     monto_pagado: Number(v.monto_pagado) || 0,
-    tasa_bcv: Number(v.tasa_bcv) || Number(d.config?.tasaBcv) || 45.80,
+    tasa_bcv: Number(v.tasa_bcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(d.config)) || 45.80,
     metodo_pago: v.metodo_pago || "efectivo",
     cuenta: v.cuenta || "",
     referencia: v.referencia || "",
@@ -2429,7 +2429,7 @@ function hydrateDatabaseFromSheets(cloudData) {
     const qty = Math.max(1, Number(uMeta.cantidad) || 1);
     const totalComm = Number(s.comision_base_tecnico) || 0;
     const estadoSub = String(s.estado_subtarea || "pendiente");
-    const minVal = Number(s.tiempo_neto_min ?? s.minutos_acumulados ?? 0);
+    const minVal = Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (s.minutos_acumulados)))(s.tiempo_neto_min)));
     const secVal = Number(uMeta.segundos_acumulados) || (minVal * 60);
     let restoredStartTs = estadoSub === "empezado" && uMeta.inicio_activo_ts ? Number(uMeta.inicio_activo_ts) : null;
     if (estadoSub === "empezado" && !restoredStartTs && s.fecha_inicio) {
@@ -2536,8 +2536,8 @@ function hydrateDatabaseFromSheets(cloudData) {
             id_cat: cid,
             categoria: String((extra && extra.categoria) || c.categoria_pieza || c.categoria || "Rectificación General"),
             nombre: String(c.descripcion_servicio || c.nombre || "").trim(),
-            precio_sugerido: Number(c.precio_sugerido_usd ?? c.precio_sugerido ?? 0),
-            comision_sugerida: Number(c.comision_tecnico_usd ?? c.comision_sugerida ?? 0),
+            precio_sugerido: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (c.precio_sugerido)))(c.precio_sugerido_usd))),
+            comision_sugerida: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (c.comision_sugerida)))(c.comision_tecnico_usd))),
             es_outsourcing: hasNativeCol(c, "es_outsourcing") ? parseBoolSheet(c.es_outsourcing) : Boolean(extra && extra.es_outsourcing),
             taller_externo_nombre: hasNativeCol(c, "taller_externo_nombre") ? String(c.taller_externo_nombre) : String((extra && extra.taller_externo_nombre) || ""),
             por_unidad: porUnidad,
@@ -2557,7 +2557,7 @@ function hydrateDatabaseFromSheets(cloudData) {
           id_destajo: String(w.id_destajo || ("DES-" + Math.random().toString(36).slice(2, 7))),
           categoria: String(w.categoria || "Rectificación General"),
           nombre: String(w.nombre || "").trim(),
-          pago_destajo: Math.max(0, Number(w.pago_destajo ?? 0)),
+          pago_destajo: Math.max(0, Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(w.pago_destajo))),
           es_outsourcing: parseBoolSheet(w.es_outsourcing),
           taller_externo_nombre: String(w.taller_externo_nombre || ""),
           por_unidad: parseBoolSheet(w.por_unidad),
@@ -2596,7 +2596,7 @@ function hydrateDatabaseFromSheets(cloudData) {
       tipo: String(f.tipo_movimiento || f.tipo || "ingreso").toLowerCase(),
       categoria: catStr,
       concepto: String(f.concepto || ""),
-      monto: Number(f.monto_usd ?? f.monto ?? 0),
+      monto: Number(((_v) => (_v !== null && _v !== undefined ? _v : (0)))(((_v) => (_v !== null && _v !== undefined ? _v : (f.monto)))(f.monto_usd))),
       metodo: String(f.metodo_pago || f.metodo || "efectivo"),
       cuenta: String((hasNativeCol(f, "cuenta") ? f.cuenta : "") || extra.cuenta || ""),
       referencia: String(extra.referencia || f.referencia || ""),
@@ -2682,7 +2682,7 @@ function hydrateDatabaseFromSheets(cloudData) {
           const parsedSubsIds = safeJsonParse(v.subtareas_ids_json, []);
           const parsedOrdDet = safeJsonParse(v.ordenes_detalle_json, []);
           const derivedTasksCount = Array.isArray(parsedOrdDet)
-            ? parsedOrdDet.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)
+            ? parsedOrdDet.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)
             : 0;
           const resolvedTotalTareas =
             Number(v.total_tareas) > 0
@@ -2958,8 +2958,8 @@ function buildOrderDriveFolderName(orderOrHint) {
   }
   if (orderOrHint && typeof orderOrHint === "object") {
     troquel = String(orderOrHint.codigo_troquel || orderOrHint.troquel || "").replace(/^#/, "").trim();
-    modelo = String(orderOrHint.datos_motor?.modelo || orderOrHint.modelo || "").trim();
-    marca = String(orderOrHint.datos_motor?.marca || orderOrHint.marca || "").trim();
+    modelo = String(((_o1) => (_o1 != null ? _o1.modelo : undefined))(orderOrHint.datos_motor) || orderOrHint.modelo || "").trim();
+    marca = String(((_o1) => (_o1 != null ? _o1.marca : undefined))(orderOrHint.datos_motor) || orderOrHint.marca || "").trim();
     cliente = String(orderOrHint.nombre_cliente || orderOrHint.cliente || "").trim();
   }
   if (!troquel) return "General_Finanzas_y_Vouchers";
@@ -3360,7 +3360,7 @@ function getOrderStageRank(stage) {
 
 function getSubtaskProgressRank(state) {
   const map = { pendiente: 0, pausado: 1, empezado: 2, terminado: 3 };
-  return map[String(state || "pendiente").toLowerCase()] ?? 0;
+  return ((_v) => (_v !== null && _v !== undefined ? _v : (0)))(map[String(state || "pendiente").toLowerCase()]);
 }
 
 function mergePhotoArraysUnion(arrA, arrB) {
@@ -3728,14 +3728,29 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     l.asistencias,
     baseDigests.asistencias,
     (x) => x && (x.id_asist || x.id_asistencia),
-    (srvA, locA) => ({
-      ...srvA,
-      ...locA,
-      hora_entrada: srvA.hora_entrada || locA.hora_entrada,
-      hora_salida_almuerzo: locA.hora_salida_almuerzo || srvA.hora_salida_almuerzo || "",
-      hora_regreso_almuerzo: locA.hora_regreso_almuerzo || srvA.hora_regreso_almuerzo || "",
-      hora_salida: locA.hora_salida || srvA.hora_salida || ""
-    }),
+    (srvA, locA) => {
+      const isRealTime = (v) => {
+        const txt = String(v || "").trim().toLowerCase();
+        return Boolean(txt && txt !== "destajo" && txt !== "--" && txt !== "-" && txt !== "activo");
+      };
+      const pickEntrada = isRealTime(locA.hora_entrada)
+        ? locA.hora_entrada
+        : (isRealTime(srvA.hora_entrada) ? srvA.hora_entrada : (locA.hora_entrada || srvA.hora_entrada));
+      const pickSalida = (locA.hora_salida && locA.hora_salida !== "Por Pieza")
+        ? locA.hora_salida
+        : ((srvA.hora_salida && srvA.hora_salida !== "Por Pieza") ? srvA.hora_salida : (locA.hora_salida || srvA.hora_salida || ""));
+      return {
+        ...srvA,
+        ...locA,
+        hora_entrada: pickEntrada,
+        hora_salida_almuerzo: locA.hora_salida_almuerzo || srvA.hora_salida_almuerzo || "",
+        hora_regreso_almuerzo: locA.hora_regreso_almuerzo || srvA.hora_regreso_almuerzo || "",
+        hora_salida: pickSalida,
+        es_tardanza: Boolean(locA.es_tardanza || srvA.es_tardanza),
+        codigo_sics: locA.codigo_sics || srvA.codigo_sics || "",
+        metodo_registro: locA.metodo_registro || srvA.metodo_registro || ""
+      };
+    },
     canDeleteAdminRecords
   );
 
@@ -4932,7 +4947,7 @@ function deleteOrder(orderId) {
       archiveToRecycleBin(
         "orden",
         ord.id_orden,
-        `Troquel #${ord.codigo_troquel} — ${ord.nombre_cliente || "Cliente"} (${ord.datos_motor?.marca || ""} ${ord.datos_motor?.modelo || ""})`,
+        `Troquel #${ord.codigo_troquel} — ${ord.nombre_cliente || "Cliente"} (${((_o1) => (_o1 != null ? _o1.marca : undefined))(ord.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.modelo : undefined))(ord.datos_motor) || ""})`,
         {
           orden: ord,
           subtareas: (db.subtareas || []).filter((s) => s.orden_id === orderId),
@@ -4965,7 +4980,7 @@ function deleteOrder(orderId) {
 }
 
 function saveCustomGasUrl() {
-  const val = (document.getElementById("input-gas-url")?.value || "").trim() || DEFAULT_GAS_API_URL;
+  const val = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("input-gas-url")) || "").trim() || DEFAULT_GAS_API_URL;
   GAS_API_URL = val;
   localStorage.setItem("RENACER_GAS_API_URL", val);
   closeModal();
@@ -5237,113 +5252,162 @@ function quickSelectUser(nombre, userId) {
 }
 window.quickSelectUser = quickSelectUser;
 
-function handleManualLogin(e) {
-  if (e && e.preventDefault) e.preventDefault();
-  const rawInput = (document.getElementById("login-username-input")?.value || "").trim();
-  const normInput = normalizeLoginString(rawInput);
-  const pinInput = (document.getElementById("login-pin-input")?.value || "").trim();
-
-  if (!rawInput) {
-    showToast("Ingresa tu nombre de usuario (ej. Moises Gonzalez).", "error");
-    const uInp = document.getElementById("login-username-input");
-    if (uInp) uInp.focus();
+function setLoginInlineFeedback(message, type) {
+  const box = document.getElementById("login-inline-feedback");
+  if (!box) return;
+  if (!message) {
+    box.textContent = "";
+    box.classList.add("hidden");
     return;
   }
+  const palette = type === "error"
+    ? { bg: "rgba(239,68,68,0.18)", border: "rgba(239,68,68,0.6)", color: "#fecaca" }
+    : (type === "info"
+        ? { bg: "rgba(56,189,248,0.16)", border: "rgba(56,189,248,0.55)", color: "#bae6fd" }
+        : { bg: "rgba(245,223,0,0.14)", border: "rgba(245,223,0,0.55)", color: "#fef08a" });
+  box.style.background = palette.bg;
+  box.style.border = `1px solid ${palette.border}`;
+  box.style.color = palette.color;
+  box.textContent = message;
+  box.classList.remove("hidden");
+}
 
-  // 1. Búsqueda inteligente y flexible de usuario
-  let user = null;
-
-  // Búsqueda exacta por nombre o ID normalizado
-  user = db.usuarios.find(
+function findUserForLoginInput(normInput) {
+  const list = (db && Array.isArray(db.usuarios)) ? db.usuarios : [];
+  let user = list.find(
     (u) => normalizeLoginString(u.nombre) === normInput || normalizeLoginString(u.id_usuario) === normInput
   );
-
-  // Coincidencia para Moisés González / Admin
   if (!user && (normInput.includes("moises") || normInput === "admin" || normInput === "administrador")) {
-    user = db.usuarios.find(
+    user = list.find(
       (u) => u.id_usuario === "USR-MOISES" || u.rol === "admin" || normalizeLoginString(u.nombre).includes("moises")
     );
   }
-
-  // Coincidencia para Jesús Andrade
   if (!user && normInput.includes("jesus")) {
-    user = db.usuarios.find(
+    user = list.find(
       (u) => u.id_usuario === "USR-JESUS" || normalizeLoginString(u.nombre).includes("jesus")
     );
   }
-
-  // Búsqueda por coincidencia parcial (starts-with o includes)
   if (!user && normInput.length >= 3) {
-    user = db.usuarios.find((u) => {
+    user = list.find((u) => {
       const uNorm = normalizeLoginString(u.nombre);
       return uNorm.startsWith(normInput) || uNorm.includes(normInput) || normInput.includes(uNorm);
     });
   }
-
-  // Coincidencia por rol recepción
   if (!user && (normInput === "recepcion" || normInput.includes("recepcion"))) {
-    user = db.usuarios.find((u) => u.rol === "recepcion" || u.id_usuario === "USR-RECEPCION");
+    user = list.find((u) => u.rol === "recepcion" || u.id_usuario === "USR-RECEPCION");
+  }
+  return user || null;
+}
+
+async function handleManualLogin(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  const uInp = document.getElementById("login-username-input");
+  const pInp = document.getElementById("login-pin-input");
+  const rawInput = (uInp && uInp.value ? uInp.value : "").trim();
+  const normInput = normalizeLoginString(rawInput);
+  const pinInput = (pInp && pInp.value ? pInp.value : "").trim();
+
+  setLoginInlineFeedback("", "");
+
+  if (!rawInput) {
+    const msg = "Ingresa tu nombre de usuario (ej. Moises Gonzalez).";
+    setLoginInlineFeedback(msg, "error");
+    showToast(msg, "error");
+    if (uInp) uInp.focus();
+    return false;
+  }
+
+  // 1. Búsqueda inteligente y flexible de usuario
+  let user = findUserForLoginInput(normInput);
+
+  // v52.3: Si el usuario es nuevo en Google Sheets (ej. Rodolfo Marquez en equipo recién abierto)
+  // o aún no sincronizó desde la nube y el PIN no coincide con caché local, sincronizar en vivo antes de rechazar.
+  const needsCloudRefresh =
+    !user ||
+    (!hasSyncedFromCloudOnce && pinInput && String(user.pin || "").trim() !== pinInput);
+  if (needsCloudRefresh && typeof syncFromGoogleSheets === "function") {
+    setLoginInlineFeedback("Consultando usuarios actualizados en la nube...", "info");
+    try {
+      await syncFromGoogleSheets(true, { forceFull: true });
+    } catch (syncErr) {}
+    user = findUserForLoginInput(normInput);
   }
 
   if (!user) {
-    Swal.fire({
-      title: "Usuario No Encontrado",
-      text: `No se encontró el usuario "${rawInput}". Ingresa tu nombre tal como está registrado (ej. Moises Gonzalez).`,
-      icon: "error",
-      confirmButtonColor: "#182254"
-    });
-    return;
+    const msg = `No se encontró el usuario "${rawInput}". Verifica tu nombre o tu conexión a internet e intenta de nuevo.`;
+    setLoginInlineFeedback(msg, "error");
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+      Swal.fire({
+        title: "Usuario No Encontrado",
+        text: msg,
+        icon: "error",
+        confirmButtonColor: "#182254"
+      });
+    }
+    return false;
   }
 
   if (isExternalUser(user)) {
-    Swal.fire({
-      title: "Taller Externo / Outsourcing",
-      text: `"${user.nombre}" es un proveedor o taller externo sin perfil operativo de inicio de sesión. Sus trabajos y repuestos se adjudican directamente a liquidación desde la Matriz de Destajo y Personal/Comisiones.`,
-      icon: "info",
-      confirmButtonColor: "#182254"
-    });
-    return;
+    const msg = `"${user.nombre}" es un proveedor o taller externo sin perfil operativo de inicio de sesión.`;
+    setLoginInlineFeedback(msg, "info");
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+      Swal.fire({
+        title: "Taller Externo / Outsourcing",
+        text: `${msg} Sus trabajos y repuestos se adjudican directamente a liquidación desde la Matriz de Destajo y Personal/Comisiones.`,
+        icon: "info",
+        confirmButtonColor: "#182254"
+      });
+    }
+    return false;
   }
 
   // 2. Validación de Credencial Única (Sin claves de respaldo ni comodines)
   const expectedPin = String(user.pin || "").trim();
   if (!pinInput) {
-    Swal.fire({
-      title: "PIN Requerido",
-      text: `Por favor ingresa tu credencial única de acceso para el perfil de ${user.nombre}.`,
-      icon: "warning",
-      confirmButtonColor: "#182254"
-    });
-    const pInp = document.getElementById("login-pin-input");
+    const msg = `Por favor ingresa tu PIN numérico para el perfil de ${user.nombre}.`;
+    setLoginInlineFeedback(msg, "warning");
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+      Swal.fire({
+        title: "PIN Requerido",
+        text: msg,
+        icon: "warning",
+        confirmButtonColor: "#182254"
+      });
+    }
     if (pInp) pInp.focus();
-    return;
+    return false;
   }
 
   // Validación estricta 1 a 1: ÚNICAMENTE la credencial asignada a este usuario es válida
   if (pinInput !== expectedPin) {
-    Swal.fire({
-      title: "Credencial Inválida",
-      text: `La contraseña o PIN ingresado no coincide con el perfil de ${user.nombre}. Cada perfil cuenta con una credencial única y confidencial.`,
-      icon: "error",
-      confirmButtonColor: "#182254"
-    });
-    const pInp = document.getElementById("login-pin-input");
+    const msg = `El PIN ingresado no coincide con el perfil de ${user.nombre}.`;
+    setLoginInlineFeedback(msg, "error");
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+      Swal.fire({
+        title: "Credencial Inválida",
+        text: `${msg} Cada perfil cuenta con una credencial única y confidencial.`,
+        icon: "error",
+        confirmButtonColor: "#182254"
+      });
+    }
     if (pInp) {
       pInp.select();
       pInp.focus();
     }
-    return;
+    return false;
   }
 
   // Recordar usuario en este navegador
-  const rememberMe = document.getElementById("login-remember-me")?.checked;
-  if (rememberMe) {
-    localStorage.setItem("RENACER_REMEMBERED_USER", user.nombre);
+  const remEl = document.getElementById("login-remember-me");
+  if (remEl && remEl.checked) {
+    try { localStorage.setItem("RENACER_REMEMBERED_USER", user.nombre); } catch (e2) {}
   }
 
+  setLoginInlineFeedback("", "");
   loginSuccess(user);
   return false;
 }
+window.handleManualLogin = handleManualLogin;
 
 /* ---------- Autenticación Biométrica Real (WebAuthn: Huella Android / Face ID iPhone — v49) ---------- */
 const WEBAUTHN_STORAGE_KEY = "RENACER_WEBAUTHN_CREDS_V1";
@@ -5397,7 +5461,7 @@ async function handleBiometricLogin() {
   }
 
   const credsMap = getStoredWebAuthnCreds();
-  const rawInput = (document.getElementById("login-username-input")?.value || "").trim();
+  const rawInput = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("login-username-input")) || "").trim();
   const rememberedName = localStorage.getItem("RENACER_REMEMBERED_USER") || "";
   let targetUser = null;
 
@@ -6084,12 +6148,12 @@ function openInteractiveProfileModal(userId) {
           </div>
           <div class="form-field">
             <label><i class="fas fa-briefcase"></i> Cargo / Especialidad</label>
-            <input type="text" id="prof-spec" value="${u.especialidad || ""}" ${currentUser?.rol === "admin" ? "" : "disabled"} />
+            <input type="text" id="prof-spec" value="${u.especialidad || ""}" ${((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "admin" ? "" : "disabled"} />
           </div>
           <div class="form-field">
             <label><i class="fas fa-lock"></i> Contraseña / PIN Numérico *</label>
             ${
-              currentUser?.rol === "recepcion"
+              ((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "recepcion"
                 ? `
                 <input type="password" id="prof-pin" value="••••••" disabled style="opacity:0.6; cursor:not-allowed; background:rgba(255,255,255,0.05);" />
                 <div style="font-size:11px; color:#94a3b8; margin-top:3px;"><i class="fas fa-shield-alt"></i> La contraseña de recepción es administrada por Gerencia / Admin.</div>
@@ -6133,7 +6197,7 @@ function openInteractiveProfileModal(userId) {
         </div>
 
         ${
-          (currentUser?.rol === "admin" || currentUser?.rol === "jefe_taller")
+          (((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "admin" || ((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "jefe_taller")
             ? `
             <div style="background:rgba(245,196,0,0.06); border:1px dashed var(--renacer-gold); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center;">
               <div>
@@ -6163,10 +6227,10 @@ function saveInteractiveProfile(userId) {
   const u = db.usuarios.find((x) => x.id_usuario === userId);
   if (!u) return;
 
-  const newName = (document.getElementById("prof-name")?.value || "").trim();
-  const newPhone = (document.getElementById("prof-phone")?.value || "").trim();
-  const newSpec = (document.getElementById("prof-spec")?.value || "").trim();
-  const newPin = (document.getElementById("prof-pin")?.value || "").trim();
+  const newName = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("prof-name")) || "").trim();
+  const newPhone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("prof-phone")) || "").trim();
+  const newSpec = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("prof-spec")) || "").trim();
+  const newPin = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("prof-pin")) || "").trim();
   const salaryInp = document.getElementById("prof-salary");
 
   if (!newName) {
@@ -6174,7 +6238,7 @@ function saveInteractiveProfile(userId) {
     return;
   }
   
-  if (currentUser?.rol !== "recepcion") {
+  if (((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) !== "recepcion") {
     if (!newPin || newPin.length < 4) {
       showToast("El PIN debe tener al menos 4 caracteres numéricos.", "error");
       return;
@@ -7065,7 +7129,7 @@ function renderInventoryScreen() {
   const totalGananciaUSD = totalValorUSD - totalCostoUSD;
   const margenSobreVenta = totalValorUSD > 0 ? (totalGananciaUSD / totalValorUSD) * 100 : 0;
   const retornoSobreCosto = totalCostoUSD > 0 ? (totalGananciaUSD / totalCostoUSD) * 100 : 0;
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   // Detectar salidas huérfanas de órdenes eliminadas/anuladas (ej. Orden #1584 de prueba)
   const orphanedExits = getOrphanedInventoryOrderExits();
@@ -7086,8 +7150,8 @@ function renderInventoryScreen() {
         (m.repuesto_nombre && String(r.nombre || "").toLowerCase() === String(m.repuesto_nombre).toLowerCase())
     );
     soldUnits += qty;
-    soldCostUSD += qty * (Number(sp?.precio_costo) || 0);
-    soldSaleUSD += qty * (Number(sp?.precio_venta) || 0);
+    soldCostUSD += qty * (Number(((_o0) => (_o0 != null ? _o0.precio_costo : undefined))(sp)) || 0);
+    soldSaleUSD += qty * (Number(((_o0) => (_o0 != null ? _o0.precio_venta : undefined))(sp)) || 0);
   });
   const soldProfitUSD = soldSaleUSD - soldCostUSD;
 
@@ -7329,14 +7393,14 @@ function openAddInventorySpareModal() {
 }
 
 function saveNewInventorySpare() {
-  const code = (document.getElementById("spare-code")?.value || "").trim();
-  const name = (document.getElementById("spare-name")?.value || "").trim();
-  const cat = document.getElementById("spare-category")?.value || "General";
-  const stock = parseInt(document.getElementById("spare-stock")?.value, 10) || 0;
-  const min = parseInt(document.getElementById("spare-min")?.value, 10) || 0;
-  const cost = parseFloat(document.getElementById("spare-cost")?.value) || 0;
-  const price = parseFloat(document.getElementById("spare-price")?.value) || 0;
-  const unit = (document.getElementById("spare-unit")?.value || "").trim() || "Pieza";
+  const code = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-code")) || "").trim();
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-name")) || "").trim();
+  const cat = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-category")) || "General";
+  const stock = parseInt(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-stock")), 10) || 0;
+  const min = parseInt(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-min")), 10) || 0;
+  const cost = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-cost"))) || 0;
+  const price = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-price"))) || 0;
+  const unit = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-unit")) || "").trim() || "Pieza";
 
   if (!code || !name) {
     showToast("Completa el código y nombre del repuesto.", "error");
@@ -7403,9 +7467,9 @@ function saveAdjustStock(spareId) {
   const spare = (db.inventario_repuestos || []).find((r) => r.id_repuesto === spareId);
   if (!spare) return;
 
-  const type = document.getElementById("adjust-type")?.value || "entrada";
-  const qty = parseInt(document.getElementById("adjust-qty")?.value, 10) || 0;
-  const note = (document.getElementById("adjust-note")?.value || "").trim() || "Ajuste manual";
+  const type = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adjust-type")) || "entrada";
+  const qty = parseInt(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adjust-qty")), 10) || 0;
+  const note = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adjust-note")) || "").trim() || "Ajuste manual";
 
   if (qty <= 0) {
     showToast("Ingresa una cantidad válida mayor a 0.", "error");
@@ -7489,12 +7553,12 @@ function saveEditSpare(spareId) {
   const spare = (db.inventario_repuestos || []).find((r) => r.id_repuesto === spareId);
   if (!spare) return;
 
-  spare.codigo = (document.getElementById("edit-spare-code")?.value || "").trim().toUpperCase();
-  spare.categoria = (document.getElementById("edit-spare-cat")?.value || "").trim();
-  spare.nombre = (document.getElementById("edit-spare-name")?.value || "").trim();
-  spare.stock_minimo = parseInt(document.getElementById("edit-spare-min")?.value, 10) || 0;
-  spare.precio_costo = parseFloat(document.getElementById("edit-spare-cost")?.value) || 0;
-  spare.precio_venta = parseFloat(document.getElementById("edit-spare-price")?.value) || 0;
+  spare.codigo = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-code")) || "").trim().toUpperCase();
+  spare.categoria = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-cat")) || "").trim();
+  spare.nombre = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-name")) || "").trim();
+  spare.stock_minimo = parseInt(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-min")), 10) || 0;
+  spare.precio_costo = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-cost"))) || 0;
+  spare.precio_venta = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-price"))) || 0;
 
   saveDatabase();
   closeModal();
@@ -7832,8 +7896,8 @@ function renderDashboardScreen() {
     return renderReceptionScreen();
   }
 
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
-  const tasaBinance = Number(db.config?.tasaBinance) || 52.40;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBinance = Number(((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(db.config)) || 52.40;
   const balancesInfo = getBalancesPorCuenta();
   const balances = balancesInfo.balances;
   const cajaDisponible = balancesInfo.totalLiquido;
@@ -7895,7 +7959,7 @@ function renderDashboardScreen() {
               <div style="font-size:12.5px; font-weight:900; color:#fff;">CONTROL DE TIPO DE CAMBIO EN VIVO</div>
               <div style="font-size:11px; color:#94a3b8;">
                 Tasas oficiales para facturación y cobros
-                ${db.config?.tasaFechaActualizacion ? `· <i class="fas fa-clock"></i> ${db.config.tasaFechaActualizacion}` : ""}
+                ${((_o1) => (_o1 != null ? _o1.tasaFechaActualizacion : undefined))(db.config) ? `· <i class="fas fa-clock"></i> ${db.config.tasaFechaActualizacion}` : ""}
               </div>
             </div>
           </div>
@@ -8147,8 +8211,8 @@ function renderDashboardScreen() {
 
 /* ---------- Modales y Controladores Financieros de Dashboard y Socios ---------- */
 function openEditExchangeRatesModal() {
-  const curBcv = Number(db.config?.tasaBcv) || 45.80;
-  const curBinance = Number(db.config?.tasaBinance) || 52.40;
+  const curBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const curBinance = Number(((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(db.config)) || 52.40;
 
   openModal({
     title: "Actualizar Tasas de Cambio del Día",
@@ -8187,8 +8251,8 @@ function openEditExchangeRatesModal() {
 }
 
 function saveExchangeRates() {
-  const bcv = Number(document.getElementById("rate-bcv-input")?.value) || 45.80;
-  const binance = Number(document.getElementById("rate-binance-input")?.value) || 52.40;
+  const bcv = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("rate-bcv-input"))) || 45.80;
+  const binance = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("rate-binance-input"))) || 52.40;
 
   if (bcv <= 0 || binance <= 0) {
     showToast("Ingresa valores de tasa válidos mayores a cero.", "error");
@@ -8211,7 +8275,7 @@ function openEditPartnerSalaryModal(userId) {
   if (!p) return;
   const curSal = getUserWeeklySalary(p);
   const activePay = isPartnerPayrollActive(p);
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   openModal({
     title: `Configurar Sueldo y Pagos — ${p.nombre}`,
@@ -8254,9 +8318,9 @@ function openEditPartnerSalaryModal(userId) {
 function savePartnerSalary(userId) {
   const p = db.usuarios.find((u) => u.id_usuario === userId);
   if (!p) return;
-  const rawSal = document.getElementById("edit-partner-salary-val")?.value;
+  const rawSal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-partner-salary-val"));
   const sal = Math.max(0, Number(rawSal) || 0);
-  const activePay = document.getElementById("edit-partner-payroll-active")?.value === "true";
+  const activePay = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-partner-payroll-active")) === "true";
 
   p.salario_fijo_semanal = sal;
   p.en_nomina_gerencia = true;
@@ -8282,7 +8346,7 @@ function togglePartnerPayrollStatus(userId) {
 function openRegisterPartnerAdvanceModal(preselectedUserId) {
   const partners = db.usuarios.filter((u) => isPartnerInManagementPayroll(u) || u.rol === "jefe_taller" || u.id_usuario === "USR-MOISES");
   const defaultUser = preselectedUserId || (partners[0] ? partners[0].id_usuario : "USR-JESUS");
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   openModal({
     title: "Registrar Adelanto / Retiro de Socio o Jefe",
@@ -8367,16 +8431,16 @@ function previewPartnerBsConversion(val) {
   const el = document.getElementById("adv-bs-preview");
   if (!el) return;
   const num = Number(val) || 0;
-  const tasa = Number(db.config?.tasaBcv) || 45.80;
+  const tasa = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   el.textContent = num > 0 ? `≈ ${(num * tasa).toFixed(2)} Bs (Tasa BCV: ${tasa.toFixed(2)})` : "";
 }
 
 function savePartnerAdvance() {
-  const userId = document.getElementById("adv-partner-user")?.value;
-  const amount = Number(document.getElementById("adv-partner-amount")?.value) || 0;
-  const cuenta = document.getElementById("adv-partner-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
+  const userId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adv-partner-user"));
+  const amount = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adv-partner-amount"))) || 0;
+  const cuenta = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adv-partner-account")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
   const method = suggestMethodForBankAccount(cuenta);
-  const concept = (document.getElementById("adv-partner-concept")?.value || "").trim() || "Adelanto personal de jefe";
+  const concept = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adv-partner-concept")) || "").trim() || "Adelanto personal de jefe";
 
   if (amount <= 0) {
     showToast("Ingresa un monto de adelanto mayor a cero.", "error");
@@ -8431,7 +8495,7 @@ function savePartnerAdvance() {
 
 function updatePartnerLiquidatePreview(totalExtras, totalAdelantos, tasaBcv) {
   const salInput = document.getElementById("liq-partner-base-salary");
-  const sal = Math.max(0, Number(salInput?.value) || 0);
+  const sal = Math.max(0, Number(((_o0) => (_o0 != null ? _o0.value : undefined))(salInput)) || 0);
   const neto = Math.max(0, sal + Number(totalExtras || 0) - Number(totalAdelantos || 0));
   const netoEl = document.getElementById("liq-partner-neto-usd");
   const bsEl = document.getElementById("liq-partner-neto-bs");
@@ -8451,7 +8515,7 @@ function openLiquidatePartnerWeeklyModal(userId) {
   const linkedIds = getLinkedWorkshopUserIdsForPartner(p);
   const linkedTallerNames = linkedIds
     .slice(1)
-    .map((id) => db.usuarios.find((u) => u.id_usuario === id)?.nombre)
+    .map((id) => ((_o3) => (_o3 != null ? _o3.nombre : undefined))(db.usuarios.find((u) => u.id_usuario === id)))
     .filter(Boolean);
   const extraSubs = db.subtareas.filter(
     (s) => linkedIds.includes(s.tecnico_id) && s.estado_subtarea === "terminado" && !s.comision_pagada
@@ -8462,7 +8526,7 @@ function openLiquidatePartnerWeeklyModal(userId) {
   const adelantosMovs = advInfoPartner.list;
   const totalAdelantos = advInfoPartner.total;
   const netoSemanal = Math.max(0, Number((salarioFijo + totalExtras - totalAdelantos).toFixed(2)));
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   initMultiPaymentState({
     containerId: "liq-partner-multi-pay-container",
@@ -8531,7 +8595,7 @@ function openLiquidatePartnerWeeklyModal(userId) {
 
 let tempPartnerLiquidatePhoto = "";
 async function handlePartnerLiquidatePhotoUpload(event) {
-  const file = event.target.files?.[0];
+  const file = ((_o2) => (_o2 != null ? _o2[0] : undefined))(event.target.files);
   if (!file) return;
   tempPartnerLiquidatePhoto = await compressImageForSheets(file, 700, 34000);
   const box = document.getElementById("partner-liquidate-photo-box");
@@ -8548,7 +8612,7 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
 
   const salInput = document.getElementById("liq-partner-base-salary");
   const baseUsed = salInput ? Math.max(0, Number(salInput.value) || 0) : getUserWeeklySalary(p);
-  const saveNewBase = Boolean(document.getElementById("liq-partner-save-new-base")?.checked);
+  const saveNewBase = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("liq-partner-save-new-base")));
 
   const neto = Math.max(0, Number((baseUsed + Number(totalExtras || 0) - Number(totalAdelantos || 0)).toFixed(2)));
   const payCheck = validateAndCollectMultiPayments(neto, { allowZero: true, requirePhoto: false });
@@ -8563,7 +8627,7 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
   }
 
   const payments = payCheck.payments || [];
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const now = new Date();
   const nowStr = now.toISOString().slice(0, 10);
   const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -8709,10 +8773,10 @@ function openNewAccountPayableModal() {
 }
 
 function saveNewAccountPayable() {
-  const creditor = (document.getElementById("cxp-creditor")?.value || "").trim();
-  const concept = (document.getElementById("cxp-concept")?.value || "").trim();
-  const total = Number(document.getElementById("cxp-total")?.value) || 0;
-  const initialPay = Number(document.getElementById("cxp-initial-pay")?.value) || 0;
+  const creditor = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxp-creditor")) || "").trim();
+  const concept = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxp-concept")) || "").trim();
+  const total = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxp-total"))) || 0;
+  const initialPay = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxp-initial-pay"))) || 0;
 
   if (!creditor || !concept || total <= 0) {
     showToast("Completa los campos obligatorios del acreedor y monto total.", "error");
@@ -8878,10 +8942,10 @@ function saveAccountPayableAbono(cxpId) {
   const cxp = (db.cuentas_por_pagar || []).find((c) => c.id_cxp === cxpId);
   if (!cxp) return;
 
-  const amount = Number((Number(document.getElementById("pay-cxp-amount")?.value) || 0).toFixed(2));
-  const cuenta = document.getElementById("pay-cxp-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
+  const amount = Number((Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pay-cxp-amount"))) || 0).toFixed(2));
+  const cuenta = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pay-cxp-account")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
   const method = suggestMethodForBankAccount(cuenta);
-  const ref = (document.getElementById("pay-cxp-ref")?.value || "").trim();
+  const ref = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pay-cxp-ref")) || "").trim();
 
   if (amount <= 0) {
     showToast("Ingresa un monto válido mayor a cero.", "error");
@@ -9084,15 +9148,15 @@ function toggleManualCxcDeductBox(checked) {
 }
 
 function saveNewManualReceivable() {
-  const deudor = (document.getElementById("cxc-man-debtor")?.value || "").trim();
-  const tipo = document.getElementById("cxc-man-type")?.value || "migracion";
-  const telefono = (document.getElementById("cxc-man-phone")?.value || "").trim();
-  const fecha = (document.getElementById("cxc-man-date")?.value || "").trim() || getLocalIsoDate();
-  const concepto = (document.getElementById("cxc-man-concept")?.value || "").trim();
-  const total = Number(document.getElementById("cxc-man-total")?.value) || 0;
-  const initialPaid = Math.max(0, Number(document.getElementById("cxc-man-initial")?.value) || 0);
-  const deductToday = Boolean(document.getElementById("cxc-man-deduct-box")?.checked);
-  const originAccount = document.getElementById("cxc-man-origin-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
+  const deudor = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-debtor")) || "").trim();
+  const tipo = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-type")) || "migracion";
+  const telefono = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-phone")) || "").trim();
+  const fecha = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-date")) || "").trim() || getLocalIsoDate();
+  const concepto = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-concept")) || "").trim();
+  const total = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-total"))) || 0;
+  const initialPaid = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-initial"))) || 0);
+  const deductToday = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("cxc-man-deduct-box")));
+  const originAccount = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cxc-man-origin-account")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
 
   if (!deudor || !concepto || total <= 0) {
     showToast("Completa Deudor, Concepto y un Monto Total mayor a cero.", "error");
@@ -9179,7 +9243,7 @@ function openCollectManualReceivableModal(cxcId) {
   const cxc = (db.cuentas_por_cobrar_manuales || []).find((c) => c.id_cxc === cxcId);
   if (!cxc) return;
   tempManualCxcPhoto = "";
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const bankOptions = getConfiguredBankAccounts()
     .map((b) => `<option value="${b.id}">${escapeHtml(b.nombre)} (${b.moneda})</option>`)
     .join("");
@@ -9247,10 +9311,10 @@ function saveManualReceivableCobro(cxcId) {
   const cxc = (db.cuentas_por_cobrar_manuales || []).find((c) => c.id_cxc === cxcId);
   if (!cxc) return;
 
-  const rawAmount = Number(document.getElementById("collect-cxc-man-amount")?.value) || 0;
-  const cuenta = document.getElementById("collect-cxc-man-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
+  const rawAmount = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("collect-cxc-man-amount"))) || 0;
+  const cuenta = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("collect-cxc-man-account")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
   const method = suggestMethodForBankAccount(cuenta);
-  const ref = (document.getElementById("collect-cxc-man-ref")?.value || "").trim();
+  const ref = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("collect-cxc-man-ref")) || "").trim();
 
   if (rawAmount <= 0) {
     showToast("Ingresa un monto válido mayor a cero.", "error");
@@ -9363,13 +9427,13 @@ function openEditManualReceivableModal(cxcId) {
 function saveEditedManualReceivable(cxcId) {
   const cxc = (db.cuentas_por_cobrar_manuales || []).find((c) => c.id_cxc === cxcId);
   if (!cxc) return;
-  const deudor = (document.getElementById("edit-cxc-man-debtor")?.value || "").trim();
-  const tipo = document.getElementById("edit-cxc-man-type")?.value || cxc.tipo;
-  const telefono = (document.getElementById("edit-cxc-man-phone")?.value || "").trim();
-  const fecha = (document.getElementById("edit-cxc-man-date")?.value || "").trim() || cxc.fecha_registro;
-  const concepto = (document.getElementById("edit-cxc-man-concept")?.value || "").trim();
-  const total = Number(document.getElementById("edit-cxc-man-total")?.value) || 0;
-  const paid = Math.max(0, Number(document.getElementById("edit-cxc-man-paid")?.value) || 0);
+  const deudor = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cxc-man-debtor")) || "").trim();
+  const tipo = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cxc-man-type")) || cxc.tipo;
+  const telefono = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cxc-man-phone")) || "").trim();
+  const fecha = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cxc-man-date")) || "").trim() || cxc.fecha_registro;
+  const concepto = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cxc-man-concept")) || "").trim();
+  const total = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cxc-man-total"))) || 0;
+  const paid = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cxc-man-paid"))) || 0);
 
   if (!deudor || !concepto || total <= 0) {
     showToast("Completa Deudor, Concepto y Monto Total.", "error");
@@ -9427,7 +9491,7 @@ function deleteManualReceivable(cxcId) {
 function sendManualReceivableWhatsApp(cxcId) {
   const cxc = (db.cuentas_por_cobrar_manuales || []).find((c) => c.id_cxc === cxcId);
   if (!cxc) return;
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const saldoBs = (Number(cxc.saldo_pendiente) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const msg = `Saludos ${cxc.deudor}, le escribimos de Rectificadora Renacer. Recordatorio de saldo pendiente por "${cxc.concepto}": $${Number(cxc.saldo_pendiente).toFixed(2)} (ref. Bs. ${saldoBs} a tasa BCV € ${tasaBcv.toFixed(2)}). Quedamos atentos.`;
   const cleanPhone = String(cxc.telefono || "").replace(/\D/g, "");
@@ -9562,7 +9626,7 @@ function renderManualReceivablesSectionHtml(tasaBcv, filterMode = "all") {
 function openManageBankAccountsModal() {
   const accounts = getConfiguredBankAccounts();
   const { balances, totalLiquido } = getBalancesPorCuenta();
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   const rowsHtml = accounts
     .map((acc) => {
@@ -9654,9 +9718,9 @@ function openManageBankAccountsModal() {
 }
 
 function addDynamicBankAccount() {
-  const name = (document.getElementById("new-bank-name")?.value || "").trim();
-  const moneda = document.getElementById("new-bank-currency")?.value || "USD";
-  const initialBal = Math.max(0, Number(document.getElementById("new-bank-initial")?.value) || 0);
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-bank-name")) || "").trim();
+  const moneda = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-bank-currency")) || "USD";
+  const initialBal = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-bank-initial"))) || 0);
   if (!name) {
     showToast("Escribe el nombre de la cuenta o banco.", "error");
     return;
@@ -9731,9 +9795,9 @@ async function adjustBankAccountBalancePrompt(accountId, tipo) {
     cancelButtonText: "Cancelar",
     confirmButtonText: isSum ? "Sumar a Cuenta" : "Restar de Cuenta",
     preConfirm: () => {
-      const amt = Number(document.getElementById("swal-bank-amt")?.value) || 0;
-      const concept = (document.getElementById("swal-bank-concept")?.value || "").trim();
-      const isInitial = isSum && Boolean(document.getElementById("swal-bank-initial")?.checked);
+      const amt = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-bank-amt"))) || 0;
+      const concept = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-bank-concept")) || "").trim();
+      const isInitial = isSum && Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("swal-bank-initial")));
       if (amt <= 0) {
         Swal.showValidationMessage("Ingresa un monto mayor a cero.");
         return false;
@@ -10527,7 +10591,7 @@ async function cancelOrderWithReason(orderId) {
     renderApp();
 
     sendPushNotification("Orden Anulada en Taller", {
-      body: `Troquel #${o.codigo_troquel} anulado por ${currentUser?.nombre}. Motivo: ${o.motivo_anulacion}`,
+      body: `Troquel #${o.codigo_troquel} anulado por ${((_o0) => (_o0 != null ? _o0.nombre : undefined))(currentUser)}. Motivo: ${o.motivo_anulacion}`,
       tag: "order-canceled"
     });
 
@@ -11290,9 +11354,9 @@ function saveAssignSubtask(subtaskId, orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!sub || !order) return;
 
-  const userId = document.getElementById("assign-sub-user")?.value;
-  const newStatus = document.getElementById("assign-sub-status")?.value || "pendiente";
-  const commVal = Number(document.getElementById("assign-sub-comm")?.value);
+  const userId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("assign-sub-user"));
+  const newStatus = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("assign-sub-status")) || "pendiente";
+  const commVal = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("assign-sub-comm")));
 
   if (!isNaN(commVal) && commVal >= 0) {
     sub.comision_base_tecnico = commVal;
@@ -11376,7 +11440,7 @@ function initMultiPaymentState({
     containerId,
     context,
     totalTarget: targetVal,
-    tasaBcv: Number(tasaBcv) || Number(db.config?.tasaBcv) || 45.80,
+    tasaBcv: Number(tasaBcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80,
     requirePhoto: Boolean(requirePhoto),
     rows: [
       {
@@ -11700,7 +11764,7 @@ function updateMultiPaymentTarget(newTargetUsd) {
 
 function validateAndCollectMultiPayments(expectedTotal, options = {}) {
   const target = Math.max(0, Number(Number(expectedTotal || 0).toFixed(2)));
-  const tasa = Number(tempMultiPayState.tasaBcv) || Number(db.config?.tasaBcv) || 45.80;
+  const tasa = Number(tempMultiPayState.tasaBcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const rows = tempMultiPayState.rows || [];
 
   // Sincronizar con DOM por seguridad
@@ -11820,7 +11884,7 @@ function openDeliverAndArchiveModal(orderId) {
   const isBossOrAdmin = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller");
   const isAlreadyCreditAuthorized = Boolean(order.excepcion_taller_aliado || order.tipo_condicion_pago === "credito");
   const saldo = Math.max(0, Number(Number(order.saldo_pendiente || 0).toFixed(2)));
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const warrantyEndIso = addDaysToIsoDate(new Date(), WARRANTY_DAYS_RENACER);
 
   if (saldo > 0) {
@@ -11968,13 +12032,13 @@ function confirmDeliverAndArchiveOrder(orderId) {
   }
 
   const saldo = Math.max(0, Number(Number(order.saldo_pendiente || 0).toFixed(2)));
-  const deliverOnCredit = Boolean(document.getElementById("deliver-allow-credit-check")?.checked);
+  const deliverOnCredit = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("deliver-allow-credit-check")));
   const now = new Date();
   const nowTs = Date.now();
   const todayIso = getLocalIsoDate(now);
   const nowStr = getLocalIsoDateTime(now);
   const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   let collectedPayments = [];
   if (saldo > 0 && !deliverOnCredit) {
@@ -12096,7 +12160,7 @@ function openWarrantyClaimModal(orderId) {
     confirmButtonText: "Activar Garantía",
     cancelButtonText: "Cancelar",
     preConfirm: () => {
-      const reason = document.getElementById("swal-warranty-reason")?.value.trim();
+      const reason = ((_o2) => (_o2 != null ? _o2.value.trim() : undefined))(document.getElementById("swal-warranty-reason"));
       if (!reason) {
         Swal.showValidationMessage("Debes indicar el motivo del reingreso por garantía.");
         return false;
@@ -12295,7 +12359,7 @@ function quickViewOrderDetails(orderId) {
   };
   const st = stateMap[order.estado_actual] || stateMap.recepcion;
 
-  const tasaBcv = Number(db.config?.tasaBcv || db.configuracion?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
   const montoBs = (Number(order.monto_total) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const saldoBs = (Number(order.saldo_pendiente) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -13663,7 +13727,7 @@ function addInventorySpareToTempOrder() {
     showToast("Selecciona un repuesto del inventario.", "warning");
     return;
   }
-  const qty = parseInt(qtyInp?.value, 10) || 1;
+  const qty = parseInt(((_o0) => (_o0 != null ? _o0.value : undefined))(qtyInp), 10) || 1;
   const spare = (db.inventario_repuestos || []).find((r) => r.id_repuesto === select.value);
   if (!spare) return;
 
@@ -14106,7 +14170,7 @@ function handleMarcaSelectChange(val) {
 }
 
 function handleNewOrderDocInput() {
-  const prefix = document.getElementById("new-cli-doc-type")?.value || "V-";
+  const prefix = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-doc-type")) || "V-";
   const numInput = document.getElementById("new-cli-doc-num");
   const rawNum = numInput ? numInput.value : "";
   const cleanNum = rawNum.replace(/[^0-9A-Za-z-]/g, "").trim();
@@ -14131,10 +14195,10 @@ function addDemoPhotoToTempOrder(galleryType) {
 async function handleNewOrderGalleryUpload(event, galleryType) {
   const files = Array.from(event.target.files || []);
   if (!files.length) return;
-  const troqVal = (document.getElementById("new-ord-troquel")?.value || "").trim();
-  const modeloVal = (document.getElementById("new-ord-modelo")?.value || "").trim();
-  const marcaVal = (document.getElementById("new-ord-marca")?.value || "").trim();
-  const cliVal = (document.getElementById("new-cli-name")?.value || "").trim();
+  const troqVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-troquel")) || "").trim();
+  const modeloVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-modelo")) || "").trim();
+  const marcaVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-marca")) || "").trim();
+  const cliVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-name")) || "").trim();
   const orderFolder = buildOrderDriveFolderName({ codigo_troquel: troqVal, modelo: modeloVal, marca: marcaVal, nombre_cliente: cliVal });
   const category = galleryType === "pieza" ? "recepcion_pieza" : "recepcion_repuestos";
 
@@ -14345,7 +14409,7 @@ function updateTempBudgetItem(index, field, value) {
     const qty = Math.max(1, Number(value) || 1);
     item.cantidad = qty;
     if (qty > 1) item.por_unidad = true;
-    const uPrice = Number(item.precio_unitario ?? item.monto) || 0;
+    const uPrice = Number(((_v) => (_v !== null && _v !== undefined ? _v : (item.monto)))(item.precio_unitario)) || 0;
     item.precio_unitario = uPrice;
     item.monto = Number((uPrice * qty).toFixed(2));
     const subEl = document.getElementById(`temp-budget-sub-${index}`);
@@ -14490,24 +14554,24 @@ function applyMigrationClientPreset(mode = "new") {
 function saveNewOrder(targetMode = false) {
   const advanceToService = targetMode === true || targetMode === "servicio";
   const advanceToDiag = targetMode === "diagnostico";
-  const docType = document.getElementById("new-cli-doc-type")?.value || "V-";
-  const docNum = (document.getElementById("new-cli-doc-num")?.value || "").trim().replace(/[^0-9A-Za-z-]/g, "");
-  const rawHiddenDoc = (document.getElementById("new-cli-doc")?.value || "").trim().toUpperCase();
-  const isMigrationChecked = Boolean(document.getElementById("new-ord-is-migration")?.checked);
+  const docType = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-doc-type")) || "V-";
+  const docNum = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-doc-num")) || "").trim().replace(/[^0-9A-Za-z-]/g, "");
+  const rawHiddenDoc = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-doc")) || "").trim().toUpperCase();
+  const isMigrationChecked = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("new-ord-is-migration")));
   const isNoDocMode = isMigrationChecked || docType === "S/D" || !docNum;
-  const name = (document.getElementById("new-cli-name")?.value || "").trim();
-  const phone = (document.getElementById("new-cli-phone")?.value || "").trim() || "Sin teléfono";
-  const address = (document.getElementById("new-cli-address")?.value || "").trim();
-  const isAllied = document.getElementById("new-cli-allied")?.value === "true";
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-name")) || "").trim();
+  const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-phone")) || "").trim() || "Sin teléfono";
+  const address = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-address")) || "").trim();
+  const isAllied = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-allied")) === "true";
 
-  const troquel = (document.getElementById("new-ord-troquel")?.value || "").trim();
-  const pieza = document.getElementById("new-ord-pieza")?.value || "Cámara / Culata";
-  const marcaSel = document.getElementById("new-ord-marca-select")?.value || "";
-  const marcaCustom = (document.getElementById("new-ord-marca")?.value || "").trim();
+  const troquel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-troquel")) || "").trim();
+  const pieza = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-pieza")) || "Cámara / Culata";
+  const marcaSel = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-marca-select")) || "";
+  const marcaCustom = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-marca")) || "").trim();
   const marca = (marcaSel && marcaSel !== "OTRA") ? marcaSel : marcaCustom;
-  const modelo = (document.getElementById("new-ord-modelo")?.value || "").trim();
-  const serial = (document.getElementById("new-ord-serial")?.value || "").trim() || "S/N";
-  const obs = (document.getElementById("new-ord-obs")?.value || "").trim();
+  const modelo = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-modelo")) || "").trim();
+  const serial = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-serial")) || "").trim() || "S/N";
+  const obs = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-obs")) || "").trim();
 
   if (!name || !troquel || !marca || !modelo) {
     showToast("Por favor completa Nombre del Cliente, Código de Troquel, Marca y Modelo.", "error");
@@ -14576,8 +14640,8 @@ function saveNewOrder(targetMode = false) {
     ? `${baseOrderId}-${db.ordenes.length + 1}`
     : baseOrderId;
   const montoTotal = tempNewOrderState.itemsPresupuesto.reduce((acc, it) => acc + (Number(it.monto) || 0), 0);
-  const prevPaidFull = isGenericMigration && Boolean(document.getElementById("new-ord-prev-paid-full")?.checked);
-  const prevPaidInput = isGenericMigration ? Math.max(0, Number(document.getElementById("new-ord-prev-paid")?.value) || 0) : 0;
+  const prevPaidFull = isGenericMigration && Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("new-ord-prev-paid-full")));
+  const prevPaidInput = isGenericMigration ? Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-prev-paid"))) || 0) : 0;
   const montoAbonadoInicial = prevPaidFull ? montoTotal : Math.min(montoTotal, prevPaidInput);
   const saldoPendienteInicial = Math.max(0, Number((montoTotal - montoAbonadoInicial).toFixed(2)));
   const tipoCondInicial =
@@ -14935,8 +14999,8 @@ function confirmFinancialCondition() {
 
   const opt = tempFinConditionState.selectedOption;
   const abonoInput = document.getElementById("fin-input-abono");
-  const cuentaInput = document.getElementById("fin-input-cuenta")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
-  const nuevoAbono = opt === "pago_total" ? Number(order.monto_total) : Math.max(0, Number(abonoInput?.value) || 0);
+  const cuentaInput = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("fin-input-cuenta")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
+  const nuevoAbono = opt === "pago_total" ? Number(order.monto_total) : Math.max(0, Number(((_o0) => (_o0 != null ? _o0.value : undefined))(abonoInput)) || 0);
   const diferenciaAbono = Math.max(0, Number((nuevoAbono - (Number(order.monto_abonado) || 0)).toFixed(2)));
 
   if ((opt === "pago_total" || opt === "abono") && !tempFinConditionState.proofPhotoDataUrl) {
@@ -15478,8 +15542,8 @@ function unassignAllSubtasksInModal(targetOrderId) {
 }
 
 function recalcSubtaskRowUnitTotal(subtaskId, orderId) {
-  const qty = Math.max(1, Number(document.getElementById(`assign-qty-${subtaskId}`)?.value) || 1);
-  const unitPay = Math.max(0, Number(document.getElementById(`assign-unit-${subtaskId}`)?.value) || 0);
+  const qty = Math.max(1, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`assign-qty-${subtaskId}`))) || 1);
+  const unitPay = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`assign-unit-${subtaskId}`))) || 0);
   const totalCalc = Number((qty * unitPay).toFixed(2));
   const commInp = document.getElementById(`assign-comm-${subtaskId}`);
   if (commInp) {
@@ -15978,7 +16042,7 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
       id_item: it.id_item,
       descripcion: it.descripcion,
       cantidad: Math.max(1, Number(it.cantidad) || 1),
-      precio_unitario: Number(it.precio_unitario ?? it.monto) || 0,
+      precio_unitario: Number(((_v) => (_v !== null && _v !== undefined ? _v : (it.monto)))(it.precio_unitario)) || 0,
       monto: Number(it.monto) || 0,
       por_unidad: Boolean(it.por_unidad),
       unidad_label: it.unidad_label || "",
@@ -16148,7 +16212,7 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   const prevStageBeforeMatrix = order.estado_actual;
   const isQcOrDelivery = ["calidad", "control_calidad", "entrega", "entregado"].includes(prevStageBeforeMatrix);
   const isArchivedOrCancelled = ["archivado", "anulado"].includes(prevStageBeforeMatrix);
-  const targetStageSel = String(document.getElementById("assign-modal-target-stage")?.value || "auto");
+  const targetStageSel = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("assign-modal-target-stage")) || "auto");
   const hasPendingOrUnassigned = !canOrderAutoAdvanceToQuality(order, draftSubs);
   let returnedToServiceFromLate = false;
   let explicitStageApplied = false;
@@ -16345,10 +16409,10 @@ function saveQuickExtraItem(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order || order.estado_actual === "archivado" || Boolean(order.factura_bloqueada)) return;
 
-  const desc = (document.getElementById("quick-extra-desc")?.value || "").trim();
-  const price = Math.max(0, Number(document.getElementById("quick-extra-price")?.value) || 0);
-  const comm = Math.max(0, Number(document.getElementById("quick-extra-comm")?.value) || 0);
-  const techId = document.getElementById("quick-extra-tech")?.value || null;
+  const desc = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("quick-extra-desc")) || "").trim();
+  const price = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("quick-extra-price"))) || 0);
+  const comm = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("quick-extra-comm"))) || 0);
+  const techId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("quick-extra-tech")) || null;
 
   if (!desc || price <= 0) {
     showToast("Ingresa la descripción del ítem extra y un monto válido.", "error");
@@ -16463,8 +16527,8 @@ function openEditBudgetModal(orderId) {
         return `
       <div style="display:grid; grid-template-columns: 1fr 72px 110px 100px 40px; gap:8px; align-items:center; margin-bottom:8px;">
         <input type="text" id="edit-srv-desc-${s.id_item}" value="${escapeHtml(s.descripcion)}" style="padding:8px; border-radius:8px; border:1px solid var(--border-color); font-weight:700;" />
-        <input type="number" step="1" min="1" id="edit-srv-qty-${s.id_item}" value="${qty}" oninput="const q=Math.max(1,Number(this.value)||1); const u=Math.max(0,Number(document.getElementById('edit-srv-unit-${s.id_item}')?.value)||0); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(q*u).toFixed(2);" style="padding:8px 6px; border-radius:8px; border:1px solid ${s.por_unidad || qty > 1 ? "#38bdf8" : "var(--border-color)"}; font-weight:900; text-align:center;" />
-        <input type="number" step="0.5" min="0" id="edit-srv-unit-${s.id_item}" value="${Number(unitPrice.toFixed(2))}" oninput="const u=Math.max(0,Number(this.value)||0); const q=Math.max(1,Number(document.getElementById('edit-srv-qty-${s.id_item}')?.value)||1); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(q*u).toFixed(2);" style="padding:8px; border-radius:8px; border:1px solid var(--border-color); font-weight:800;" />
+        <input type="number" step="1" min="1" id="edit-srv-qty-${s.id_item}" value="${qty}" oninput="const q=Math.max(1,Number(this.value)||1); const uEl=document.getElementById('edit-srv-unit-${s.id_item}'); const u=Math.max(0,Number(uEl?uEl.value:0)||0); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(q*u).toFixed(2);" style="padding:8px 6px; border-radius:8px; border:1px solid ${s.por_unidad || qty > 1 ? "#38bdf8" : "var(--border-color)"}; font-weight:900; text-align:center;" />
+        <input type="number" step="0.5" min="0" id="edit-srv-unit-${s.id_item}" value="${Number(unitPrice.toFixed(2))}" oninput="const u=Math.max(0,Number(this.value)||0); const qEl=document.getElementById('edit-srv-qty-${s.id_item}'); const q=Math.max(1,Number(qEl?qEl.value:1)||1); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(q*u).toFixed(2);" style="padding:8px; border-radius:8px; border:1px solid var(--border-color); font-weight:800;" />
         <input type="number" step="0.5" min="0" id="edit-srv-price-${s.id_item}" value="${Number(s.monto || 0)}" style="padding:8px; border-radius:8px; border:1px solid var(--renacer-gold); font-weight:900; color:var(--renacer-gold);" />
         <button type="button" class="btn btn--danger" style="padding:8px; border-radius:8px; justify-content:center;" onclick="removeClientServiceFromOrder('${s.id_item}', '${order.id_orden}')" title="Eliminar este servicio del presupuesto al cliente">
           <i class="fas fa-trash-alt"></i>
@@ -16567,8 +16631,8 @@ function saveEditedBudget(orderId) {
 
   const nowTs = Date.now();
   const prevAbono = Number(order.monto_abonado) || 0;
-  const nuevoAbono = Math.max(0, Number(document.getElementById("edit-order-abonado")?.value) || 0);
-  const obsVal = document.getElementById("edit-order-obs")?.value || order.datos_motor.observaciones;
+  const nuevoAbono = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-order-abonado"))) || 0);
+  const obsVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-order-obs")) || order.datos_motor.observaciones;
 
   order.monto_abonado = nuevoAbono;
   order.datos_motor.observaciones = obsVal;
@@ -16579,7 +16643,7 @@ function saveEditedBudget(orderId) {
 
   if (nuevoAbono > prevAbono) {
     const diff = Number((nuevoAbono - prevAbono).toFixed(2));
-    const defaultCuenta = order.cuenta_pago || getConfiguredBankAccounts()[0]?.id || "efectivo";
+    const defaultCuenta = order.cuenta_pago || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
     db.finanzas_movimientos.unshift({
       id_mov: "MOV-" + nowTs,
       fecha: getLocalIsoDate(),
@@ -16798,7 +16862,7 @@ function rejectQualityControlAndReturn(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
-  const reason = (document.getElementById("qc-reject-reason")?.value || "").trim();
+  const reason = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("qc-reject-reason")) || "").trim();
   if (!reason) {
     showToast("Es obligatorio ingresar el motivo del fallo o corrección para el técnico.", "error");
     return;
@@ -17403,7 +17467,7 @@ function buildWhatsAppDeliveryReadyMessage(order) {
   const totalNum = Number(order.monto_total || 0);
   const abonadoNum = Number(order.monto_abonado || 0);
   const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
-  const tasaBcv = Number(db?.config?.tasaBcv) || 0;
+  const tasaBcv = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.config) : undefined))(db)) || 0;
   const saldoBsStr = tasaBcv > 0
     ? ` (≈ Bs. ${(saldoNum * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} a tasa BCV €)`
     : "";
@@ -17757,7 +17821,7 @@ function renderAccountsReceivableScreen() {
   const totalManualAbonado = allManualCxc.reduce((acc, c) => acc + (Number(c.monto_abonado) || 0), 0);
   const totalManualCollected = collectedManualCxc.reduce((acc, c) => acc + (Number(c.monto_total) || 0), 0);
 
-  const tasaBcv = Number(db.config?.tasaBcv || db.configuracion?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
   const totalOrdersResto = allPendingOrders.reduce((acc, o) => acc + Number(o.saldo_pendiente), 0);
   const totalGeneralResto = Number((totalOrdersResto + totalManualResto).toFixed(2));
   const totalGeneralFacturado = Number((allTotalOrders.reduce((acc, o) => acc + Number(o.monto_total), 0) + totalManualFacturado).toFixed(2));
@@ -17785,7 +17849,7 @@ function renderAccountsReceivableScreen() {
   }
   if (searchQuery) {
     filtered = filtered.filter((o) => {
-      const blob = `${o.id_orden} ${o.codigo_troquel} ${o.nombre_cliente} ${o.documento_cliente} ${o.datos_motor?.marca || ""} ${o.datos_motor?.modelo || ""} ${o.datos_motor?.tipo_pieza || ""}`.toLowerCase();
+      const blob = `${o.id_orden} ${o.codigo_troquel} ${o.nombre_cliente} ${o.documento_cliente} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(o.datos_motor) || ""}`.toLowerCase();
       return blob.includes(searchQuery);
     });
   }
@@ -18085,9 +18149,9 @@ let tempPaymentChangePhotos = { ar: "", fin: "" };
 function buildPaymentChangeBoxHtml(prefix, amountInputId, accountSelectId, defaultNetAmount = 0, prevAbonadoOffset = 0) {
   const accounts = getConfiguredBankAccounts();
   const defaultChangeAcc =
-    accounts.find((a) => a.id === "mercantil")?.id ||
-    accounts.find((a) => a.id !== "efectivo")?.id ||
-    accounts[0]?.id ||
+    ((_o2) => (_o2 != null ? _o2.id : undefined))(accounts.find((a) => a.id === "mercantil")) ||
+    ((_o2) => (_o2 != null ? _o2.id : undefined))(accounts.find((a) => a.id !== "efectivo")) ||
+    ((_o1) => (_o1 != null ? _o1.id : undefined))(accounts[0]) ||
     "efectivo";
   const accOpts = accounts
     .map((b) => `<option value="${b.id}" ${b.id === defaultChangeAcc ? "selected" : ""}>${escapeHtml(b.nombre)} (${b.moneda})</option>`)
@@ -18166,7 +18230,7 @@ function togglePaymentChangeBox(prefix, amountInputId, accountSelectId, prevAbon
   box.classList.toggle("hidden", !open);
   if (open) {
     const recInp = document.getElementById(`${prefix}-received-amount`);
-    const amtRaw = Math.max(0, Number(document.getElementById(amountInputId)?.value) || 0);
+    const amtRaw = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(amountInputId))) || 0);
     const netAmt = Math.max(0, Number((amtRaw - prevAbonadoOffset).toFixed(2)));
     if (recInp && (!recInp.value || Number(recInp.value) <= netAmt)) {
       recInp.value = netAmt > 0 ? Math.ceil((netAmt + 0.01) / 5) * 5 : "";
@@ -18181,14 +18245,14 @@ function updatePaymentChangePreview(prefix, amountInputId, accountSelectId, prev
   const chk = document.getElementById(`${prefix}-has-change-chk`);
   if (chk && !chk.checked) return;
 
-  const amtRaw = Math.max(0, Number(document.getElementById(amountInputId)?.value) || 0);
+  const amtRaw = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(amountInputId))) || 0);
   const netAmt = Math.max(0, Number((amtRaw - prevAbonadoOffset).toFixed(2)));
-  const recAmt = Math.max(0, Number(document.getElementById(`${prefix}-received-amount`)?.value) || 0);
-  const recAcc = document.getElementById(accountSelectId)?.value || "efectivo";
-  const chgAcc = document.getElementById(`${prefix}-change-account`)?.value || recAcc;
-  const recAccName = findBankAccountById(recAcc)?.nombre || recAcc;
-  const chgAccName = findBankAccountById(chgAcc)?.nombre || chgAcc;
-  const tasaBcv = Number(db?.config?.tasaBcv) || 0;
+  const recAmt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`${prefix}-received-amount`))) || 0);
+  const recAcc = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(accountSelectId)) || "efectivo";
+  const chgAcc = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`${prefix}-change-account`)) || recAcc;
+  const recAccName = ((_o1) => (_o1 != null ? _o1.nombre : undefined))(findBankAccountById(recAcc)) || recAcc;
+  const chgAccName = ((_o1) => (_o1 != null ? _o1.nombre : undefined))(findBankAccountById(chgAcc)) || chgAcc;
+  const tasaBcv = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.config) : undefined))(db)) || 0;
 
   const vuelto = Number((recAmt - netAmt).toFixed(2));
   if (vuelto <= 0.009) {
@@ -18252,13 +18316,13 @@ function applyPaymentChangeAccounting({ prefix, order, netAmount, receiveAccount
   tempPaymentChangePhotos[prefix] = "";
   if (!chk || !chk.checked) return null;
 
-  const receivedAmt = Math.max(0, Number(document.getElementById(`${prefix}-received-amount`)?.value) || 0);
+  const receivedAmt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`${prefix}-received-amount`))) || 0);
   const vueltoAmt = Number((receivedAmt - netAmount).toFixed(2));
   if (vueltoAmt <= 0.009) return null;
 
-  const changeAccount = document.getElementById(`${prefix}-change-account`)?.value || receiveAccount;
-  const recAccName = findBankAccountById(receiveAccount)?.nombre || receiveAccount;
-  const chgAccName = findBankAccountById(changeAccount)?.nombre || changeAccount;
+  const changeAccount = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`${prefix}-change-account`)) || receiveAccount;
+  const recAccName = ((_o1) => (_o1 != null ? _o1.nombre : undefined))(findBankAccountById(receiveAccount)) || receiveAccount;
+  const chgAccName = ((_o1) => (_o1 != null ? _o1.nombre : undefined))(findBankAccountById(changeAccount)) || changeAccount;
   const todayIso = getLocalIsoDate();
   const actorName = currentUser ? currentUser.nombre : "Sistema";
 
@@ -18352,7 +18416,7 @@ function openCollectReceivableModal(orderId) {
   if (!order) return;
   tempArCollectPhoto = "";
   tempPaymentChangePhotos.ar = "";
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const saldoActual = Math.max(0, Number(order.saldo_pendiente) || 0);
 
   const bankOptions = getConfiguredBankAccounts()
@@ -18443,7 +18507,7 @@ function openCollectReceivableModal(orderId) {
 }
 
 function updateArCollectPreview(saldoActual, tasaBcv) {
-  const amt = Math.max(0, Number(document.getElementById("ar-collect-amount")?.value) || 0);
+  const amt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-collect-amount"))) || 0);
   const rem = Math.max(0, Number((saldoActual - amt).toFixed(2)));
   const bs = amt * (Number(tasaBcv) || 45.80);
   const el = document.getElementById("ar-collect-live-preview");
@@ -18467,8 +18531,8 @@ function confirmCollectReceivable(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
-  const amount = Math.max(0, Number(document.getElementById("ar-collect-amount")?.value) || 0);
-  const cuenta = document.getElementById("ar-collect-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
+  const amount = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-collect-amount"))) || 0);
+  const cuenta = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-collect-account")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
   const method = suggestMethodForBankAccount(cuenta);
 
   if (amount <= 0) {
@@ -18761,7 +18825,7 @@ function renderWorkerPanelScreen() {
     orderGroups = orderGroups.filter((g) => {
       const o = g.order;
       const tasksBlob = g.subtasks.map((s) => s.descripcion_servicio || "").join(" ");
-      const blob = `${o.id_orden} ${o.codigo_troquel} ${o.datos_motor?.marca || ""} ${o.datos_motor?.modelo || ""} ${o.datos_motor?.tipo_pieza || ""} ${tasksBlob}`.toLowerCase();
+      const blob = `${o.id_orden} ${o.codigo_troquel} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(o.datos_motor) || ""} ${tasksBlob}`.toLowerCase();
       return blob.includes(searchQuery);
     });
   }
@@ -19306,7 +19370,7 @@ function openPauseSubtaskModal(subtaskId) {
 function confirmPauseSubtaskWithNote(subtaskId) {
   const sub = db.subtareas.find((s) => s.id_subtarea === subtaskId);
   if (!sub) return;
-  const note = (document.getElementById("pause-reason-input")?.value || "").trim();
+  const note = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pause-reason-input")) || "").trim();
   if (!note) {
     showToast("Debes escribir o seleccionar una nota breve explicando el motivo de la pausa para notificar a la gerencia.", "error");
     return;
@@ -19655,7 +19719,7 @@ function confirmPauseWorkerTroquelWithNote(orderId, workerId) {
     (s) => s.orden_id === orderId && scopeIds.includes(s.tecnico_id) && s.estado_subtarea !== "terminado"
   );
   if (!pendingSubs.length) return;
-  const note = (document.getElementById("pause-troquel-reason-input")?.value || "").trim();
+  const note = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pause-troquel-reason-input")) || "").trim();
   if (!note) {
     showToast("Debes escribir o seleccionar una nota breve explicando el motivo de la pausa.", "error");
     return;
@@ -19833,7 +19897,7 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
     totalCommBatch += Number(s.comision_base_tecnico) || 0;
   });
 
-  const qcCorrectionNote = (document.getElementById("finish-troquel-qc-note")?.value || "").trim();
+  const qcCorrectionNote = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("finish-troquel-qc-note")) || "").trim();
   const ord = db.ordenes.find((o) => o.id_orden === orderId);
   if (ord) {
     const wasQcRework = Boolean(ord.devuelto_calidad);
@@ -19921,9 +19985,9 @@ function groupSubtasksByOrderForVoucher(subtasks) {
     const key = String(s.orden_id || s.codigo_troquel || "SIN-ORDEN");
     const troquel = ord ? String(ord.codigo_troquel || s.codigo_troquel || key) : String(s.codigo_troquel || key);
     const vehiculo = ord
-      ? `${ord.datos_motor?.marca || ""} ${ord.datos_motor?.modelo || ""}`.trim() || (ord.datos_motor?.tipo_pieza || "Motor / Pieza")
+      ? `${((_o1) => (_o1 != null ? _o1.marca : undefined))(ord.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.modelo : undefined))(ord.datos_motor) || ""}`.trim() || (((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(ord.datos_motor) || "Motor / Pieza")
       : "Pieza de Taller";
-    const tipoPieza = ord ? String(ord.datos_motor?.tipo_pieza || "Pieza") : "";
+    const tipoPieza = ord ? String(((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(ord.datos_motor) || "Pieza") : "";
     if (!map.has(key)) {
       map.set(key, {
         orden_id: String(s.orden_id || ""),
@@ -20036,7 +20100,7 @@ function buildLivePreVoucherForUser(userId) {
     total_adelantos: totalAdelantos,
     adelantos_detalle: serializeAdvancesForVoucher(advInfo.list),
     monto_pagado: montoPagado,
-    tasa_bcv: Number(db.config?.tasaBcv) || 45.80,
+    tasa_bcv: Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80,
     metodo_pago: "Pendiente de liquidación",
     cuenta: "",
     referencia: "",
@@ -20088,7 +20152,7 @@ function createAndSavePayrollVoucher({
     total_adelantos: Number(totalAdelantos) || 0,
     adelantos_detalle: serializeAdvancesForVoucher(adelantosList),
     monto_pagado: Number(montoPagado) || 0,
-    tasa_bcv: Number(db.config?.tasaBcv) || 45.80,
+    tasa_bcv: Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80,
     metodo_pago: String(metodoPago || "efectivo"),
     cuenta: String(cuenta || ""),
     referencia: String(referencia || ""),
@@ -20139,7 +20203,7 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
             Number(v.total_tareas) > 0
               ? Number(v.total_tareas)
               : (Array.isArray(v.ordenes_detalle)
-                  ? v.ordenes_detalle.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)
+                  ? v.ordenes_detalle.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)
                   : 0) || (Array.isArray(v.subtareas_ids) ? v.subtareas_ids.length : 0);
           return `
             <tr>
@@ -20304,7 +20368,7 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
   __lastViewedVoucherObj = voucher;
   const isPre = Boolean(voucher.es_prevoucher);
   const canDelete = Boolean(!isPre && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
-  const tasaBcv = Number(voucher.tasa_bcv || db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(voucher.tasa_bcv || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const totalBs = Number(voucher.monto_pagado || 0) * tasaBcv;
   const linkedMov = voucher.movimiento_id
     ? (db.finanzas_movimientos || []).find((m) => m.id_mov === voucher.movimiento_id)
@@ -20459,7 +20523,7 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
       <div class="form-section-box" style="margin-bottom:14px;">
         <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center;">
           <span><i class="fas fa-layer-group"></i> Desglose de Trabajos Completados (Agrupado Por Orden)</span>
-          <span style="font-size:11.5px; color:var(--text-muted);">${ordenes.length} orden(es) · ${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)} trabajo(s)</span>
+          <span style="font-size:11.5px; color:var(--text-muted);">${ordenes.length} orden(es) · ${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)} trabajo(s)</span>
         </div>
         ${ordersBreakdownHtml}
       </div>
@@ -20518,7 +20582,7 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
           <div class="form-section-title"><i class="fas fa-calculator"></i> Resumen de Liquidación</div>
           <div style="display:flex; flex-direction:column; gap:6px; font-size:12.5px;">
             ${Number(voucher.sueldo_base) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${Number(voucher.sueldo_base).toFixed(2)}</strong></div>` : ""}
-            <div style="display:flex; justify-content:space-between;"><span>Comisiones / Destajo (${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)} trab.):</span><strong style="color:#22c55e;">+$${Number(voucher.total_comisiones || 0).toFixed(2)}</strong></div>
+            <div style="display:flex; justify-content:space-between;"><span>Comisiones / Destajo (${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)} trab.):</span><strong style="color:#22c55e;">+$${Number(voucher.total_comisiones || 0).toFixed(2)}</strong></div>
             ${Number(voucher.total_adelantos) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Adelantos Descontados:</span><strong style="color:#ef4444;">-$${Number(voucher.total_adelantos).toFixed(2)}</strong></div>` : ""}
             <div style="border-top:1px solid var(--border-subtle); padding-top:6px; margin-top:2px; display:flex; justify-content:space-between; font-size:14px; font-weight:900;">
               <span>TOTAL ${isPre ? "A LIQUIDAR" : "PAGADO"}:</span>
@@ -20560,7 +20624,7 @@ function printPayrollVoucherDocument(voucherObj) {
     showToast("Permite las ventanas emergentes para imprimir o guardar el voucher en PDF.", "warning");
     return;
   }
-  const tasaBcv = Number(v.tasa_bcv || db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(v.tasa_bcv || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const totalBs = Number(v.monto_pagado || 0) * tasaBcv;
   const ordenes = Array.isArray(v.ordenes_detalle) ? v.ordenes_detalle : [];
 
@@ -20615,7 +20679,7 @@ function printPayrollVoucherDocument(voucherObj) {
           <div><strong>Fecha:</strong> ${formatDateHuman(v.fecha_liquidacion, false)} · <code>${escapeHtml(v.id_voucher)}</code></div>
         </div>
       </div>
-      <h3 style="margin:0 0 10px 0; font-size:13px; text-transform:uppercase; color:#0f1638;">Desglose Detallado por Orden (${ordenes.length} orden/es · ${Number(v.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(od?.items) ? od.items.length : 0), 0)} trabajo/s)</h3>
+      <h3 style="margin:0 0 10px 0; font-size:13px; text-transform:uppercase; color:#0f1638;">Desglose Detallado por Orden (${ordenes.length} orden/es · ${Number(v.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)} trabajo/s)</h3>
       ${rowsHtml}
       ${(() => {
         const advPrintList = resolveVoucherAdvancesList(v);
@@ -20660,7 +20724,7 @@ function printPayrollVoucherDocument(voucherObj) {
                  <div style="font-weight:800; color:#0f1638; margin-bottom:4px;">Desglose de Pago (Partida Doble — ${v.pagos_detalle.length} Cuentas):</div>
                  ${v.pagos_detalle.map((pd, i) => `<div>• <strong>Pago #${i + 1}:</strong> ${escapeHtml(pd.cuenta_label || pd.cuenta)} — <strong>$${Number(pd.monto || 0).toFixed(2)}</strong> (Bs. ${Number(pd.monto_bs || (pd.monto * tasaBcv)).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})${pd.referencia ? ` · Ref: ${escapeHtml(pd.referencia)}` : ""}</div>`).join("")}
                </div>`
-            : (!v.es_prevoucher ? `<div style="font-size:11.5px; color:#475569; margin-top:6px;">Cuenta: ${escapeHtml((v.cuenta ? findBankAccountById(v.cuenta)?.nombre : "") || v.cuenta || v.metodo_pago || "-")} ${v.referencia ? `· Ref: ${escapeHtml(v.referencia)}` : ""} · Emitido por: ${escapeHtml(v.emitido_por || "Gerencia")}</div>` : "")
+            : (!v.es_prevoucher ? `<div style="font-size:11.5px; color:#475569; margin-top:6px;">Cuenta: ${escapeHtml((v.cuenta ? ((_o1) => (_o1 != null ? _o1.nombre : undefined))(findBankAccountById(v.cuenta)) : "") || v.cuenta || v.metodo_pago || "-")} ${v.referencia ? `· Ref: ${escapeHtml(v.referencia)}` : ""} · Emitido por: ${escapeHtml(v.emitido_por || "Gerencia")}</div>` : "")
         }
       </div>
       <div class="sigs">
@@ -20706,7 +20770,7 @@ function deletePayrollVoucher(voucherId, reopenUserId = "") {
     confirmButtonColor: "#ef4444",
     confirmButtonText: "Sí, Eliminar Voucher",
     cancelButtonText: "Cancelar",
-    preConfirm: () => Boolean(document.getElementById("swal-del-voucher-revert")?.checked)
+    preConfirm: () => Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("swal-del-voucher-revert")))
   }).then((res) => {
     if (!res.isConfirmed) return;
     const shouldRevert = Boolean(res.value);
@@ -21235,7 +21299,7 @@ async function handleCrmPhotoSelect(event) {
 function sendCrmMessage(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
-  const txt = (document.getElementById("crm-new-msg-text")?.value || "").trim();
+  const txt = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("crm-new-msg-text")) || "").trim();
   if (!txt && !tempCrmPhotoUrl) {
     showToast("Escribe un comentario o adjunta una foto.", "error");
     return;
@@ -21612,7 +21676,7 @@ function renderCommissionsAndStaffScreen() {
         const linkedIds = getLinkedWorkshopUserIdsForPartner(p);
         const linkedTallerNames = linkedIds
           .slice(1)
-          .map((id) => db.usuarios.find((u) => u.id_usuario === id)?.nombre)
+          .map((id) => ((_o3) => (_o3 != null ? _o3.nombre : undefined))(db.usuarios.find((u) => u.id_usuario === id)))
           .filter(Boolean);
         const extraSubs = db.subtareas.filter(
           (s) => linkedIds.includes(s.tecnico_id) && s.estado_subtarea === "terminado" && !s.comision_pagada
@@ -21805,10 +21869,10 @@ function openAddExternalWorkshopModal() {
 }
 
 function saveNewExternalWorkshop() {
-  const name = (document.getElementById("ext-ws-name")?.value || "").trim();
-  const spec = (document.getElementById("ext-ws-spec")?.value || "").trim() || "Mecanizado y Rectificación Externa";
-  const phone = (document.getElementById("ext-ws-phone")?.value || "").trim();
-  const addr = (document.getElementById("ext-ws-addr")?.value || "").trim();
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ext-ws-name")) || "").trim();
+  const spec = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ext-ws-spec")) || "").trim() || "Mecanizado y Rectificación Externa";
+  const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ext-ws-phone")) || "").trim();
+  const addr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ext-ws-addr")) || "").trim();
 
   if (!name) {
     showToast("Indica el nombre del taller externo.", "error");
@@ -21846,7 +21910,7 @@ function openRegisterStaffAdvanceModal(userId, contextType = "external") {
   if (!user) return;
   const isExt = isExternalUser(user) || contextType === "external";
   const isPartner = !isExt && isPartnerInManagementPayroll(user);
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   // Calcular acumulado actual (cuánto lleva por liquidar vs adelantos ya entregados)
   const unpaidSubs = (db.subtareas || []).filter(
@@ -21998,7 +22062,7 @@ async function handleStaffAdvancePhotoUpload(input) {
 
 /* ---------- SELECTOR RÁPIDO UNIVERSAL DE VALES / ADELANTOS (INICIO Y FINANZAS — v49.3) ---------- */
 function getAllAdvanceBeneficiariesWithBalances() {
-  const users = Array.isArray(db?.usuarios) ? db.usuarios : [];
+  const users = Array.isArray(((_o0) => (_o0 != null ? _o0.usuarios : undefined))(db)) ? db.usuarios : [];
   const items = [];
 
   // 1) Gerencia / Socios (incluye comisiones unificadas de perfiles gemelos Taller + Administración)
@@ -22129,7 +22193,7 @@ function refreshQuickAdvanceBalanceCard(userId) {
   const list = getAllAdvanceBeneficiariesWithBalances();
   const item = list.find((x) => x.user.id_usuario === userId) || list[0];
   const cardEl = document.getElementById("quick-adv-balance-card");
-  const amtVal = Number(document.getElementById("staff-adv-amount")?.value) || 0;
+  const amtVal = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("staff-adv-amount"))) || 0;
   if (cardEl) cardEl.innerHTML = renderQuickAdvanceBalanceCardHtml(item, amtVal);
   const conceptEl = document.getElementById("staff-adv-concept");
   if (conceptEl && item && (!conceptEl.value.trim() || conceptEl.dataset.autoConcept === "1")) {
@@ -22147,7 +22211,7 @@ function openQuickUniversalAdvanceModal(preselectedUserId = "") {
     return;
   }
   const selectedItem = items.find((x) => x.user.id_usuario === preselectedUserId) || items[0];
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const groups = [
     { key: "partner", label: "Gerencia / Socios" },
     { key: "worker", label: "Personal Técnico (Destajo)" },
@@ -22195,7 +22259,7 @@ function openQuickUniversalAdvanceModal(preselectedUserId = "") {
                 <i class="fas fa-calculator"></i> Calc. Bs → $
               </button>
             </label>
-            <input type="number" step="0.01" min="0.01" id="staff-adv-amount" placeholder="Ej: 20.00" style="font-family:'JetBrains Mono',monospace; font-weight:900;" required oninput="const n=Number(this.value)||0; const el=document.getElementById('staff-adv-bs'); if(el) el.textContent=n>0?'≈ '+(n*${tasaBcv}).toLocaleString('es-VE',{minimumFractionDigits:2,maximumFractionDigits:2})+' Bs (BCV € '+${tasaBcv}.toFixed(2)+')':''; refreshQuickAdvanceBalanceCard(document.getElementById('quick-adv-user')?.value);" />
+            <input type="number" step="0.01" min="0.01" id="staff-adv-amount" placeholder="Ej: 20.00" style="font-family:'JetBrains Mono',monospace; font-weight:900;" required oninput="const n=Number(this.value)||0; const el=document.getElementById('staff-adv-bs'); if(el) el.textContent=n>0?'≈ '+(n*${tasaBcv}).toLocaleString('es-VE',{minimumFractionDigits:2,maximumFractionDigits:2})+' Bs (BCV € '+${tasaBcv}.toFixed(2)+')':''; const uSel=document.getElementById('quick-adv-user'); refreshQuickAdvanceBalanceCard(uSel?uSel.value:'');" />
             <div id="staff-adv-bs" style="font-size:11.5px; color:var(--gold-readable, #b45309); margin-top:3px; font-weight:800;"></div>
           </div>
           <div class="form-field">
@@ -22243,7 +22307,7 @@ function openQuickUniversalAdvanceModal(preselectedUserId = "") {
 }
 
 function saveQuickUniversalAdvance() {
-  const userId = document.getElementById("quick-adv-user")?.value;
+  const userId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("quick-adv-user"));
   const user = (db.usuarios || []).find((u) => u.id_usuario === userId);
   if (!user) {
     showToast("Selecciona un beneficiario válido.", "error");
@@ -22259,11 +22323,11 @@ function saveStaffAdvance(userId, contextType = "external") {
   const user = (db.usuarios || []).find((u) => u.id_usuario === userId);
   if (!user) return;
 
-  const amount = Number(document.getElementById("staff-adv-amount")?.value) || 0;
-  const dateVal = document.getElementById("staff-adv-date")?.value || getLocalIsoDate();
-  const cuenta = document.getElementById("staff-adv-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
+  const amount = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("staff-adv-amount"))) || 0;
+  const dateVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("staff-adv-date")) || getLocalIsoDate();
+  const cuenta = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("staff-adv-account")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
   const method = suggestMethodForBankAccount(cuenta);
-  const concept = (document.getElementById("staff-adv-concept")?.value || "").trim() || `Adelanto / Abono a ${user.nombre}`;
+  const concept = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("staff-adv-concept")) || "").trim() || `Adelanto / Abono a ${user.nombre}`;
 
   if (amount <= 0) {
     showToast("Ingresa un monto de adelanto mayor a cero.", "error");
@@ -22327,7 +22391,7 @@ function openLiquidateExternalWorkshopModal(workshopId, totalDue) {
     : pendingSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
   const advInfo = getPendingUserAdvances(workshopId);
   const computedNet = Math.max(0, Number((brutoTotal - advInfo.total).toFixed(2)));
-  const tasaBcv = Number(db.config?.tasaBcv || db.configuracion?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
   const amountBs = computedNet * tasaBcv;
   const groupedOrders = groupSubtasksByOrderForVoucher(pendingSubs);
 
@@ -22453,8 +22517,8 @@ function confirmLiquidateExternalWorkshop(workshopId) {
   const ws = db.usuarios.find((u) => u.id_usuario === workshopId);
   if (!ws) return;
 
-  const amount = Math.max(0, Number(document.getElementById("liq-ext-amount")?.value) || 0);
-  const notes = (document.getElementById("liq-ext-notes")?.value || "").trim() || ("Liquidación a taller externo " + ws.nombre);
+  const amount = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("liq-ext-amount"))) || 0);
+  const notes = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("liq-ext-notes")) || "").trim() || ("Liquidación a taller externo " + ws.nombre);
   const advInfo = getPendingUserAdvances(workshopId);
 
   if (isNaN(amount) || (amount <= 0 && advInfo.total <= 0)) {
@@ -22469,7 +22533,7 @@ function confirmLiquidateExternalWorkshop(workshopId) {
     return;
   }
 
-  const tasaBcv = Number(db.config?.tasaBcv || db.configuracion?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
   const nowObj = new Date();
   const now = getLocalIsoDate(nowObj);
   const timeStr = nowObj.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -22883,7 +22947,7 @@ function openLiquidateWorkerModal(techId, suggestedAmount) {
   }
 
   currentWorkerLiquidationPhoto = "";
-  const tasaBcv = Number(db.config?.tasaBcv || db.configuracion?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
   const brutoUsd = Number(suggestedAmount) > 0 ? Number(suggestedAmount) : 0;
   const advInfo = getPendingUserAdvances(techId);
   const amountUsd = Math.max(0, Number((brutoUsd - advInfo.total).toFixed(2)));
@@ -23029,7 +23093,7 @@ function confirmWorkerLiquidation(techId) {
     return;
   }
 
-  const tasaBcv = Number(db.config?.tasaBcv || db.configuracion?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
   const now = new Date();
   const dateStr = getLocalIsoDate(now);
   const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -23421,14 +23485,14 @@ function openAddWorkerModal() {
 }
 
 function saveNewWorker() {
-  const name = (document.getElementById("new-worker-name")?.value || "").trim();
-  const cedula = (document.getElementById("new-worker-cedula")?.value || "").trim().toUpperCase();
-  const spec = (document.getElementById("new-worker-spec")?.value || "").trim();
-  const phone = (document.getElementById("new-worker-phone")?.value || "").trim();
-  const addr = (document.getElementById("new-worker-addr")?.value || "").trim();
-  const role = document.getElementById("new-worker-role")?.value || "tecnico";
-  const pin = (document.getElementById("new-worker-pin")?.value || "").trim();
-  const salary = Math.max(0, Number(document.getElementById("new-worker-salary")?.value) || 0);
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-name")) || "").trim();
+  const cedula = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-cedula")) || "").trim().toUpperCase();
+  const spec = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-spec")) || "").trim();
+  const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-phone")) || "").trim();
+  const addr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-addr")) || "").trim();
+  const role = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-role")) || "tecnico";
+  const pin = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-pin")) || "").trim();
+  const salary = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-salary"))) || 0);
 
   if (!name || !spec) {
     showToast("Completa el nombre y la especialidad del trabajador.", "error");
@@ -23577,16 +23641,16 @@ function saveEditedWorker(userId) {
   const u = db.usuarios.find((x) => x.id_usuario === userId);
   if (!u) return;
 
-  const name = (document.getElementById("edit-worker-name")?.value || "").trim();
-  const cedula = (document.getElementById("edit-worker-cedula")?.value || "").trim().toUpperCase();
-  const spec = (document.getElementById("edit-worker-spec")?.value || "").trim();
-  const phone = (document.getElementById("edit-worker-phone")?.value || "").trim();
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-name")) || "").trim();
+  const cedula = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-cedula")) || "").trim().toUpperCase();
+  const spec = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-spec")) || "").trim();
+  const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-phone")) || "").trim();
   const addrEl = document.getElementById("edit-worker-addr");
-  const role = document.getElementById("edit-worker-role")?.value || u.rol;
-  const pin = (document.getElementById("edit-worker-pin")?.value || "").trim() || (role === "outsourcing" ? "0000" : "");
-  const active = document.getElementById("edit-worker-active")?.value === "true";
-  const salary = Math.max(0, Number(document.getElementById("edit-worker-salary")?.value) || 0);
-  const mgmtOpt = document.getElementById("edit-worker-mgmt-payroll")?.value || "no";
+  const role = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-role")) || u.rol;
+  const pin = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-pin")) || "").trim() || (role === "outsourcing" ? "0000" : "");
+  const active = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-active")) === "true";
+  const salary = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-salary"))) || 0);
+  const mgmtOpt = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-mgmt-payroll")) || "no";
 
   if (!name) {
     showToast("El nombre no puede estar vacío.", "error");
@@ -23968,9 +24032,36 @@ function getSicsWeekDays(weekOffset = 0) {
   return days;
 }
 
+function findBestAttendanceRecordForUserDay(userObj, dateIso) {
+  if (!userObj || !dateIso) return null;
+  const uId = String(userObj.id_usuario || "");
+  const uNorm = normalizeTextPlain(userObj.nombre || "");
+  const matches = (db.asistencias || []).filter((a) => {
+    if (!a || cleanDateISO(a.fecha, false) !== dateIso) return false;
+    if (uId && String(a.usuario_id || "") === uId) return true;
+    if (uNorm && normalizeTextPlain(a.nombre || a.nombre_usuario || "") === uNorm) return true;
+    return false;
+  });
+  if (!matches.length) return null;
+  // Priorizar siempre registros presenciales reales (QR / Kiosco / Matriz Semanal) sobre filas pasivas de "Destajo"
+  const score = (rec) => {
+    let sc = 0;
+    const ent = String(rec.hora_entrada || rec.hora_registro || "").trim().toLowerCase();
+    const met = String(rec.metodo_registro || rec.metodo || "").trim().toLowerCase();
+    if (ent && ent !== "destajo" && ent !== "--" && ent !== "-") sc += 10;
+    if (met.includes("qr") || met.includes("kiosco") || met.includes("pin") || met.includes("matriz")) sc += 6;
+    if (rec.codigo_sics) sc += 4;
+    if (rec.es_tardanza) sc += 1;
+    return sc;
+  };
+  return matches.slice().sort((a, b) => score(b) - score(a))[0];
+}
+
 function renderSicsWeeklyAttendanceMatrix() {
   const days = getSicsWeekDays(sicsAttendanceWeekOffset);
   const weekLabel = `${days[0].dayNum} al ${days[6].dayNum}`;
+  const isGateOn = isMandatoryAttendanceGateEnabled();
+  const canToggleGate = Boolean(currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
   const staff = (db.usuarios || []).filter((u) => {
     if (!u || u.activo === false || isExternalUser(u)) return false;
     if (sicsShowAllRoles) return true;
@@ -23991,9 +24082,7 @@ function renderSicsWeeklyAttendanceMatrix() {
     ? staff.map((u) => {
         let uP = 0, uT = 0, uF = 0, uJ = 0;
         const cellsHtml = days.map((d) => {
-          const rec = (db.asistencias || []).find(
-            (a) => cleanDateISO(a.fecha, false) === d.iso && (a.usuario_id === u.id_usuario || a.nombre === u.nombre)
-          );
+          const rec = findBestAttendanceRecordForUserDay(u, d.iso);
           if (!rec) {
             return `
               <td style="${d.isToday ? "background:rgba(245,223,0,0.06);" : ""}">
@@ -24012,10 +24101,11 @@ function renderSicsWeeklyAttendanceMatrix() {
           const subTxt = code === "P" || code === "T"
             ? (rec.hora_entrada && rec.hora_entrada !== "Destajo" ? String(rec.hora_entrada).slice(0, 8) : meta.title)
             : (rec.motivo_ausencia ? String(rec.motivo_ausencia).slice(0, 9) : meta.title.slice(0, 7));
+          const methodTag = String(rec.metodo_registro || rec.metodo || "").trim();
 
           return `
             <td style="${d.isToday ? "background:rgba(245,223,0,0.06);" : ""}">
-              <button type="button" class="sics-cell-btn ${meta.cls}" onclick="openWeeklyAttendanceCellModal('${u.id_usuario}', '${d.iso}')" title="${escapeHtml(meta.title)} · ${escapeHtml(rec.motivo_ausencia || rec.observacion || "")}">
+              <button type="button" class="sics-cell-btn ${meta.cls}" onclick="openWeeklyAttendanceCellModal('${u.id_usuario}', '${d.iso}')" title="${escapeHtml(meta.title)}${methodTag ? ` · ${escapeHtml(methodTag)}` : ""} · ${escapeHtml(rec.motivo_ausencia || rec.observacion || "")}">
                 <span>${meta.label}</span>
                 <small>${escapeHtml(subTxt)}</small>
               </button>
@@ -24057,6 +24147,9 @@ function renderSicsWeeklyAttendanceMatrix() {
           <button type="button" class="btn btn--gold btn--sm" onclick="openAttendanceKioskModal()">
             <i class="fas fa-qrcode"></i> Kiosco QR
           </button>
+          <button type="button" class="btn btn--ghost btn--sm" onclick="syncFromGoogleSheets(false, { forceFull: true })" title="Traer marcas de QR recientes desde la nube">
+            <i class="fas fa-sync-alt"></i> Sincronizar
+          </button>
           <button type="button" class="btn btn--ghost btn--sm" onclick="setAttendanceScreenViewMode('daily_qr')">
             <i class="fas fa-list"></i> Ver Historial Diario / QR
           </button>
@@ -24065,6 +24158,27 @@ function renderSicsWeeklyAttendanceMatrix() {
           </button>
         </div>
       </div>
+
+      ${canToggleGate ? `
+      <!-- CANDADO QR OBLIGATORIO PARA MESA DE TRABAJO (RESTAURADO EN ASISTENCIA SEMANAL — v52.3) -->
+      <div id="sics-attendance-lock-card" style="margin-top:12px; padding:11px 14px; border-radius:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:${isGateOn ? "rgba(22,163,74,0.12)" : "rgba(245,158,11,0.12)"}; border:1.5px solid ${isGateOn ? "rgba(34,197,94,0.5)" : "rgba(245,158,11,0.55)"};">
+        <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:220px;">
+          <i class="fas ${isGateOn ? "fa-lock" : "fa-lock-open"}" style="font-size:18px; color:${isGateOn ? "#22c55e" : "#f59e0b"};"></i>
+          <div style="font-size:12px; line-height:1.35;">
+            <strong style="color:var(--text-main);">Candado de Asistencia QR Obligatorio (Mesa de Trabajo):</strong>
+            <span style="color:var(--text-muted); display:block;">
+              ${isGateOn
+                ? "ACTIVO — Los técnicos deben escanear el QR presencial de hoy para desbloquear su Mesa de Trabajo."
+                : "DESACTIVADO — Los técnicos pueden abrir su Mesa de Trabajo sin escanear QR."}
+            </span>
+          </div>
+        </div>
+        <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:12.5px; font-weight:900; padding:6px 12px; border-radius:99px; background:var(--bg-card); border:1.5px solid ${isGateOn ? "#22c55e" : "#f59e0b"};">
+          <input type="checkbox" id="sics-attendance-lock-toggle" ${isGateOn ? "checked" : ""} onchange="toggleMandatoryAttendanceGate(this.checked)" style="width:18px; height:18px; accent-color:#16a34a; cursor:pointer;" />
+          <span style="color:${isGateOn ? "#16a34a" : "#d97706"};">${isGateOn ? "Activo (Obligatorio)" : "Desactivado"}</span>
+        </label>
+      </div>
+      ` : ""}
 
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:14px; padding-top:12px; border-top:1px solid var(--border-subtle);">
         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -24167,10 +24281,10 @@ function openWeeklyAttendanceCellModal(userId, dateIso) {
 function saveWeeklyAttendanceCell(userId, dateIso) {
   const u = (db.usuarios || []).find((x) => x.id_usuario === userId);
   if (!u) return;
-  const code = document.getElementById("sics-cell-code")?.value || "P";
-  const inTime = (document.getElementById("sics-cell-in")?.value || "").trim();
-  const outTime = (document.getElementById("sics-cell-out")?.value || "").trim();
-  const reason = (document.getElementById("sics-cell-reason")?.value || "").trim();
+  const code = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("sics-cell-code")) || "P";
+  const inTime = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("sics-cell-in")) || "").trim();
+  const outTime = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("sics-cell-out")) || "").trim();
+  const reason = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("sics-cell-reason")) || "").trim();
 
   const labelMap = {
     P: "Puntual",
@@ -24273,10 +24387,10 @@ function openAddActiveDayModal() {
 }
 
 function saveActiveDayRecord() {
-  const userId = document.getElementById("act-day-worker")?.value;
+  const userId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("act-day-worker"));
   const userObj = db.usuarios.find((u) => u.id_usuario === userId) || currentUser;
-  const dateVal = document.getElementById("act-day-date")?.value || new Date().toISOString().slice(0, 10);
-  const noteVal = (document.getElementById("act-day-note")?.value || "").trim() || "Activo en proyectos de rectificación";
+  const dateVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("act-day-date")) || new Date().toISOString().slice(0, 10);
+  const noteVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("act-day-note")) || "").trim() || "Activo en proyectos de rectificación";
 
   db.asistencias.unshift({
     id_asist: "ASI-" + Date.now(),
@@ -24346,10 +24460,10 @@ function parseLedgerTimeTo24h(horaStr, fechaHoraRaw) {
 }
 
 function getFinanceMovementSortKey(m) {
-  const dateIso = cleanDateISO(m?.fecha || m?.fecha_hora, false) || "0000-00-00";
-  const time24 = parseLedgerTimeTo24h(m?.hora, m?.fecha_hora || m?.fecha);
-  const idDigits = parseInt(String(m?.id_mov || m?.id_movimiento || "").replace(/\D/g, ""), 10) || 0;
-  const tsTie = Number(m?.updated_at) || idDigits || 0;
+  const dateIso = cleanDateISO(((_o0) => (_o0 != null ? _o0.fecha : undefined))(m) || ((_o0) => (_o0 != null ? _o0.fecha_hora : undefined))(m), false) || "0000-00-00";
+  const time24 = parseLedgerTimeTo24h(((_o0) => (_o0 != null ? _o0.hora : undefined))(m), ((_o0) => (_o0 != null ? _o0.fecha_hora : undefined))(m) || ((_o0) => (_o0 != null ? _o0.fecha : undefined))(m));
+  const idDigits = parseInt(String(((_o0) => (_o0 != null ? _o0.id_mov : undefined))(m) || ((_o0) => (_o0 != null ? _o0.id_movimiento : undefined))(m) || "").replace(/\D/g, ""), 10) || 0;
+  const tsTie = Number(((_o0) => (_o0 != null ? _o0.updated_at : undefined))(m)) || idDigits || 0;
   return { dateIso, time24, tsTie };
 }
 
@@ -24367,8 +24481,8 @@ function compareFinanceMovementsByDate(a, b, order = ledgerSortOrder) {
     return (ka.tsTie - kb.tsTie) * dir;
   }
   // En transferencias del mismo milisegundo, mantener consistente ENTRADA/SALIDA
-  const idA = String(a?.id_mov || a?.id_movimiento || "");
-  const idB = String(b?.id_mov || b?.id_movimiento || "");
+  const idA = String(((_o0) => (_o0 != null ? _o0.id_mov : undefined))(a) || ((_o0) => (_o0 != null ? _o0.id_movimiento : undefined))(a) || "");
+  const idB = String(((_o0) => (_o0 != null ? _o0.id_mov : undefined))(b) || ((_o0) => (_o0 != null ? _o0.id_movimiento : undefined))(b) || "");
   return idA.localeCompare(idB) * dir;
 }
 
@@ -24568,7 +24682,7 @@ function buildLedgerStaffFilterOptionsHtml() {
 
 function printFilteredLedgerExtract() {
   const rows = getLedgerFilteredMovements();
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const activeLabels = [];
   if (ledgerStaffFilter === "__ALL_VALES__") {
     activeLabels.push("Personal: Solo Vales y Adelantos");
@@ -24724,9 +24838,9 @@ function renderFinancesLedgerScreen() {
   // Opciones de categorías únicas
   const allCategories = [
     ...new Set([
-      ...(db.finanzas_categorias?.ingresos_automaticos || []),
-      ...(db.finanzas_categorias?.ingresos_extra || []),
-      ...(db.finanzas_categorias?.egresos || []),
+      ...(((_o1) => (_o1 != null ? _o1.ingresos_automaticos : undefined))(db.finanzas_categorias) || []),
+      ...(((_o1) => (_o1 != null ? _o1.ingresos_extra : undefined))(db.finanzas_categorias) || []),
+      ...(((_o1) => (_o1 != null ? _o1.egresos : undefined))(db.finanzas_categorias) || []),
       "Saldo Inicial / Arranque de Cuenta",
       "Adelanto / Abono a Aliado Externo",
       ...allMovs.map((m) => m.categoria).filter(Boolean)
@@ -25155,9 +25269,9 @@ function openEditFinanceMovementModal(movId) {
 
   const allCats = [
     ...new Set([
-      ...(db.finanzas_categorias?.ingresos_automaticos || []),
-      ...(db.finanzas_categorias?.ingresos_extra || []),
-      ...(db.finanzas_categorias?.egresos || []),
+      ...(((_o1) => (_o1 != null ? _o1.ingresos_automaticos : undefined))(db.finanzas_categorias) || []),
+      ...(((_o1) => (_o1 != null ? _o1.ingresos_extra : undefined))(db.finanzas_categorias) || []),
+      ...(((_o1) => (_o1 != null ? _o1.egresos : undefined))(db.finanzas_categorias) || []),
       "Saldo Inicial / Arranque de Cuenta",
       "Adelanto / Abono a Aliado Externo",
       "Adelanto Socio / Retiro de Jefe",
@@ -25291,14 +25405,14 @@ function saveEditedFinanceMovement(movId) {
   );
   if (!m) return;
 
-  const newDate = document.getElementById("edit-fin-date")?.value || m.fecha;
-  const newType = document.getElementById("edit-fin-type")?.value || m.tipo;
-  const newCat = (document.getElementById("edit-fin-category")?.value || m.categoria || "General").trim();
-  const newConcept = (document.getElementById("edit-fin-concept")?.value || "").trim();
-  const newAccount = document.getElementById("edit-fin-account")?.value || m.cuenta;
-  const newAmount = Number(document.getElementById("edit-fin-amount")?.value) || 0;
-  const newRef = (document.getElementById("edit-fin-ref")?.value || "").trim();
-  const isInitChk = Boolean(document.getElementById("edit-fin-initial-chk")?.checked) || normalizeTextPlain(newCat).startsWith("saldo inicial");
+  const newDate = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-fin-date")) || m.fecha;
+  const newType = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-fin-type")) || m.tipo;
+  const newCat = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-fin-category")) || m.categoria || "General").trim();
+  const newConcept = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-fin-concept")) || "").trim();
+  const newAccount = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-fin-account")) || m.cuenta;
+  const newAmount = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-fin-amount"))) || 0;
+  const newRef = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-fin-ref")) || "").trim();
+  const isInitChk = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("edit-fin-initial-chk"))) || normalizeTextPlain(newCat).startsWith("saldo inicial");
 
   if (!newConcept) {
     showToast("El concepto no puede estar vacío.", "error");
@@ -25470,7 +25584,7 @@ function openManageFinanceCategoriesModal(tab = "egresos") {
               value="${escapeHtml(cat)}"
               onchange="renameFinanceCategoryItem('${activeFinanceCatModalTab}', ${idx}, this.value)"
             />
-            <button type="button" class="btn btn--ghost btn--xs" onclick="renameFinanceCategoryItem('${activeFinanceCatModalTab}', ${idx}, document.getElementById('cat-edit-input-${idx}')?.value)" title="Guardar cambio de nombre" style="color:#22c55e;">
+            <button type="button" class="btn btn--ghost btn--xs" onclick="const cInp=document.getElementById('cat-edit-input-${idx}'); renameFinanceCategoryItem('${activeFinanceCatModalTab}', ${idx}, cInp?cInp.value:'')" title="Guardar cambio de nombre" style="color:#22c55e;">
               <i class="fas fa-check"></i>
             </button>
             <button type="button" class="btn btn--ghost btn--xs" onclick="deleteFinanceCategoryItem('${activeFinanceCatModalTab}', ${idx})" title="Eliminar categoría" style="color:#ef4444;">
@@ -25532,7 +25646,7 @@ function openManageFinanceCategoriesModal(tab = "egresos") {
 
 function addFinanceCategoryItem(tab) {
   const input = document.getElementById("new-cat-matrix-name");
-  const name = String(input?.value || "").trim();
+  const name = String(((_o0) => (_o0 != null ? _o0.value : undefined))(input) || "").trim();
   if (!name) {
     showToast("Escribe el nombre de la nueva categoría.", "warning");
     return;
@@ -25601,7 +25715,7 @@ function openTransferBetweenAccountsModal() {
   const balances = getBalancesPorCuenta().balances;
   const defaultOrigin = accounts[0].id;
   const defaultDest = (accounts.find((a) => a.id !== defaultOrigin && a.moneda !== accounts[0].moneda) || accounts[1]).id;
-  const tasa = Number(db.config?.tasaBcv) || 45.80;
+  const tasa = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
 
   const buildAccOpts = (selectedId) =>
     accounts
@@ -25726,8 +25840,8 @@ function toggleTransferDiffDestAmount(checked) {
 }
 
 function updateTransferPreview() {
-  const amt = Math.max(0, Number(document.getElementById("trf-amount")?.value) || 0);
-  const tasa = Number(db.config?.tasaBcv) || 45.80;
+  const amt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("trf-amount"))) || 0);
+  const tasa = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const el = document.getElementById("trf-bs-preview");
   if (el) {
     el.textContent = amt > 0
@@ -25765,14 +25879,14 @@ function clearTransferPhoto(slotIdx) {
 
 function saveTransferBetweenAccounts() {
   if (isDoubleActionGuard("save_transfer_accounts", 2000)) return;
-  const originId = document.getElementById("trf-origin-account")?.value;
-  const destId = document.getElementById("trf-dest-account")?.value;
-  const amountOut = Math.max(0, Number(document.getElementById("trf-amount")?.value) || 0);
-  const diffChecked = Boolean(document.getElementById("trf-diff-toggle")?.checked);
+  const originId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("trf-origin-account"));
+  const destId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("trf-dest-account"));
+  const amountOut = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("trf-amount"))) || 0);
+  const diffChecked = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("trf-diff-toggle")));
   const amountIn = diffChecked
-    ? Math.max(0, Number(document.getElementById("trf-dest-amount")?.value) || 0)
+    ? Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("trf-dest-amount"))) || 0)
     : amountOut;
-  const note = (document.getElementById("trf-concept")?.value || "").trim();
+  const note = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("trf-concept")) || "").trim();
 
   if (!originId || !destId || originId === destId) {
     showToast("Selecciona una cuenta origen y una cuenta destino distintas.", "error");
@@ -25865,7 +25979,7 @@ function renderFinanceCatDropdownOptions(tipo, query = "") {
     ? cats.filter((c) => normalizeSearchToken(c).includes(qNorm))
     : cats;
   const exactExists = cats.some((c) => normalizeSearchToken(c) === qNorm);
-  const curVal = document.getElementById("mov-cat")?.value || "";
+  const curVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("mov-cat")) || "";
 
   let html = filtered
     .map((c) => {
@@ -25899,7 +26013,7 @@ function renderFinanceCatDropdownOptions(tipo, query = "") {
 
 function openFinanceCatDropdown(tipo, showAll = false) {
   const searchEl = document.getElementById("mov-cat-search");
-  const curSelected = document.getElementById("mov-cat")?.value || "";
+  const curSelected = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("mov-cat")) || "";
   const rawQuery = searchEl ? searchEl.value : "";
   const queryToUse = showAll && rawQuery === curSelected ? "" : rawQuery;
   renderFinanceCatDropdownOptions(tipo, queryToUse);
@@ -26002,8 +26116,8 @@ function parseFlexibleBsExpression(rawText) {
 }
 
 function renderBsToUsdCalculatorWidget(prefix, targetAmountInputId, conceptInputId = "") {
-  const bcvRate = Number(db?.config?.tasaBcv || db?.configuracion?.tasaBcv) || 45.80;
-  const binanceRate = Number(db?.config?.tasaBinance || db?.configuracion?.tasaBinance) || 52.40;
+  const bcvRate = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.config) : undefined))(db) || ((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.configuracion) : undefined))(db)) || 45.80;
+  const binanceRate = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(_o0.config) : undefined))(db) || ((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(_o0.configuracion) : undefined))(db)) || 52.40;
   const safePrefix = escapeHtml(prefix);
   const safeTarget = escapeHtml(targetAmountInputId);
   const safeConcept = escapeHtml(conceptInputId || "");
@@ -26086,8 +26200,8 @@ function setBsCalcRate(prefix, rateVal, targetAmountInputId) {
 }
 
 function recalcBsToUsd(prefix, targetAmountInputId, autoApply = true, showFeedback = false) {
-  const bsRaw = document.getElementById(`bs-calc-bs-${prefix}`)?.value || "";
-  const rateRaw = Number(document.getElementById(`bs-calc-rate-${prefix}`)?.value) || 0;
+  const bsRaw = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`bs-calc-bs-${prefix}`)) || "";
+  const rateRaw = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`bs-calc-rate-${prefix}`))) || 0;
   const bsTotal = parseFlexibleBsExpression(bsRaw);
   const usdVal = bsTotal > 0 && rateRaw > 0 ? Number((bsTotal / rateRaw).toFixed(2)) : 0;
 
@@ -26111,8 +26225,8 @@ function recalcBsToUsd(prefix, targetAmountInputId, autoApply = true, showFeedba
 }
 
 function appendBsCalcNoteToConcept(prefix, conceptInputId) {
-  const bsTotal = parseFlexibleBsExpression(document.getElementById(`bs-calc-bs-${prefix}`)?.value || "");
-  const rate = Number(document.getElementById(`bs-calc-rate-${prefix}`)?.value) || 0;
+  const bsTotal = parseFlexibleBsExpression(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`bs-calc-bs-${prefix}`)) || "");
+  const rate = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`bs-calc-rate-${prefix}`))) || 0;
   if (bsTotal <= 0 || rate <= 0) {
     showToast("Primero ingresa un monto en Bolívares y una tasa válida.", "warning");
     return;
@@ -26221,12 +26335,12 @@ function openNewFinanceMovementModal(tipo) {
 
 function saveNewFinanceMovement(tipo) {
   if (isDoubleActionGuard(`save_fin_mov_${tipo}`, 1800)) return;
-  const typedCat = (document.getElementById("mov-cat-search")?.value || "").trim();
-  const cat = (document.getElementById("mov-cat")?.value || typedCat || "").trim();
-  const amount = Math.max(0, Number(document.getElementById("mov-amount")?.value) || 0);
-  const cuenta = document.getElementById("mov-account")?.value || getConfiguredBankAccounts()[0]?.id || "efectivo";
+  const typedCat = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("mov-cat-search")) || "").trim();
+  const cat = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("mov-cat")) || typedCat || "").trim();
+  const amount = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("mov-amount"))) || 0);
+  const cuenta = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("mov-account")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
   const method = suggestMethodForBankAccount(cuenta);
-  const concept = (document.getElementById("mov-concept")?.value || "").trim();
+  const concept = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("mov-concept")) || "").trim();
 
   if (!cat) {
     showToast("Selecciona o escribe una categoría válida.", "error");
@@ -26297,7 +26411,7 @@ function filterClientsDirectoryLive(query) {
 }
 
 function renderClientsDirectoryScreen() {
-  const tasaBcv = Number(db.configuracion?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
 
   // Enriquecer clientes reales con sus órdenes y saldos (excluye entidad oculta de migración para no contaminar el Directorio)
   const enrichedClients = db.clientes
@@ -26943,7 +27057,7 @@ function saveListaAToBLinks(catId) {
   const s = (db.catalogo_servicios || []).find((x) => x.id_cat === catId);
   if (!s) return;
   const checkedIds = Array.from(document.querySelectorAll(".link-ab-checkbox:checked")).map((cb) => String(cb.value));
-  const isIndep = Boolean(document.getElementById("link-ab-independent-chk")?.checked) && checkedIds.length === 0;
+  const isIndep = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("link-ab-independent-chk"))) && checkedIds.length === 0;
 
   s.destajo_ids = checkedIds;
   s.sin_destajo_auto = isIndep;
@@ -27166,11 +27280,11 @@ function openAddClientModal() {
 }
 
 function saveNewClientDirect() {
-  const doc = (document.getElementById("new-cli-doc")?.value || "").trim().toUpperCase();
-  const name = (document.getElementById("new-cli-name")?.value || "").trim();
-  const phone = (document.getElementById("new-cli-phone")?.value || "").trim();
-  const addr = (document.getElementById("new-cli-addr")?.value || "").trim();
-  const allied = Boolean(document.getElementById("new-cli-allied")?.checked);
+  const doc = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-doc")) || "").trim().toUpperCase();
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-name")) || "").trim();
+  const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-phone")) || "").trim();
+  const addr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-addr")) || "").trim();
+  const allied = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("new-cli-allied")));
 
   if (!doc || !name) {
     showToast("Ingresa la Cédula/RIF y el nombre del cliente.", "error");
@@ -27234,11 +27348,11 @@ function saveEditedClient(clientId) {
   const c = db.clientes.find((x) => x.id_cliente === clientId);
   if (!c) return;
 
-  const doc = (document.getElementById("edit-cli-doc")?.value || "").trim().toUpperCase();
-  const name = (document.getElementById("edit-cli-name")?.value || "").trim();
-  const phone = (document.getElementById("edit-cli-phone")?.value || "").trim();
-  const addr = (document.getElementById("edit-cli-addr")?.value || "").trim();
-  const allied = Boolean(document.getElementById("edit-cli-allied")?.checked);
+  const doc = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-doc")) || "").trim().toUpperCase();
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-name")) || "").trim();
+  const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-phone")) || "").trim();
+  const addr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-addr")) || "").trim();
+  const allied = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("edit-cli-allied")));
 
   if (!doc || !name) {
     showToast("Cédula/RIF y nombre son obligatorios.", "error");
@@ -27343,11 +27457,11 @@ function openAddCatalogServiceModal() {
 }
 
 function saveNewCatalogService() {
-  const name = (document.getElementById("cat-srv-name")?.value || "").trim();
-  const category = document.getElementById("cat-srv-category")?.value || "Rectificación General";
-  const price = Math.max(0, Number(document.getElementById("cat-srv-price")?.value) || 0);
-  const porUnidad = document.getElementById("cat-srv-unit-mode")?.value === "unidad";
-  const unitLabel = (document.getElementById("cat-srv-unit-label")?.value || "").trim() || "unidad";
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cat-srv-name")) || "").trim();
+  const category = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cat-srv-category")) || "Rectificación General";
+  const price = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cat-srv-price"))) || 0);
+  const porUnidad = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cat-srv-unit-mode")) === "unidad";
+  const unitLabel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("cat-srv-unit-label")) || "").trim() || "unidad";
   if (!name) {
     showToast("Indica el nombre del servicio al cliente.", "error");
     return;
@@ -27426,11 +27540,11 @@ function saveEditedCatalogService(catId) {
   const s = db.catalogo_servicios.find((x) => x.id_cat === catId);
   if (!s) return;
 
-  const name = (document.getElementById("edit-cat-name")?.value || "").trim();
-  const category = document.getElementById("edit-cat-category")?.value || "Rectificación General";
-  const price = Math.max(0, Number(document.getElementById("edit-cat-price")?.value) || 0);
-  const porUnidad = document.getElementById("edit-cat-unit-mode")?.value === "unidad";
-  const unitLabel = (document.getElementById("edit-cat-unit-label")?.value || "").trim() || "unidad";
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cat-name")) || "").trim();
+  const category = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cat-category")) || "Rectificación General";
+  const price = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cat-price"))) || 0);
+  const porUnidad = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cat-unit-mode")) === "unidad";
+  const unitLabel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cat-unit-label")) || "").trim() || "unidad";
   if (!name) {
     showToast("El nombre del servicio no puede estar vacío.", "error");
     return;
@@ -27531,12 +27645,12 @@ function openAddDestajoWorkModal() {
 }
 
 function saveNewDestajoWork() {
-  const name = (document.getElementById("des-work-name")?.value || "").trim();
-  const category = document.getElementById("des-work-category")?.value || "Rectificación General";
-  const type = document.getElementById("des-work-type")?.value || "interno";
-  const pay = Math.max(0, Number(document.getElementById("des-work-pay")?.value) || 0);
-  const porUnidad = document.getElementById("des-work-unit-mode")?.value === "unidad";
-  const unitLabel = (document.getElementById("des-work-unit-label")?.value || "").trim() || "unidad";
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("des-work-name")) || "").trim();
+  const category = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("des-work-category")) || "Rectificación General";
+  const type = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("des-work-type")) || "interno";
+  const pay = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("des-work-pay"))) || 0);
+  const porUnidad = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("des-work-unit-mode")) === "unidad";
+  const unitLabel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("des-work-unit-label")) || "").trim() || "unidad";
   if (!name) {
     showToast("Indica el nombre del trabajo de destajo.", "error");
     return;
@@ -27624,12 +27738,12 @@ function saveEditedDestajoWork(destajoId) {
   const w = (db.catalogo_destajo || []).find((x) => x.id_destajo === destajoId);
   if (!w) return;
 
-  const name = (document.getElementById("edit-des-name")?.value || "").trim();
-  const category = document.getElementById("edit-des-category")?.value || "Rectificación General";
-  const type = document.getElementById("edit-des-type")?.value || "interno";
-  const pay = Math.max(0, Number(document.getElementById("edit-des-pay")?.value) || 0);
-  const porUnidad = document.getElementById("edit-des-unit-mode")?.value === "unidad";
-  const unitLabel = (document.getElementById("edit-des-unit-label")?.value || "").trim() || "unidad";
+  const name = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-des-name")) || "").trim();
+  const category = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-des-category")) || "Rectificación General";
+  const type = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-des-type")) || "interno";
+  const pay = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-des-pay"))) || 0);
+  const porUnidad = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-des-unit-mode")) === "unidad";
+  const unitLabel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-des-unit-label")) || "").trim() || "unidad";
   if (!name) {
     showToast("El nombre del trabajo no puede estar vacío.", "error");
     return;
@@ -28034,7 +28148,7 @@ function updateEditServiceField(idx, field, val) {
     const qty = Math.max(1, Number(val) || 1);
     item.cantidad = qty;
     if (qty > 1) item.por_unidad = true;
-    const uPrice = Number(item.precio_unitario ?? item.monto) || 0;
+    const uPrice = Number(((_v) => (_v !== null && _v !== undefined ? _v : (item.monto)))(item.precio_unitario)) || 0;
     item.monto = Number((qty * uPrice).toFixed(2));
     const subEl = document.getElementById(`edit-srv-sub-${idx}`);
     if (subEl) subEl.textContent = "$" + item.monto.toFixed(2);
@@ -28239,7 +28353,7 @@ function removeSpareFromEditOrder(idx) {
 }
 
 function recalcEditTotals() {
-  const servTotal = tempEditOrderState.services.reduce((acc, s) => acc + (Number(s.monto ?? s.monto_servicio) || 0), 0);
+  const servTotal = tempEditOrderState.services.reduce((acc, s) => acc + (Number(((_v) => (_v !== null && _v !== undefined ? _v : (s.monto_servicio)))(s.monto)) || 0), 0);
   const repTotal = tempEditOrderState.comproRepuestosTaller
     ? tempEditOrderState.repuestos.reduce((acc, r) => acc + (Number(r.subtotal) || (Number(r.precio_unitario) * Number(r.cantidad)) || 0), 0)
     : 0;
@@ -28280,39 +28394,39 @@ function saveEditedCompleteOrder(orderId) {
   if (!order) return;
 
   const prevEstado = order.estado_actual;
-  const troquel = (document.getElementById("edit-ord-troquel")?.value || "").trim();
-  const estado = document.getElementById("edit-ord-estado")?.value || order.estado_actual;
-  const condPago = document.getElementById("edit-ord-pago-condicion")?.value || order.tipo_condicion_pago;
-  const editFechaIngreso = (document.getElementById("edit-ord-fecha-ingreso")?.value || "").trim();
+  const troquel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-troquel")) || "").trim();
+  const estado = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-estado")) || order.estado_actual;
+  const condPago = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-pago-condicion")) || order.tipo_condicion_pago;
+  const editFechaIngreso = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-fecha-ingreso")) || "").trim();
   const editFechaEntregaEl = document.getElementById("edit-ord-fecha-entrega");
   const editFechaEntrega = editFechaEntregaEl ? String(editFechaEntregaEl.value || "").trim() : null;
-  const isPriority = Boolean(document.getElementById("edit-ord-priority")?.checked);
+  const isPriority = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("edit-ord-priority")));
   const reopenWrap = document.getElementById("edit-ord-reopen-subs-wrap");
   const shouldReopenSubs = Boolean(
     reopenWrap &&
     !reopenWrap.classList.contains("hidden") &&
-    document.getElementById("edit-ord-reopen-subs")?.checked
+    ((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("edit-ord-reopen-subs"))
   );
-  const reopenReason = (document.getElementById("edit-ord-reopen-reason")?.value || "").trim();
+  const reopenReason = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-reopen-reason")) || "").trim();
 
-  const cliName = (document.getElementById("edit-cli-name")?.value || "").trim();
-  const cliDocRaw = (document.getElementById("edit-cli-doc")?.value || "").trim().toUpperCase();
-  const cliPhone = (document.getElementById("edit-cli-phone")?.value || "").trim() || "Sin teléfono";
-  const cliAddr = (document.getElementById("edit-cli-address")?.value || "").trim();
-  const cliType = document.getElementById("edit-cli-type")?.value || "particular";
+  const cliName = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-name")) || "").trim();
+  const cliDocRaw = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-doc")) || "").trim().toUpperCase();
+  const cliPhone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-phone")) || "").trim() || "Sin teléfono";
+  const cliAddr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-address")) || "").trim();
+  const cliType = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-type")) || "particular";
 
-  const pieza = document.getElementById("edit-ord-pieza")?.value || order.datos_motor.tipo_pieza;
-  const marca = (document.getElementById("edit-ord-marca")?.value || "").trim();
-  const modelo = (document.getElementById("edit-ord-modelo")?.value || "").trim();
-  const serial = (document.getElementById("edit-ord-serial")?.value || "").trim();
-  const obs = (document.getElementById("edit-ord-obs")?.value || "").trim();
+  const pieza = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-pieza")) || order.datos_motor.tipo_pieza;
+  const marca = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-marca")) || "").trim();
+  const modelo = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-modelo")) || "").trim();
+  const serial = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-serial")) || "").trim();
+  const obs = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-obs")) || "").trim();
 
   if (!troquel || !cliName || !marca || !modelo) {
     showToast("Por favor completa los campos obligatorios (*).", "error");
     return;
   }
 
-  const isEditMigChecked = Boolean(document.getElementById("edit-ord-is-migration")?.checked);
+  const isEditMigChecked = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("edit-ord-is-migration")));
   const isGenericMigEdit =
     isEditMigChecked ||
     normalizeTextPlain(cliName) === "migracion sistema anterior" ||
@@ -28431,7 +28545,7 @@ function saveEditedCompleteOrder(orderId) {
 
   order.servicios_cliente = tempEditOrderState.services.map((s, idx) => {
     const qty = Math.max(1, Number(s.cantidad) || 1);
-    const monto = Math.max(0, Number(s.monto ?? s.monto_servicio) || 0);
+    const monto = Math.max(0, Number(((_v) => (_v !== null && _v !== undefined ? _v : (s.monto_servicio)))(s.monto)) || 0);
     const uPrice = Number(s.precio_unitario !== undefined ? s.precio_unitario : monto / qty) || 0;
     return {
       id_item: s.id_item || ("SRV-" + Date.now() + "-" + idx),
@@ -28498,11 +28612,11 @@ function saveEditedCompleteOrder(orderId) {
 }
 
 function saveEditedOrderAndOpenDestajo(orderId) {
-  const troquel = (document.getElementById("edit-ord-troquel")?.value || "").trim();
-  const cliName = (document.getElementById("edit-cli-name")?.value || "").trim();
-  const cliDoc = (document.getElementById("edit-cli-doc")?.value || "").trim();
-  const marca = (document.getElementById("edit-ord-marca")?.value || "").trim();
-  const modelo = (document.getElementById("edit-ord-modelo")?.value || "").trim();
+  const troquel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-troquel")) || "").trim();
+  const cliName = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-name")) || "").trim();
+  const cliDoc = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-doc")) || "").trim();
+  const marca = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-marca")) || "").trim();
+  const modelo = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-modelo")) || "").trim();
   if (troquel && cliName && cliDoc && marca && modelo) {
     saveEditedCompleteOrder(orderId);
   } else {
@@ -28559,6 +28673,7 @@ function cancelOrArchiveFromEditModal(orderId) {
    ============================================================================ */
 let kioskTimerInterval = null;
 let html5QrCodeScannerInstance = null;
+let qrAttendanceScanLocked = false;
 
 function getTodayAttendanceList() {
   const todayIso = getLocalIsoDate();
@@ -28796,6 +28911,15 @@ function openAttendanceKioskModal() {
             <i class="fas fa-info-circle" style="color:var(--renacer-gold);"></i> 
             <span id="kiosk-notice-display">${escapeHtml(getCustomText("attendance_notice", DEFAULT_TEXT_CUSTOMIZATIONS.attendance_notice))}</span>
           </div>
+          ${currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller") ? `
+          <div style="margin-top:10px; padding:9px 12px; border-radius:10px; background:var(--bg-input); border:1px solid var(--border-subtle); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <span style="font-size:11.5px; font-weight:800;"><i class="fas fa-lock" style="color:var(--renacer-gold);"></i> Candado QR Obligatorio (Mesa)</span>
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-size:11.5px; font-weight:900;">
+              <input type="checkbox" ${isMandatoryAttendanceGateEnabled() ? "checked" : ""} onchange="toggleMandatoryAttendanceGate(this.checked); openAttendanceKioskModal();" style="width:16px; height:16px; accent-color:#f5c400;" />
+              <span>${isMandatoryAttendanceGateEnabled() ? "Activo" : "Desactivado"}</span>
+            </label>
+          </div>
+          ` : ""}
         </div>
       </div>
     `
@@ -28904,7 +29028,7 @@ async function ensureHtml5QrcodeLoaded() {
   let ctor = resolveHtml5QrcodeCtor();
   if (ctor) return ctor;
   const sources = [
-    `./html5-qrcode.min.js?v=20261124_v45`,
+    `./html5-qrcode.min.js?v=20261130_v52_3`,
     "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js",
     "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"
   ];
@@ -28933,6 +29057,7 @@ function stopActiveQrScannerSafely() {
 
 function openTechnicianQrScanModal() {
   stopActiveQrScannerSafely();
+  qrAttendanceScanLocked = false;
 
   openModal({
     title: "Escanear QR de Asistencia Presencial",
@@ -29026,25 +29151,27 @@ function openTechnicianQrScanModal() {
 }
 
 function handleScannedAttendanceToken(token) {
-  if (!token || !token.startsWith("RENACER_PRESENCIAL|")) {
+  if (qrAttendanceScanLocked) return;
+  if (!token || !String(token).startsWith("RENACER_PRESENCIAL|")) {
     showToast("Código QR no válido para asistencia de Renacer.", "error");
     return;
   }
 
-  const parts = token.split("|");
+  const parts = String(token).split("|");
   const timestamp = Number(parts[1]) || 0;
   const ageMs = Date.now() - timestamp;
 
-  // Verificación anti-fraude: código emitido hace menos de 90 segundos
-  if (ageMs > 90000) {
+  // Verificación anti-fraude con tolerancia de ±3 minutos por diferencia de reloj entre PC y teléfono
+  if (ageMs > 180000 || ageMs < -180000) {
     Swal.fire({
       icon: "error",
       title: "Código QR Expirado",
-      text: "El código escaneado ha vencido o fue tomado de una fotografía vieja. Debes escanear el código que se está mostrando en vivo en la pantalla del taller."
+      text: "El código escaneado ha vencido o el reloj del teléfono está desfasado. Escanea el código en vivo en la pantalla del taller o usa autorización con PIN."
     });
     return;
   }
 
+  qrAttendanceScanLocked = true;
   stopActiveQrScannerSafely();
   closeModal();
 
@@ -29098,8 +29225,8 @@ function promptManualPinAttendance() {
     confirmButtonColor: "#f5c400",
     cancelButtonText: "Cancelar",
     preConfirm: () => {
-      const uId = document.getElementById("swal-pin-user")?.value;
-      const pin = document.getElementById("swal-pin-code")?.value;
+      const uId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-pin-user"));
+      const pin = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-pin-code"));
       if (!uId || !pin) {
         Swal.showValidationMessage("Selecciona tu usuario e ingresa el PIN.");
         return false;
@@ -29143,7 +29270,7 @@ function promptManagerAuthorizedAttendancePin(targetUserId) {
     confirmButtonColor: "#f5c400",
     cancelButtonText: "Cancelar",
     preConfirm: () => {
-      const pin = String(document.getElementById("swal-mgr-att-pin")?.value || "").trim();
+      const pin = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-mgr-att-pin")) || "").trim();
       if (!pin) {
         Swal.showValidationMessage("Ingresa el PIN de Gerencia o Recepción.");
         return false;
@@ -29174,10 +29301,10 @@ function handleAttendanceActionForUser(user, method) {
 
   let existing = (db.asistencias || []).find((a) => cleanDateISO(a.fecha, false) === todayIso && a.usuario_id === user.id_usuario);
 
-  const entradaText = existing?.hora_entrada ? `✅ Entrada: ${existing.hora_entrada} (${existing.estado})` : "⏳ Sin marcar entrada";
-  const almuerzoSalText = existing?.hora_salida_almuerzo ? `✅ Salió a almuerzo: ${existing.hora_salida_almuerzo}` : "⏳ Sin salida a almuerzo";
-  const almuerzoRegText = existing?.hora_regreso_almuerzo ? `✅ Regresó de almuerzo: ${existing.hora_regreso_almuerzo}` : "⏳ Sin regreso de almuerzo";
-  const salidaText = existing?.hora_salida ? `✅ Salida final: ${existing.hora_salida}` : "⏳ Sin salida de jornada";
+  const entradaText = ((_o0) => (_o0 != null ? _o0.hora_entrada : undefined))(existing) ? `✅ Entrada: ${existing.hora_entrada} (${existing.estado})` : "⏳ Sin marcar entrada";
+  const almuerzoSalText = ((_o0) => (_o0 != null ? _o0.hora_salida_almuerzo : undefined))(existing) ? `✅ Salió a almuerzo: ${existing.hora_salida_almuerzo}` : "⏳ Sin salida a almuerzo";
+  const almuerzoRegText = ((_o0) => (_o0 != null ? _o0.hora_regreso_almuerzo : undefined))(existing) ? `✅ Regresó de almuerzo: ${existing.hora_regreso_almuerzo}` : "⏳ Sin regreso de almuerzo";
+  const salidaText = ((_o0) => (_o0 != null ? _o0.hora_salida : undefined))(existing) ? `✅ Salida final: ${existing.hora_salida}` : "⏳ Sin salida de jornada";
 
   Swal.fire({
     title: `Control de Horario: ${user.nombre}`,
@@ -29214,31 +29341,40 @@ function handleAttendanceActionForUser(user, method) {
     showCancelButton: true,
     cancelButtonText: "Cerrar",
     didOpen: () => {
-      document.getElementById("swal-att-btn-entrada")?.addEventListener("click", () => {
+      ((_o2) => (_o2 != null ? _o2.addEventListener("click", () => {
         executeAttendanceAction(user, "entrada", method);
-      });
-      document.getElementById("swal-att-btn-almuerzo-sal")?.addEventListener("click", () => {
+      }) : undefined))(document.getElementById("swal-att-btn-entrada"));
+      ((_o2) => (_o2 != null ? _o2.addEventListener("click", () => {
         executeAttendanceAction(user, "salida_almuerzo", method);
-      });
-      document.getElementById("swal-att-btn-almuerzo-reg")?.addEventListener("click", () => {
+      }) : undefined))(document.getElementById("swal-att-btn-almuerzo-sal"));
+      ((_o2) => (_o2 != null ? _o2.addEventListener("click", () => {
         executeAttendanceAction(user, "regreso_almuerzo", method);
-      });
-      document.getElementById("swal-att-btn-salida")?.addEventListener("click", () => {
+      }) : undefined))(document.getElementById("swal-att-btn-almuerzo-reg"));
+      ((_o2) => (_o2 != null ? _o2.addEventListener("click", () => {
         executeAttendanceAction(user, "salida_jornada", method);
-      });
+      }) : undefined))(document.getElementById("swal-att-btn-salida"));
     }
   });
 }
 
-function executeAttendanceAction(user, action, method) {
+async function executeAttendanceAction(user, action, method) {
+  if (!user) return;
+  if (isDoubleActionGuard(`att_${user.id_usuario}_${action}`, 1800)) return;
   const now = new Date();
   const todayIso = getLocalIsoDate(now);
   const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const methodLabel = method === "qr_dinamico_presencial"
+    ? "QR Presencial"
+    : (method === "perfil_kiosco" ? "Kiosco Perfil" : String(method || "QR Presencial"));
 
-  let existing = (db.asistencias || []).find((a) => cleanDateISO(a.fecha, false) === todayIso && a.usuario_id === user.id_usuario);
+  let existing = findBestAttendanceRecordForUserDay(user, todayIso);
 
   if (action === "entrada") {
     const isLate = now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() > 15);
+    const sicsCode = isLate ? "T" : "P";
+    const obsTxt = isLate
+      ? `Llegada después de las 9:15 AM (${methodLabel} - Horario oficial 9:00 AM – 6:00 PM)`
+      : `Asistencia presencial puntual (${methodLabel} - Horario 9:00 AM – 6:00 PM)`;
     if (!existing) {
       existing = {
         id_asist: "ASI-" + Date.now(),
@@ -29252,27 +29388,43 @@ function executeAttendanceAction(user, action, method) {
         hora_salida: "",
         estado_hoy: "En Taller",
         estado: isLate ? "Tardanza" : "Puntual",
+        es_tardanza: isLate,
+        codigo_sics: sicsCode,
+        metodo_registro: methodLabel,
         metodo: method,
-        observacion: isLate
-          ? "Llegada después de las 9:15 AM (Tardanza registrada - Horario oficial 9:00 AM – 6:00 PM)"
-          : "Asistencia presencial verificada puntual (Horario 9:00 AM – 6:00 PM)",
-        dispositivo: navigator.userAgent.slice(0, 50)
+        motivo_ausencia: "",
+        observacion: obsTxt,
+        dispositivo: (typeof navigator !== "undefined" && navigator.userAgent ? navigator.userAgent : "").slice(0, 50)
       };
       if (!Array.isArray(db.asistencias)) db.asistencias = [];
       db.asistencias.unshift(existing);
     } else {
+      existing.usuario_id = user.id_usuario;
+      existing.nombre = user.nombre;
+      existing.fecha = todayIso;
       existing.hora_entrada = timeStr;
       existing.hora_registro = timeStr;
+      if (existing.hora_salida === "Por Pieza") existing.hora_salida = "";
       existing.estado = isLate ? "Tardanza" : "Puntual";
+      existing.es_tardanza = isLate;
+      existing.codigo_sics = sicsCode;
       existing.estado_hoy = "En Taller";
+      existing.metodo_registro = methodLabel;
       existing.metodo = method;
+      existing.observacion = obsTxt;
     }
     saveDatabase(`Asistencia entrada ${user.nombre}`);
-    flushCloudPush(true, { reason: `Asistencia entrada ${user.nombre}`, actorRole: currentUser ? currentUser.rol : null });
-    Swal.close();
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.close === "function") Swal.close();
     closeModal();
     renderApp();
-    showToast(`Entrada registrada para ${user.nombre} (${timeStr} - ${isLate ? "Tardanza" : "Puntual"}). Mesa de trabajo desbloqueada.`, isLate ? "warning" : "success");
+    showToast(`Entrada registrada (${timeStr} · ${isLate ? "Tardanza" : "Puntual"}). Sincronizando en Asistencia Semanal...`, isLate ? "warning" : "info");
+    const synced = await flushCloudPush(true, {
+      reason: `Asistencia entrada ${user.nombre}`,
+      actorRole: currentUser ? currentUser.rol : null
+    });
+    if (synced) {
+      showToast(`Asistencia de ${user.nombre} (${timeStr} · ${sicsCode}) sincronizada en Asistencia Semanal.`, isLate ? "warning" : "success");
+    }
     return;
   }
 
@@ -29289,9 +29441,13 @@ function executeAttendanceAction(user, action, method) {
       hora_salida: "",
       estado_hoy: "En Taller",
       estado: "Puntual",
+      es_tardanza: false,
+      codigo_sics: "P",
+      metodo_registro: methodLabel,
       metodo: method,
-      observacion: "Asistencia presencial en taller",
-      dispositivo: navigator.userAgent.slice(0, 50)
+      motivo_ausencia: "",
+      observacion: `Asistencia presencial en taller (${methodLabel})`,
+      dispositivo: (typeof navigator !== "undefined" && navigator.userAgent ? navigator.userAgent : "").slice(0, 50)
     };
     if (!Array.isArray(db.asistencias)) db.asistencias = [];
     db.asistencias.unshift(existing);
@@ -29311,10 +29467,14 @@ function executeAttendanceAction(user, action, method) {
     showToast(`Salida final de jornada registrada para ${user.nombre} (${timeStr}).`);
   }
 
-  saveDatabase();
-  Swal.close();
+  saveDatabase(`Asistencia ${action} ${user.nombre}`);
+  if (typeof Swal !== "undefined" && Swal && typeof Swal.close === "function") Swal.close();
   closeModal();
   renderApp();
+  await flushCloudPush(true, {
+    reason: `Asistencia ${action} ${user.nombre}`,
+    actorRole: currentUser ? currentUser.rol : null
+  });
 }
 
 function markLunchReturnPrompt(asistId) {
@@ -29423,10 +29583,10 @@ function buildOrderPrintableBodySection(order) {
         </div>
         <div class="info-card">
           <h4>Datos Técnicos de la Pieza / Motor</h4>
-          <div><strong>Pieza:</strong> ${escapeHtml(order.datos_motor?.tipo_pieza || "Cámara")}</div>
-          <div><strong>Vehículo / Marca:</strong> ${escapeHtml(order.datos_motor?.marca || "")} ${escapeHtml(order.datos_motor?.modelo || "")}</div>
-          <div><strong>Serial Fundición:</strong> ${escapeHtml(order.datos_motor?.serial || "S/N")}</div>
-          <div><strong>Diagnóstico Inicial:</strong> ${escapeHtml(order.datos_motor?.observaciones || "Ingreso regular a taller")}</div>
+          <div><strong>Pieza:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(order.datos_motor) || "Cámara")}</div>
+          <div><strong>Vehículo / Marca:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || "")} ${escapeHtml(((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || "")}</div>
+          <div><strong>Serial Fundición:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.serial : undefined))(order.datos_motor) || "S/N")}</div>
+          <div><strong>Diagnóstico Inicial:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.observaciones : undefined))(order.datos_motor) || "Ingreso regular a taller")}</div>
         </div>
       </div>
 
@@ -29647,9 +29807,9 @@ function getFilteredOrdersForPdfExport(dateFrom, dateTo, statusFilter) {
 }
 
 function updatePdfExportRangePreview() {
-  const fromVal = document.getElementById("pdf-exp-from")?.value || "";
-  const toVal = document.getElementById("pdf-exp-to")?.value || "";
-  const statusVal = document.getElementById("pdf-exp-status")?.value || "all";
+  const fromVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-from")) || "";
+  const toVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-to")) || "";
+  const statusVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-status")) || "all";
   const matched = getFilteredOrdersForPdfExport(fromVal, toVal, statusVal);
   const totalFacturado = matched.reduce((a, o) => a + (Number(o.monto_total) || 0), 0);
   const totalCobrado = matched.reduce((a, o) => a + (Number(o.monto_abonado) || 0), 0);
@@ -29660,9 +29820,9 @@ function updatePdfExportRangePreview() {
 }
 
 function printBatchOrdersPdfByDate() {
-  const fromVal = document.getElementById("pdf-exp-from")?.value || "";
-  const toVal = document.getElementById("pdf-exp-to")?.value || "";
-  const statusVal = document.getElementById("pdf-exp-status")?.value || "all";
+  const fromVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-from")) || "";
+  const toVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-to")) || "";
+  const statusVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-status")) || "all";
   const matched = getFilteredOrdersForPdfExport(fromVal, toVal, statusVal);
   if (!matched.length) {
     showToast("No se encontraron órdenes en el rango de fechas seleccionado.", "warning");
@@ -29682,7 +29842,7 @@ function printBatchOrdersPdfByDate() {
         <td style="border:1px solid #cbd5e1; padding:5px 8px; font-weight:800;">#${escapeHtml(o.codigo_troquel)}</td>
         <td style="border:1px solid #cbd5e1; padding:5px 8px;">${formatDateHuman(o.fecha_ingreso, false)}</td>
         <td style="border:1px solid #cbd5e1; padding:5px 8px;">${escapeHtml(o.nombre_cliente)}</td>
-        <td style="border:1px solid #cbd5e1; padding:5px 8px;">${escapeHtml(o.datos_motor?.marca || "")} ${escapeHtml(o.datos_motor?.modelo || "")}</td>
+        <td style="border:1px solid #cbd5e1; padding:5px 8px;">${escapeHtml(((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || "")} ${escapeHtml(((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || "")}</td>
         <td style="border:1px solid #cbd5e1; padding:5px 8px; text-align:right; font-weight:800;">$${Number(o.monto_total).toFixed(2)}</td>
         <td style="border:1px solid #cbd5e1; padding:5px 8px; text-align:right; color:#16a34a;">$${Number(o.monto_abonado).toFixed(2)}</td>
         <td style="border:1px solid #cbd5e1; padding:5px 8px; text-align:right; color:${o.saldo_pendiente > 0 ? "#dc2626" : "#16a34a"};">$${Number(o.saldo_pendiente).toFixed(2)}</td>
@@ -29751,9 +29911,9 @@ function printBatchOrdersPdfByDate() {
 }
 
 async function archiveBatchOrdersToDrive() {
-  const fromVal = document.getElementById("pdf-exp-from")?.value || "";
-  const toVal = document.getElementById("pdf-exp-to")?.value || "";
-  const statusVal = document.getElementById("pdf-exp-status")?.value || "all";
+  const fromVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-from")) || "";
+  const toVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-to")) || "";
+  const statusVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-status")) || "all";
   const matched = getFilteredOrdersForPdfExport(fromVal, toVal, statusVal);
   if (!matched.length) {
     showToast("No hay órdenes en ese rango de fechas para archivar.", "warning");
@@ -29784,8 +29944,8 @@ async function archiveBatchOrdersToDrive() {
 async function loadDriveArchivedPdfsList() {
   const box = document.getElementById("pdf-drive-list-box");
   if (!box) return;
-  const fromVal = document.getElementById("pdf-exp-from")?.value || "";
-  const toVal = document.getElementById("pdf-exp-to")?.value || "";
+  const fromVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-from")) || "";
+  const toVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-to")) || "";
   box.innerHTML = `<div style="text-align:center; padding:16px; color:var(--text-muted); font-size:12px;"><i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Consultando carpeta <code>Rectificadora_Renacer_Facturas_PDF</code> en Google Drive...</div>`;
 
   try {
@@ -30016,8 +30176,8 @@ window.addEventListener("DOMContentLoaded", () => {
       if (isJavierRestrictedUser(user)) currentTab = "inventario";
       else if (isEnriqueAdminUser(user)) currentTab = "worker_panel";
       else if (user.rol === "tecnico") currentTab = "worker_panel";
-      document.getElementById("login-view")?.classList.add("hidden");
-      document.getElementById("workspace")?.classList.remove("hidden");
+      ((_o2) => (_o2 != null ? _o2.classList.add("hidden") : undefined))(document.getElementById("login-view"));
+      ((_o2) => (_o2 != null ? _o2.classList.remove("hidden") : undefined))(document.getElementById("workspace"));
       renderApp();
       startInitialSync();
       return;
@@ -30027,8 +30187,8 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   // Si no hay sesión activa previa, mostrar pantalla de acceso limpia
-  document.getElementById("workspace")?.classList.add("hidden");
-  document.getElementById("login-view")?.classList.remove("hidden");
+  ((_o2) => (_o2 != null ? _o2.classList.add("hidden") : undefined))(document.getElementById("workspace"));
+  ((_o2) => (_o2 != null ? _o2.classList.remove("hidden") : undefined))(document.getElementById("login-view"));
   startInitialSync();
 });
 
@@ -30050,7 +30210,7 @@ let reportItemPickerOpen = true;
 let reportShowItemOccurrences = true;
 
 function getProfitabilitySavedGroups() {
-  return Array.isArray(db?.config?.rentabilidad_grupos) ? db.config.rentabilidad_grupos : [];
+  return Array.isArray(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.rentabilidad_grupos : undefined))(_o0.config) : undefined))(db)) ? db.config.rentabilidad_grupos : [];
 }
 
 function setReportProfitSubView(mode) {
@@ -30166,8 +30326,8 @@ async function saveCurrentProfitabilityGroupPrompt() {
       confirmButtonText: "Guardar Grupo",
       cancelButtonText: "Cancelar",
       preConfirm: () => {
-        const nVal = String(document.getElementById("swal-pgrp-name")?.value || "").trim();
-        const mVal = Math.max(0, Number(document.getElementById("swal-pgrp-meta")?.value || 0) || 0);
+        const nVal = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-pgrp-name")) || "").trim();
+        const mVal = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-pgrp-meta")) || 0) || 0);
         if (!nVal) {
           Swal.showValidationMessage("Escribe un nombre para el grupo o meta.");
           return false;
@@ -30378,7 +30538,7 @@ function buildItemProfitabilityModel(periodOrders, invCostById) {
           id_cat: catMatch ? (catMatch.id_cat || "") : "",
           nombre: catMatch ? catMatch.nombre : desc,
           categoria: catMatch ? (catMatch.categoria || "Rectificación General") : "Servicios Personalizados / Otros",
-          precio_sugerido: Number(srv.precio_unitario ?? srv.monto) || 0,
+          precio_sugerido: Number(((_v) => (_v !== null && _v !== undefined ? _v : (srv.monto)))(srv.precio_unitario)) || 0,
           esOutsourcing: Boolean(catMatch && catMatch.es_outsourcing),
           sinDestajoAuto: Boolean(catMatch && catMatch.sin_destajo_auto),
           destajoIds: [],
@@ -30537,7 +30697,7 @@ function buildItemProfitabilityModel(periodOrders, invCostById) {
         troquel: o.codigo_troquel,
         fecha: cleanDateISO(o.fecha_ingreso, false),
         cliente: o.nombre_cliente || "Cliente",
-        motor: `${o.datos_motor?.modelo || ""} ${o.datos_motor?.marca || ""}`.trim(),
+        motor: `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""}`.trim(),
         itemKey: entry.key,
         itemNombre: entry.nombre,
         cantidad: la.qty,
@@ -30571,7 +30731,7 @@ function buildItemProfitabilityModel(periodOrders, invCostById) {
     : allItems.filter((it) => it.veces > 0);
 
   const activeOccurrences = activeItems
-    .flatMap((it) => it.occurrences)
+    .reduce((acc, it) => acc.concat(it.occurrences || []), [])
     .sort((a, b) => String(b.fecha || "").localeCompare(String(a.fecha || "")) || String(b.troquel || "").localeCompare(String(a.troquel || "")));
 
   const totalVeces = activeItems.reduce((acc, it) => acc + it.veces, 0);
@@ -30671,7 +30831,7 @@ function getAttendanceSicsCode(rec) {
 
 function buildExecutiveReportsModel() {
   ensureReportDefaultPeriod();
-  const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
+  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
   const periodText = reportDateFrom || reportDateTo
     ? `${reportDateFrom ? formatDateHuman(reportDateFrom, false) : "Inicio"} al ${reportDateTo ? formatDateHuman(reportDateTo, false) : "Hoy"}`
     : "Todo el Historial";
@@ -31214,7 +31374,7 @@ function renderReportsCenterScreen() {
                 </td>
                 <td>
                   <div style="font-weight:800;">${escapeHtml(r.order.nombre_cliente)}</div>
-                  <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(r.order.datos_motor?.modelo || "")} ${escapeHtml(r.order.datos_motor?.marca || "")}</div>
+                  <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(((_o2) => (_o2 != null ? _o2.modelo : undefined))(r.order.datos_motor) || "")} ${escapeHtml(((_o2) => (_o2 != null ? _o2.marca : undefined))(r.order.datos_motor) || "")}</div>
                 </td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">$${r.facturado.toFixed(2)}</td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#d97706;">$${r.costoDestajo.toFixed(2)}</td>
@@ -31411,7 +31571,7 @@ function renderReportsCenterScreen() {
                   <td><strong style="font-family:'JetBrains Mono',monospace;">#${escapeHtml(o.codigo_troquel)}</strong></td>
                   <td>
                     <div style="font-weight:800;">${escapeHtml(o.nombre_cliente)}</div>
-                    <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(o.datos_motor?.modelo || "")} ${escapeHtml(o.datos_motor?.marca || "")}</div>
+                    <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || "")} ${escapeHtml(((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || "")}</div>
                   </td>
                   <td style="font-size:11.5px; max-width:240px;">${escapeHtml(srvs || "Sin ítems")}</td>
                   <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">$${Number(o.monto_total || 0).toFixed(2)}</td>
@@ -31501,7 +31661,7 @@ function renderReportsCenterScreen() {
                 <td><strong>#${escapeHtml(order.codigo_troquel)}</strong></td>
                 <td>${formatDateHuman(order.fecha_ingreso, false)}</td>
                 <td><strong>${escapeHtml(order.nombre_cliente)}</strong></td>
-                <td>${escapeHtml(order.datos_motor?.modelo || "")} ${escapeHtml(order.datos_motor?.marca || "")}</td>
+                <td>${escapeHtml(((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || "")} ${escapeHtml(((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || "")}</td>
                 <td>${escapeHtml(formatStageName(order.estado_actual))}</td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:900; color:#dc2626;">$${Number(order.saldo_pendiente || 0).toFixed(2)}</td>
                 <td style="text-align:right; font-weight:800; color:${days >= 15 ? "#dc2626" : "var(--text-main)"};">${days}d</td>
@@ -31789,7 +31949,7 @@ function exportActiveExecutiveReportCsv() {
           "#" + r.order.codigo_troquel,
           cleanDateISO(r.order.fecha_ingreso, false),
           r.order.nombre_cliente,
-          `${r.order.datos_motor?.modelo || ""} ${r.order.datos_motor?.marca || ""}`.trim(),
+          `${((_o2) => (_o2 != null ? _o2.modelo : undefined))(r.order.datos_motor) || ""} ${((_o2) => (_o2 != null ? _o2.marca : undefined))(r.order.datos_motor) || ""}`.trim(),
           r.facturado.toFixed(2),
           r.costoDestajo.toFixed(2),
           r.costoRepInv.toFixed(2),
@@ -31825,7 +31985,7 @@ function exportActiveExecutiveReportCsv() {
         cleanDateISO(o.fecha_ingreso, false),
         "#" + o.codigo_troquel,
         o.nombre_cliente,
-        `${o.datos_motor?.modelo || ""} ${o.datos_motor?.marca || ""}`.trim(),
+        `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""}`.trim(),
         getOrderClientServices(o).map((s) => formatServiceDisplayLabel(s)).join(" | "),
         Number(o.monto_total || 0).toFixed(2),
         Number(o.monto_abonado || 0).toFixed(2),
@@ -31841,7 +32001,7 @@ function exportActiveExecutiveReportCsv() {
         cleanDateISO(order.fecha_ingreso, false),
         order.nombre_cliente,
         order.documento_cliente,
-        `${order.datos_motor?.modelo || ""} ${order.datos_motor?.marca || ""}`.trim(),
+        `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || ""}`.trim(),
         formatStageName(order.estado_actual),
         Number(order.monto_total || 0).toFixed(2),
         Number(order.monto_abonado || 0).toFixed(2),
@@ -31884,7 +32044,7 @@ function exportActiveExecutiveReportCsv() {
     });
   }
 
-  const csvCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const csvCell = (v) => `"${String(((_v) => (_v !== null && _v !== undefined ? _v : ("")))(v)).replace(/"/g, '""')}"`;
   const csvContent = "\uFEFF" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
