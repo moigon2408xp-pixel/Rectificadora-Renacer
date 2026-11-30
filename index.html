@@ -13,46 +13,124 @@
   <link rel="apple-touch-icon" href="./logo_renacer.png?v=20261114_2100" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
-  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11" defer></script>
   <script>
-    // Compatibilidad para Android / Chrome antiguo (v52.3): polyfill Promise.allSettled + respaldo Swal sin bloqueos
-    if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
-      Promise.allSettled = function (promises) {
-        return Promise.all((promises || []).map(function (p) {
-          return Promise.resolve(p).then(
-            function (value) { return { status: 'fulfilled', value: value }; },
-            function (reason) { return { status: 'rejected', reason: reason }; }
-          );
-        }));
+    // Compatibilidad y diagnóstico de arranque para Android / Chrome antiguo (v52.4)
+    (function () {
+      if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+        Promise.allSettled = function (promises) {
+          return Promise.all((promises || []).map(function (p) {
+            return Promise.resolve(p).then(
+              function (value) { return { status: 'fulfilled', value: value }; },
+              function (reason) { return { status: 'rejected', reason: reason }; }
+            );
+          }));
+        };
+      }
+      if (typeof window.Swal === 'undefined') {
+        window.Swal = {
+          close: function () {},
+          showValidationMessage: function (m) { try { alert(m); } catch (e) {} },
+          fire: function (opts) {
+            var cfg = typeof opts === 'string' ? { title: opts } : (opts || {});
+            var plain = (cfg.title ? String(cfg.title) + '\n' : '') + (cfg.text ? String(cfg.text) : '');
+            if (cfg.input) {
+              var val = window.prompt(plain || 'Ingresa el dato:', cfg.inputValue || '');
+              if (val === null) return Promise.resolve({ isConfirmed: false, isDismissed: true, value: null });
+              return Promise.resolve({ isConfirmed: true, value: val });
+            }
+            if (cfg.showCancelButton) {
+              var ok = window.confirm(plain || '¿Confirmar acción?');
+              return Promise.resolve({ isConfirmed: ok, isDismissed: !ok, value: ok });
+            }
+            if (plain) { try { window.alert(plain); } catch (e) {} }
+            return Promise.resolve({ isConfirmed: true, value: true });
+          }
+        };
+      }
+      window.__renacerBootErrors = [];
+      window.__renacerShowBootError = function (msg) {
+        try {
+          var fb = document.getElementById('login-inline-feedback');
+          if (fb) {
+            fb.style.background = 'rgba(239,68,68,0.22)';
+            fb.style.border = '1px solid rgba(239,68,68,0.65)';
+            fb.style.color = '#fecaca';
+            fb.textContent = String(msg || 'Error inesperado al cargar la aplicación.');
+            fb.classList.remove('hidden');
+          }
+          var st = document.getElementById('login-boot-status');
+          if (st) {
+            st.style.color = '#fca5a5';
+            st.textContent = 'v52.4 · Error de carga (toca Recargar)';
+          }
+        } catch (e) {}
       };
-    }
-    if (typeof window.Swal === 'undefined') {
-      window.Swal = {
-        close: function () {},
-        showValidationMessage: function (m) { try { alert(m); } catch (e) {} },
-        fire: function (opts) {
-          var cfg = typeof opts === 'string' ? { title: opts } : (opts || {});
-          var plain = (cfg.title ? String(cfg.title) + '\n' : '') + (cfg.text ? String(cfg.text) : '');
-          if (cfg.input) {
-            var val = window.prompt(plain || 'Ingresa el dato:', cfg.inputValue || '');
-            if (val === null) return Promise.resolve({ isConfirmed: false, isDismissed: true, value: null });
-            return Promise.resolve({ isConfirmed: true, value: val });
-          }
-          if (cfg.showCancelButton) {
-            var ok = window.confirm(plain || '¿Confirmar acción?');
-            return Promise.resolve({ isConfirmed: ok, isDismissed: !ok, value: ok });
-          }
-          if (plain) { try { window.alert(plain); } catch (e) {} }
-          return Promise.resolve({ isConfirmed: true, value: true });
+      window.addEventListener('error', function (ev) {
+        var detail = (ev && ev.message ? ev.message : 'Error de script') + (ev && ev.lineno ? ' (L' + ev.lineno + ')' : '');
+        window.__renacerBootErrors.push(detail);
+        var loginView = document.getElementById('login-view');
+        if (loginView && !loginView.classList.contains('hidden')) {
+          window.__renacerShowBootError('Error en navegador: ' + detail + '. Pulsa "Recargar / Limpiar Caché" o prueba en Chrome actualizado / Opera.');
         }
+      });
+      window.__renacerHardReset = function () {
+        try {
+          var st = document.getElementById('login-boot-status');
+          if (st) st.textContent = 'Limpiando caché y recargando...';
+        } catch (e) {}
+        var finishReload = function () {
+          try {
+            var base = window.location.origin + window.location.pathname;
+            window.location.replace(base + '?v=524_' + new Date().getTime());
+          } catch (e) {
+            try { window.location.reload(true); } catch (e2) { window.location.reload(); }
+          }
+        };
+        try {
+          var tasks = [];
+          if (typeof caches !== 'undefined' && caches && typeof caches.keys === 'function') {
+            tasks.push(caches.keys().then(function (keys) {
+              return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+            }).catch(function () {}));
+          }
+          if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+              return Promise.all(regs.map(function (r) { return r.unregister(); }));
+            }).catch(function () {}));
+          }
+          if (tasks.length && typeof Promise !== 'undefined') {
+            Promise.all(tasks).then(finishReload, finishReload);
+            setTimeout(finishReload, 1800);
+            return;
+          }
+        } catch (e) {}
+        finishReload();
       };
-    }
+      window.__renacerFormSubmit = function (ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        if (typeof window.handleManualLogin === 'function') {
+          try {
+            var res = window.handleManualLogin(ev);
+            if (res && typeof res.catch === 'function') {
+              res.catch(function (err) {
+                window.__renacerShowBootError('Error al iniciar sesión: ' + (err && err.message ? err.message : String(err)));
+              });
+            }
+          } catch (err2) {
+            window.__renacerShowBootError('Error al iniciar sesión: ' + (err2 && err2.message ? err2.message : String(err2)));
+          }
+        } else {
+          var errInfo = window.__renacerBootErrors.length ? (' (' + window.__renacerBootErrors[0] + ')') : '';
+          window.__renacerShowBootError('El sistema aún está terminando de cargar' + errInfo + '. Espera 3 segundos y vuelve a tocar "Entrar", o pulsa "Recargar / Limpiar Caché" abajo.');
+        }
+        return false;
+      };
+    })();
   </script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="./qrcode.min.js?v=20261130_v52_3"></script>
-  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <script src="./html5-qrcode.min.js?v=20261130_v52_3"></script>
-  <link rel="stylesheet" href="./styles.css?v=20261130_v52_3" />
+  <script src="./qrcode.min.js?v=20261130_v52_4" defer></script>
+  <script src="./html5-qrcode.min.js?v=20261130_v52_4" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=20261130_v52_4" />
   <title>Rectificadora Renacer — Sistema de Taller y Producción (Job 8:7)</title>
 </head>
 <body>
@@ -87,7 +165,7 @@
         </div>
 
         <!-- Formulario de Acceso Limpio -->
-        <form id="login-form" class="login-clean-form" action="javascript:void(0);" onsubmit="event.preventDefault(); handleManualLogin(event); return false;">
+        <form id="login-form" class="login-clean-form" action="javascript:void(0);" onsubmit="return window.__renacerFormSubmit(event);">
           <div class="field-group">
             <label for="login-username-input"><i class="fas fa-user"></i> Usuario o Nombre</label>
             <div class="login-input-wrap">
@@ -131,19 +209,32 @@
             </label>
           </div>
 
+          <noscript>
+            <div style="padding:10px 12px; border-radius:10px; font-size:12.5px; font-weight:800; line-height:1.4; margin-top:4px; background:rgba(239,68,68,0.25); border:1px solid rgba(239,68,68,0.75); color:#fecaca;">
+              JavaScript está desactivado en este navegador. Actívalo en Configuración de Chrome &gt; Configuración de sitios &gt; JavaScript, o abre la app en Opera / Firefox.
+            </div>
+          </noscript>
+
           <div id="login-inline-feedback" class="hidden" style="padding:10px 12px; border-radius:10px; font-size:12.5px; font-weight:700; line-height:1.4; margin-top:4px;"></div>
 
-          <button type="submit" class="btn btn--gold btn--lg" style="width:100%; justify-content:center; padding:13px; font-size:15px; margin-top:6px;">
+          <button type="submit" id="btn-login-submit" class="btn btn--gold btn--lg" style="width:100%; justify-content:center; padding:13px; font-size:15px; margin-top:6px;">
             <i class="fas fa-sign-in-alt"></i> Entrar al Sistema Renacer
           </button>
 
-          <button type="button" class="btn btn--ghost" style="width:100%; border-color:rgba(245,223,0,0.4); color:#fde047; margin-top:12px; font-size:13px; font-weight:800; background:rgba(245,223,0,0.06);" onclick="handleBiometricLogin()">
+          <button type="button" class="btn btn--ghost" style="width:100%; border-color:rgba(245,223,0,0.4); color:#fde047; margin-top:12px; font-size:13px; font-weight:800; background:rgba(245,223,0,0.06);" onclick="if(typeof handleBiometricLogin==='function'){handleBiometricLogin();}else{window.__renacerShowBootError('El sistema aún está cargando. Espera unos segundos o recarga.');}">
             <i class="fas fa-fingerprint"></i> Ingresar con Huella Dactilar
           </button>
 
-          <button type="button" class="btn btn--ghost" style="width:100%; background:rgba(255,255,255,0.06); color:#fff; border-color:rgba(255,255,255,0.18); font-size:12px; margin-top:8px;" onclick="triggerPwaInstall()">
+          <button type="button" class="btn btn--ghost" style="width:100%; background:rgba(255,255,255,0.06); color:#fff; border-color:rgba(255,255,255,0.18); font-size:12px; margin-top:8px;" onclick="if(typeof triggerPwaInstall==='function'){triggerPwaInstall();}">
             <i class="fas fa-download"></i> Instalar App Renacer (PC / Teléfono)
           </button>
+
+          <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.12); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:#94a3b8;">
+            <span id="login-boot-status" style="font-weight:700;">v52.4 · Cargando motor...</span>
+            <button type="button" onclick="window.__renacerHardReset()" style="background:none; border:1px solid rgba(148,163,184,0.35); color:#cbd5e1; border-radius:8px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">
+              <i class="fas fa-sync-alt"></i> Recargar / Limpiar Caché
+            </button>
+          </div>
         </form>
       </div>
     </section>
@@ -326,16 +417,22 @@
 
   </div>
 
-  <script src="./app.js?v=20261130_v52_3"></script>
+  <script src="./app.js?v=20261130_v52_4"></script>
   <script>
     if (typeof window.handleManualLogin !== 'function') {
+      var errDetail = (window.__renacerBootErrors && window.__renacerBootErrors.length) ? (' [' + window.__renacerBootErrors[0] + ']') : '';
       var fb = document.getElementById('login-inline-feedback');
       if (fb) {
         fb.style.background = 'rgba(239,68,68,0.22)';
         fb.style.border = '1px solid rgba(239,68,68,0.65)';
         fb.style.color = '#fecaca';
-        fb.innerHTML = 'Tu navegador requiere recargar o actualizar Google Chrome para iniciar sesión. <button type="button" onclick="location.reload(true)" style="margin-top:6px;padding:6px 10px;border-radius:8px;border:none;background:#f5df00;color:#182254;font-weight:900;cursor:pointer;display:block;">Recargar Ahora</button>';
+        fb.innerHTML = 'Tu navegador no pudo iniciar el motor de la app' + errDetail + '. Pulsa el botón amarillo para limpiar caché o abre el enlace en Chrome actualizado / Opera. <button type="button" onclick="window.__renacerHardReset()" style="margin-top:6px;padding:6px 10px;border-radius:8px;border:none;background:#f5df00;color:#182254;font-weight:900;cursor:pointer;display:block;">Limpiar Caché y Recargar</button>';
         fb.classList.remove('hidden');
+      }
+      var st = document.getElementById('login-boot-status');
+      if (st) {
+        st.style.color = '#fca5a5';
+        st.textContent = 'v52.4 · Motor no iniciado';
       }
     }
   </script>
