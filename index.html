@@ -14,11 +14,45 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <script>
+    // Compatibilidad para Android / Chrome antiguo (v52.3): polyfill Promise.allSettled + respaldo Swal sin bloqueos
+    if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+      Promise.allSettled = function (promises) {
+        return Promise.all((promises || []).map(function (p) {
+          return Promise.resolve(p).then(
+            function (value) { return { status: 'fulfilled', value: value }; },
+            function (reason) { return { status: 'rejected', reason: reason }; }
+          );
+        }));
+      };
+    }
+    if (typeof window.Swal === 'undefined') {
+      window.Swal = {
+        close: function () {},
+        showValidationMessage: function (m) { try { alert(m); } catch (e) {} },
+        fire: function (opts) {
+          var cfg = typeof opts === 'string' ? { title: opts } : (opts || {});
+          var plain = (cfg.title ? String(cfg.title) + '\n' : '') + (cfg.text ? String(cfg.text) : '');
+          if (cfg.input) {
+            var val = window.prompt(plain || 'Ingresa el dato:', cfg.inputValue || '');
+            if (val === null) return Promise.resolve({ isConfirmed: false, isDismissed: true, value: null });
+            return Promise.resolve({ isConfirmed: true, value: val });
+          }
+          if (cfg.showCancelButton) {
+            var ok = window.confirm(plain || '¿Confirmar acción?');
+            return Promise.resolve({ isConfirmed: ok, isDismissed: !ok, value: ok });
+          }
+          if (plain) { try { window.alert(plain); } catch (e) {} }
+          return Promise.resolve({ isConfirmed: true, value: true });
+        }
+      };
+    }
+  </script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="./qrcode.min.js?v=20261130_v52_2"></script>
+  <script src="./qrcode.min.js?v=20261130_v52_3"></script>
   <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <script src="./html5-qrcode.min.js?v=20261130_v52_2"></script>
-  <link rel="stylesheet" href="./styles.css?v=20261130_v52_2" />
+  <script src="./html5-qrcode.min.js?v=20261130_v52_3"></script>
+  <link rel="stylesheet" href="./styles.css?v=20261130_v52_3" />
   <title>Rectificadora Renacer — Sistema de Taller y Producción (Job 8:7)</title>
 </head>
 <body>
@@ -96,6 +130,8 @@
               Recordar usuario en este equipo
             </label>
           </div>
+
+          <div id="login-inline-feedback" class="hidden" style="padding:10px 12px; border-radius:10px; font-size:12.5px; font-weight:700; line-height:1.4; margin-top:4px;"></div>
 
           <button type="submit" class="btn btn--gold btn--lg" style="width:100%; justify-content:center; padding:13px; font-size:15px; margin-top:6px;">
             <i class="fas fa-sign-in-alt"></i> Entrar al Sistema Renacer
@@ -290,7 +326,19 @@
 
   </div>
 
-  <script src="./app.js?v=20261130_v52_2"></script>
+  <script src="./app.js?v=20261130_v52_3"></script>
+  <script>
+    if (typeof window.handleManualLogin !== 'function') {
+      var fb = document.getElementById('login-inline-feedback');
+      if (fb) {
+        fb.style.background = 'rgba(239,68,68,0.22)';
+        fb.style.border = '1px solid rgba(239,68,68,0.65)';
+        fb.style.color = '#fecaca';
+        fb.innerHTML = 'Tu navegador requiere recargar o actualizar Google Chrome para iniciar sesión. <button type="button" onclick="location.reload(true)" style="margin-top:6px;padding:6px 10px;border-radius:8px;border:none;background:#f5df00;color:#182254;font-weight:900;cursor:pointer;display:block;">Recargar Ahora</button>';
+        fb.classList.remove('hidden');
+      }
+    }
+  </script>
 </body>
 </html>
 
