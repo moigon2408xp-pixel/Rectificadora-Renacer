@@ -68,7 +68,18 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.29.v52.1";
+const CURRENT_APP_VERSION = "2026.11.30.v52.2";
+const WARRANTY_DAYS_RENACER = 30;
+
+function addDaysToIsoDate(baseDateOrIso, days = WARRANTY_DAYS_RENACER) {
+  const iso =
+    typeof baseDateOrIso === "string"
+      ? cleanDateISO(baseDateOrIso, false)
+      : getLocalIsoDate(baseDateOrIso || new Date());
+  const d = iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(iso + "T12:00:00") : new Date();
+  d.setDate(d.getDate() + (Number(days) || 0));
+  return getLocalIsoDate(d);
+}
 
 /* ---------- Helpers Globales v49 (Saldos Iniciales, Adelantos Universales, Google Maps y Lista A->B) ---------- */
 function normalizeTextPlain(str) {
@@ -592,7 +603,7 @@ const DEFAULT_TEXT_CUSTOMIZATIONS = {
   biblical_badge: "JOB 8:7",
   pipeline_title: "Seguimiento de Órdenes y Producción (Por Código de Troquel)",
   pipeline_subtitle: "Flujo de 6 etapas del taller: 1. Recepción → 2. Diagnóstico → 3. Aprobación → 4. Servicio → 5. Calidad → 6. Entrega.",
-  reception_terms: "1. Plazo de Aprobación / Retiro: El cliente dispone de un plazo mínimo de tres (3) días para aprobar el presupuesto o retirar las piezas del taller.\n2. Custodia de Piezas: La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un (1) mes sin concretar o finalizar el trabajo.\n3. Retiro del Trabajo: El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).\n4. Ajustes por Lavado: Modificaciones de presupuesto por afectaciones detectadas tras limpieza serán notificadas previamente.",
+  reception_terms: "1. Plazo de Aprobación / Retiro: El cliente dispone de un plazo mínimo de tres (3) días para aprobar el presupuesto o retirar las piezas del taller.\n2. Custodia de Piezas: La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un (1) mes sin concretar o finalizar el trabajo.\n3. Retiro del Trabajo: El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).\n4. Ajustes por Lavado: Modificaciones de presupuesto por afectaciones detectadas tras limpieza serán notificadas previamente.\n5. Garantía de Servicio: Todos nuestros trabajos cuentan con garantía oficial de un (1) mes (30 días) a partir de la entrega del motor o pieza al cliente (no cubre recalentamiento posterior ni mala instalación).",
   ar_title: "Control General de Cuentas por Cobrar",
   attendance_notice: "Horario oficial del taller: 9:00 AM a 6:00 PM (1 hora de almuerzo). Entrada puntual hasta las 9:15 AM; después de esa hora se marca Tardanza.",
   payroll_notice: "Semana laboral de Lunes a Domingo. Corte y liquidación los días Domingo."
@@ -614,6 +625,13 @@ function getCustomText(key, defaultVal) {
     // Migrar automáticamente el aviso viejo de 8:15 AM al nuevo horario oficial 9:00 AM - 6:00 PM
     if (key === "attendance_notice" && val.includes("8:15 AM")) {
       return DEFAULT_TEXT_CUSTOMIZATIONS.attendance_notice;
+    }
+    // Migrar automáticamente términos de recepción antiguos que aún mencionaban 1 año / 365 días o sin cláusula de garantía 30 días
+    if (key === "reception_terms") {
+      const low = val.toLowerCase();
+      if (low.includes("365") || low.includes("1 año") || low.includes("un año") || (low.includes("4. ajustes por lavado") && !low.includes("garant"))) {
+        return DEFAULT_TEXT_CUSTOMIZATIONS.reception_terms;
+      }
     }
     return val;
   }
@@ -1609,12 +1627,36 @@ function normalizeDatabaseSchema(d) {
 
   d.ordenes.forEach((o) => {
     o.fecha_ingreso = cleanDateISO(o.fecha_ingreso, true);
-    // La Garantía de 1 Año Renacer se activa exclusivamente al Entregar y Archivar (estado 'archivado')
-    if (o.estado_actual === "archivado" && !o.fecha_garantia_hasta) {
-      const baseDate = o.fecha_entrega
-        ? new Date(o.fecha_entrega)
-        : (o.fecha_archivado ? new Date(o.fecha_archivado) : new Date());
-      o.fecha_garantia_hasta = getLocalIsoDate(new Date(baseDate.getTime() + 365 * 24 * 60 * 60 * 1000));
+    // La Garantía Oficial Renacer (1 mes / 30 días — v52.2) se activa exclusivamente al Entregar y Archivar (estado 'archivado')
+    if (o.estado_actual === "archivado") {
+      let baseExitIso = cleanDateISO(o.fecha_entrega || o.fecha_archivado || "", false);
+      const oldGarIso = cleanDateISO(o.fecha_garantia_hasta || "", false);
+      if (!baseExitIso && oldGarIso && /^\d{4}-\d{2}-\d{2}$/.test(oldGarIso)) {
+        const ingIso = cleanDateISO(o.fecha_ingreso || "", false);
+        const diffFromIng = ingIso
+          ? Math.round((Date.parse(oldGarIso + "T12:00:00") - Date.parse(ingIso + "T12:00:00")) / 86400000)
+          : 365;
+        if (diffFromIng > 100) {
+          const prevY = Number(oldGarIso.slice(0, 4)) - 1;
+          baseExitIso = `${prevY}${oldGarIso.slice(4)}`;
+        } else {
+          baseExitIso = addDaysToIsoDate(oldGarIso, -WARRANTY_DAYS_RENACER);
+        }
+        o.fecha_entrega = baseExitIso;
+      }
+      if (!baseExitIso) {
+        baseExitIso = cleanDateISO(o.ultima_actualizacion || o.fecha_ingreso || getLocalIsoDate(), false) || getLocalIsoDate();
+      }
+      const expected30d = addDaysToIsoDate(baseExitIso, WARRANTY_DAYS_RENACER);
+      if (!oldGarIso) {
+        o.fecha_garantia_hasta = expected30d;
+      } else {
+        const curSpanDays = Math.round((Date.parse(oldGarIso + "T12:00:00") - Date.parse(baseExitIso + "T12:00:00")) / 86400000);
+        // Reajustar órdenes ya archivadas bajo la política anterior de 1 año (365 días) -> nueva política de 1 mes (30 días)
+        if (curSpanDays > 35) {
+          o.fecha_garantia_hasta = expected30d;
+        }
+      }
     }
     if (o.repuestos_comprados_taller === undefined) o.repuestos_comprados_taller = false;
     if (!Array.isArray(o.items_repuestos)) o.items_repuestos = [];
@@ -9942,8 +9984,15 @@ function getOrderExitDateIso(order) {
   if (order.estado_actual === "archivado") {
     const garIso = cleanDateISO(order.fecha_garantia_hasta || "", false);
     if (garIso && /^\d{4}-\d{2}-\d{2}$/.test(garIso)) {
-      const prevYear = Number(garIso.slice(0, 4)) - 1;
-      return `${prevYear}${garIso.slice(4)}`;
+      const entIso = cleanDateISO(order.fecha_ingreso || "", false);
+      const diffFromEnt = entIso
+        ? Math.round((Date.parse(garIso + "T12:00:00") - Date.parse(entIso + "T12:00:00")) / 86400000)
+        : 365;
+      if (diffFromEnt > 100) {
+        const prevYear = Number(garIso.slice(0, 4)) - 1;
+        return `${prevYear}${garIso.slice(4)}`;
+      }
+      return addDaysToIsoDate(garIso, -WARRANTY_DAYS_RENACER);
     }
     return cleanDateISO(order.ultima_actualizacion || order.fecha_ingreso || "", false);
   }
@@ -10736,7 +10785,7 @@ function renderOrderCardTelegramStyle(order) {
     primaryActionBtn = `
       <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
         ${Number(order.saldo_pendiente) <= 0 ? `<span class="state-badge state-badge--done" style="font-size:11px; padding:6px 10px;"><i class="fas fa-check"></i> 100% Pagada</span>` : ""}
-        <button type="button" class="btn btn--gold" onclick="openDeliverAndArchiveModal('${order.id_orden}')" title="Confirmar entrega física al cliente, finiquitar saldo si existe y activar garantía de 1 año">
+        <button type="button" class="btn btn--gold" onclick="openDeliverAndArchiveModal('${order.id_orden}')" title="Confirmar entrega física al cliente, finiquitar saldo si existe y activar garantía de 1 mes (30 días)">
           <i class="fas fa-handshake"></i> Entregar y Archivar
         </button>
       </div>
@@ -10755,7 +10804,7 @@ function renderOrderCardTelegramStyle(order) {
       primaryActionBtn = `
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <span class="state-badge state-badge--archive"><i class="fas fa-box-archive"></i> Archivada</span>
-          <button type="button" class="btn btn--warning" onclick="openWarrantyClaimModal('${order.id_orden}')" title="Reingresar pieza bajo garantía de 1 año">
+          <button type="button" class="btn btn--warning" onclick="openWarrantyClaimModal('${order.id_orden}')" title="Reingresar pieza bajo garantía de 1 mes (30 días)">
             <i class="fas fa-shield-halved"></i> Activar Garantía
           </button>
         </div>
@@ -10835,7 +10884,7 @@ function renderOrderCardTelegramStyle(order) {
               const isValid = diffDays > 0;
               return `<div class="warranty-badge ${isValid ? "warranty-badge--valid" : "warranty-badge--expired"}">
                 <i class="fas fa-shield-halved"></i>
-                <span><strong>Garantía de 1 Año Renacer:</strong> ${isValid ? diffDays + " días restantes" : "Vencida"} (Vence: ${formatDateHuman(order.fecha_garantia_hasta, false)})</span>
+                <span><strong>Garantía de 1 Mes (30 Días) Renacer:</strong> ${isValid ? diffDays + " días restantes" : "Vencida"} (Vence: ${formatDateHuman(order.fecha_garantia_hasta, false)})</span>
               </div>`;
             })()
           : ""
@@ -11720,7 +11769,7 @@ function validateAndCollectMultiPayments(expectedTotal, options = {}) {
      comprobante (soporta Partida Doble) o excepción autorizada de Crédito Aliado.
    - Habilitado para Gerencia, Administración y Recepción.
    - Al confirmar la entrega física: archiva la orden, bloquea la factura y
-     activa a partir de hoy la Garantía de 1 Año Renacer (365 días).
+     activa a partir de hoy la Garantía Oficial Renacer de 1 Mes (30 días).
    ============================================================================ */
 let tempDeliverOrderId = null;
 let tempDeliverProductPhoto = "";
@@ -11772,9 +11821,7 @@ function openDeliverAndArchiveModal(orderId) {
   const isAlreadyCreditAuthorized = Boolean(order.excepcion_taller_aliado || order.tipo_condicion_pago === "credito");
   const saldo = Math.max(0, Number(Number(order.saldo_pendiente || 0).toFixed(2)));
   const tasaBcv = Number(db.config?.tasaBcv) || 45.80;
-  const oneYearLater = new Date();
-  oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
-  const warrantyEndIso = oneYearLater.toISOString().slice(0, 10);
+  const warrantyEndIso = addDaysToIsoDate(new Date(), WARRANTY_DAYS_RENACER);
 
   if (saldo > 0) {
     initMultiPaymentState({
@@ -11877,10 +11924,10 @@ function openDeliverAndArchiveModal(orderId) {
 
       <div style="background:rgba(22,163,74,0.1); border:1px solid rgba(34,197,94,0.55); border-radius:12px; padding:12px 14px;">
         <div style="font-weight:900; font-size:13px; color:#22c55e; display:flex; align-items:center; gap:8px;">
-          <i class="fas fa-shield-halved"></i> Activación Oficial de Garantía de 1 Año Renacer (365 Días)
+          <i class="fas fa-shield-halved"></i> Activación Oficial de Garantía de 1 Mes Renacer (30 Días)
         </div>
         <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">
-          Al confirmar <strong>Entregar y Archivar</strong>, la orden pasará a <strong>Archivados &amp; Garantía</strong>, su factura quedará cerrada definitivamente y la garantía de 1 año comenzará a correr a partir de hoy (vence el <strong>${formatDateHuman(warrantyEndIso, false)}</strong>).
+          Al confirmar <strong>Entregar y Archivar</strong>, la orden pasará a <strong>Archivados &amp; Garantía</strong>, su factura quedará cerrada definitivamente y la garantía de 1 mes (30 días) comenzará a correr a partir de hoy (vence el <strong>${formatDateHuman(warrantyEndIso, false)}</strong>).
         </div>
       </div>
     `,
@@ -11984,10 +12031,8 @@ function confirmDeliverAndArchiveOrder(orderId) {
   // Guardar la foto obligatoria del producto final entregado
   order.foto_entrega_final = tempDeliverProductPhoto;
 
-  // Transición oficial a Archivados & Garantía + Activación de Garantía de 1 Año a partir de HOY
-  const oneYearLater = new Date(now.getTime());
-  oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
-  const warrantyEndIso = getLocalIsoDate(oneYearLater);
+  // Transición oficial a Archivados & Garantía + Activación de Garantía de 1 Mes (30 días) a partir de HOY
+  const warrantyEndIso = addDaysToIsoDate(todayIso, WARRANTY_DAYS_RENACER);
 
   order.estado_actual = "archivado";
   order.subestado_ejecucion = "terminado";
@@ -12013,14 +12058,14 @@ function confirmDeliverAndArchiveOrder(orderId) {
     autor_nombre: currentUser ? currentUser.nombre : "Gerencia",
     autor_rol: currentUser ? currentUser.rol_label : "Gerencia",
     tipo_evento: "entrega",
-    mensaje: `Orden ENTREGADA Y ARCHIVADA con foto del producto final por ${currentUser ? currentUser.nombre : "Gerencia"}. ${paySummary} Garantía de 1 Año Renacer activada hasta ${warrantyEndIso}.`,
+    mensaje: `Orden ENTREGADA Y ARCHIVADA con foto del producto final por ${currentUser ? currentUser.nombre : "Gerencia"}. ${paySummary} Garantía de 1 Mes (30 días) Renacer activada hasta ${warrantyEndIso}.`,
     foto_adjunta_url: tempDeliverProductPhoto,
     fecha_hora: nowStr
   });
 
   sendPushNotification(
     "Pieza Entregada y Garantía Activada",
-    `Troquel #${order.codigo_troquel} (${order.nombre_cliente}) archivado con foto final. Garantía de 1 año vigente hasta ${warrantyEndIso}.`,
+    `Troquel #${order.codigo_troquel} (${order.nombre_cliente}) archivado con foto final. Garantía de 1 mes (30 días) vigente hasta ${warrantyEndIso}.`,
     "ordenes"
   );
 
@@ -13986,6 +14031,7 @@ function openNewOrderModal() {
             <div><strong>2. Custodia de Piezas:</strong> La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un (1) mes sin concretar o finalizar el trabajo.</div>
             <div><strong>3. Retiro del Trabajo:</strong> El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).</div>
             <div><strong>4. Ajustes por Limpieza:</strong> Existe la posibilidad de modificaciones del presupuesto debido a afectaciones adicionales encontradas en el proceso de limpieza o descarbonizado; el cliente será informado previamente.</div>
+            <div><strong>5. Garantía de Servicio:</strong> Garantía oficial de un (1) mes (30 días) a partir de la entrega del motor o pieza al cliente sobre los trabajos de rectificación realizados (no cubre recalentamiento posterior ni mala instalación).</div>
           </div>
         </div>
       </form>
@@ -15336,6 +15382,9 @@ function openSubtaskAssignmentModal(orderId, directAdvance = false) {
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             ${autoDeployBtnHtml}
             ${quickAssignButtons}
+            <button type="button" class="btn btn--ghost btn--xs" style="border-color:rgba(239,68,68,0.45); color:#f87171; font-weight:800;" onclick="unassignAllSubtasksInModal('${order.id_orden}')" title="Quitar el técnico asignado a todos los trabajos pendientes (quedan en Por asignar)">
+              <i class="fas fa-user-slash"></i> Desasignar Todo
+            </button>
             <button type="button" class="btn btn--gold btn--xs" onclick="addSubtaskDirectInAssignmentModal('${order.id_orden}')">
               <i class="fas fa-plus"></i> Trabajo Libre
             </button>
@@ -15376,16 +15425,56 @@ function openSubtaskAssignmentModal(orderId, directAdvance = false) {
 
       <!-- Totalización Automática en Tiempo Real por Técnico -->
       <div id="live-assignment-totals-box" style="margin-top:2px;"></div>
+
+      ${!["archivado", "anulado"].includes(order.estado_actual) ? `
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:8px; padding:10px 12px; border-radius:10px; background:var(--bg-input); border:1px solid var(--border-subtle);">
+        <div style="font-size:11.5px; color:var(--text-muted); flex:1; min-width:200px;">
+          <strong style="color:var(--text-main);"><i class="fas fa-route"></i> Etapa de la orden al guardar:</strong>
+          Puedes dejar trabajos en <em>"Por asignar"</em>, quitar todos, o devolver la orden a Recepción / Diagnóstico / Aprobación si aún no entra a taller.
+        </div>
+        <select id="assign-modal-target-stage" style="padding:6px 10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-card); color:var(--text-main); font-size:12px; font-weight:800;">
+          <option value="auto" selected>Automático (según asignación)</option>
+          <option value="diagnostico_presupuesto">1. Recepción (Devolver)</option>
+          <option value="diagnostico">2. Diagnóstico (Devolver)</option>
+          <option value="aprobacion">3. Aprobación (Devolver)</option>
+          <option value="servicio">4. Servicio (Mantener en taller)</option>
+        </select>
+      </div>
+      ` : ""}
     `,
     footer: `
       <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
       <button type="button" class="btn btn--gold btn--lg" onclick="confirmSubtaskAssignments('${order.id_orden}')">
-        <i class="fas ${["servicio", "calidad", "control_calidad", "entrega", "entregado", "archivado"].includes(order.estado_actual) ? 'fa-save' : 'fa-play-circle'}"></i> ${["servicio", "calidad", "control_calidad", "entrega", "entregado", "archivado"].includes(order.estado_actual) ? 'Guardar Cambios de Destajo' : 'Confirmar Destajo y Pasar a 4. Servicio'}
+        <i class="fas fa-save"></i> Guardar Cambios de Destajo
       </button>
     `
   });
 
   renderAssignmentModalRows(order.id_orden);
+}
+
+function unassignAllSubtasksInModal(targetOrderId) {
+  if (!tempAssignmentState || tempAssignmentState.orderId !== targetOrderId) return;
+  captureCurrentAssignmentModalEdits(targetOrderId);
+  let count = 0;
+  (tempAssignmentState.subtasks || []).forEach((s) => {
+    if (s.comision_pagada) return;
+    s.tecnico_id = null;
+    s.nombre_tecnico = "Sin asignar";
+    s.es_outsourcing = Boolean(s.es_repuesto_externo);
+    if (s.estado_subtarea !== "terminado") {
+      s.estado_subtarea = "pendiente";
+      s.inicio_activo_ts = null;
+    }
+    count++;
+  });
+  renderAssignmentModalRows(targetOrderId);
+  showToast(
+    count > 0
+      ? `${count} trabajo(s) pasados a "Por asignar". Pulsa "Guardar Cambios de Destajo" para aplicar.`
+      : "No hay trabajos editables para desasignar.",
+    "info"
+  );
 }
 
 function recalcSubtaskRowUnitTotal(subtaskId, orderId) {
@@ -15904,8 +15993,9 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
       : db.subtareas.filter((s) => s.orden_id === orderId);
 
   // VERIFICACIÓN INTELIGENTE LISTA A -> LISTA B (v49):
-  // Permite confirmar si todos los sub-trabajos aplican o quitar/agregar con 1 clic antes de asignar
-  if (!skipVerification && typeof Swal !== "undefined" && typeof Swal.fire === "function" && draftSubs.length > 0) {
+  // Solo se muestra cuando hay al menos un técnico asignado (jamás interrumpe al desasignar o vaciar la matriz)
+  const hasAnyAssignedDraft = draftSubs.some((s) => Boolean(s && s.tecnico_id));
+  if (!skipVerification && hasAnyAssignedDraft && typeof Swal !== "undefined" && typeof Swal.fire === "function" && draftSubs.length > 0) {
     const expectedListaB = getExpectedListaBForOrder(order);
     const currentNorms = new Set(draftSubs.map((s) => normalizeTextPlain(s.descripcion_servicio)));
     const missingExpected = expectedListaB.filter((e) => !currentNorms.has(normalizeTextPlain(e.work.nombre)));
@@ -16043,39 +16133,37 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
     }
   }
 
-  if (draftSubs.length === 0 || assignedCount === 0) {
-    const msg =
-      draftSubs.length === 0
-        ? "Agrega al menos un trabajo de destajo desde el buscador de Lista B o el botón '+ Trabajo Libre' antes de confirmar."
-        : `Tienes <strong>${draftSubs.length} trabajo(s)</strong> en la tabla, pero ninguno tiene un técnico seleccionado en la columna <strong>"Técnico / Taller Asignado"</strong>.<br/><br/>Selecciona un técnico en el desplegable (o pulsa <strong>"Asignar Todo a ..."</strong>) y vuelve a confirmar.`;
-    Swal.fire({
-      icon: "warning",
-      title: draftSubs.length === 0 ? "Falta agregar trabajos de destajo" : "Falta asignar un técnico",
-      html: msg,
-      confirmButtonText: "Entendido, asignar ahora",
-      confirmButtonColor: "#f5c400"
-    });
-    showToast("Agrega al menos un trabajo de destajo y asígnalo a un técnico antes de confirmar.", "warning");
-    return;
-  }
-
-  // Comprometer el borrador de forma atómica dentro de db.subtareas
+  // v52.2: Gerencia puede guardar libremente con 0 trabajos o con trabajos en "Por asignar" (sin bloqueos)
+  // para retirar tareas del tablero de un técnico o dejar la orden lista para asignar después.
   db.subtareas = (db.subtareas || []).filter((s) => s.orden_id !== orderId).concat(draftSubs);
 
   // PRESERVAR intacto el total facturado al cliente (solo recalculado desde Lista A + repuestos)
   recalcOrderTotalsFromClientServices(order);
 
-  // v51 AUTO-RETORNO INTELIGENTE A 4. SERVICIO:
-  // Si la orden estaba en 5. Calidad o 6. En Entrega y quedaron tareas pendientes o por asignar en la Matriz,
-  // regresa automáticamente a 4. Servicio SIN marcar falso rechazo rojo de calidad.
+  // Gestión inteligente de etapa (v51 + v52.2):
+  // - Si Gerencia eligió una etapa explícita (1. Recepción, 2. Diagnóstico, 3. Aprobación, 4. Servicio), se aplica directo.
+  // - En modo Automático: si había orden en 5. Calidad / 6. Entrega y quedaron pendientes/sin asignar/vacías -> regresa a 4. Servicio.
+  // - Si estaba en 1–3 y ahora tiene >=1 técnico asignado -> avanza a 4. Servicio. Si quedaron 0 asignados -> conserva su etapa actual.
   const nowTs = Date.now();
   const prevStageBeforeMatrix = order.estado_actual;
   const isQcOrDelivery = ["calidad", "control_calidad", "entrega", "entregado"].includes(prevStageBeforeMatrix);
   const isArchivedOrCancelled = ["archivado", "anulado"].includes(prevStageBeforeMatrix);
+  const targetStageSel = String(document.getElementById("assign-modal-target-stage")?.value || "auto");
   const hasPendingOrUnassigned = !canOrderAutoAdvanceToQuality(order, draftSubs);
   let returnedToServiceFromLate = false;
+  let explicitStageApplied = false;
 
-  if (isQcOrDelivery && hasPendingOrUnassigned) {
+  if (!isArchivedOrCancelled && targetStageSel && targetStageSel !== "auto") {
+    order.estado_actual = targetStageSel;
+    order.subestado_ejecucion = "pendiente";
+    order.qc_aprobado = false;
+    order.devuelto_calidad = false;
+    order.motivo_rechazo_qc = "";
+    order.factura_bloqueada = false;
+    order.stage_updated_at = nowTs;
+    order.updated_at = nowTs;
+    explicitStageApplied = true;
+  } else if (isQcOrDelivery && hasPendingOrUnassigned) {
     order.estado_actual = "servicio";
     order.subestado_ejecucion = "pendiente";
     order.qc_aprobado = false;
@@ -16084,9 +16172,18 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
     order.stage_updated_at = nowTs;
     order.updated_at = nowTs;
     returnedToServiceFromLate = true;
-  } else if (!isQcOrDelivery && !isArchivedOrCancelled && order.estado_actual !== "servicio" && order.estado_actual !== "asignacion_ejecucion" && order.estado_actual !== "terminado") {
+  } else if (
+    assignedCount > 0 &&
+    !isQcOrDelivery &&
+    !isArchivedOrCancelled &&
+    order.estado_actual !== "servicio" &&
+    order.estado_actual !== "asignacion_ejecucion" &&
+    order.estado_actual !== "terminado"
+  ) {
     order.estado_actual = "servicio";
     order.stage_updated_at = nowTs;
+    order.updated_at = nowTs;
+  } else {
     order.updated_at = nowTs;
   }
 
@@ -16102,8 +16199,14 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
     autor_nombre: currentUser.nombre,
     autor_rol: currentUser.rol_label,
     tipo_evento: "asignacion",
-    mensaje: returnedToServiceFromLate
+    mensaje: explicitStageApplied
+      ? `Matriz actualizada por ${currentUser.nombre} (${draftSubs.length} trabajo/s, ${assignedCount} asignado/s). Etapa cambiada a ${formatStageName(order.estado_actual)}.`
+      : returnedToServiceFromLate
       ? `Matriz actualizada por ${currentUser.nombre} con ${pendingWorkCount} trabajo(s) pendiente(s) o por asignar. Orden regresada automáticamente desde ${formatStageName(prevStageBeforeMatrix)} a 4. Servicio hasta completar todos los trabajos.`
+      : draftSubs.length === 0
+      ? `Matriz de destajo vaciada por ${currentUser.nombre} (0 trabajos asignados, orden en ${formatStageName(order.estado_actual)}).`
+      : assignedCount === 0
+      ? `Trabajos de destajo guardados sin técnico asignado ("Por asignar") por ${currentUser.nombre} (${draftSubs.length} trabajo/s retirados de tableros, etapa ${formatStageName(order.estado_actual)}).`
       : (isQcOrDelivery || isArchivedOrCancelled)
       ? `Matriz de subtareas actualizada por ${currentUser.nombre} (${draftSubs.length} trabajo/s, conservando etapa ${formatStageName(order.estado_actual)}).`
       : `Matriz de asignación confirmada por ${currentUser.nombre} (${draftSubs.length} trabajo/s, ${assignedCount} asignado/s${unassignedCount > 0 ? `, ${unassignedCount} por asignar después — orden anclada en 4. Servicio` : ""}). Orden en etapa 4. Servicio.`,
@@ -16115,8 +16218,14 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   closeModal();
   renderApp();
   showToast(
-    returnedToServiceFromLate
+    explicitStageApplied
+      ? `Troquel #${order.codigo_troquel} guardado en ${formatStageName(order.estado_actual)} (${assignedCount} asignado/s, ${unassignedCount} por asignar).`
+      : returnedToServiceFromLate
       ? `Troquel #${order.codigo_troquel} regresó automáticamente a 4. Servicio (${pendingWorkCount} trabajo/s pendiente/s o por asignar).`
+      : draftSubs.length === 0
+      ? `Troquel #${order.codigo_troquel}: trabajos de destajo retirados (0 asignados).`
+      : assignedCount === 0
+      ? `Troquel #${order.codigo_troquel}: ${draftSubs.length} trabajo(s) guardados en "Por asignar" (retirados de tableros de técnicos).`
       : unassignedCount > 0
       ? `Troquel #${order.codigo_troquel}: ${assignedCount} tarea(s) asignadas y ${unassignedCount} por asignar después. La orden quedará anclada en 4. Servicio hasta completar todas.`
       : `Troquel #${order.codigo_troquel}: ${draftSubs.length} trabajo(s) guardados y visibles en el panel de los técnicos.`,
@@ -16798,10 +16907,10 @@ function openQualityAndDeliveryModal(orderId) {
 
       <div style="background:rgba(245,223,0,0.08); border:1px solid rgba(245,223,0,0.4); border-radius:12px; padding:12px 14px; margin-top:12px;">
         <div style="font-weight:800; font-size:12.5px; color:var(--renacer-gold); display:flex; align-items:center; gap:8px;">
-          <i class="fas fa-shield-halved"></i> Garantía de 1 Año Renacer (Se activa al retiro físico)
+          <i class="fas fa-shield-halved"></i> Garantía de 1 Mes (30 Días) Renacer (Se activa al retiro físico)
         </div>
         <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">
-          Mientras la pieza permanezca en <strong>6. En Entrega</strong> esperando retiro del cliente, la garantía aún no corre. Se activará automáticamente por 365 días cuando pulses <strong>Entregar y Archivar</strong>.
+          Mientras la pieza permanezca en <strong>6. En Entrega</strong> esperando retiro del cliente, la garantía aún no corre. Se activará automáticamente por 30 días (1 mes) cuando pulses <strong>Entregar y Archivar</strong>.
         </div>
       </div>
     `,
@@ -16960,6 +17069,7 @@ function buildWhatsAppBudgetPlainText(order) {
     `2. La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un mes sin concretar o finalizar el trabajo.\n` +
     `3. El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).\n` +
     `4. Existe la posibilidad de modificaciones del presupuesto debido a afectaciones adicionales encontradas en el proceso de limpieza; el cliente será informado previamente.\n` +
+    `5. Todos nuestros trabajos cuentan con garantía oficial de un (1) mes (30 días) a partir de la entrega al cliente (no cubre recalentamiento posterior ni mala instalación).\n` +
     `━━━━━━━━━━━━━━━━━━━━━━\n` +
     `_Conserve su Número de Orden (#${order.codigo_troquel}) para cualquier consulta o retiro._`
   );
@@ -17202,6 +17312,7 @@ function buildWhatsAppTermsOnlyPlainText(order) {
     `2. *Custodia de Piezas:* La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un (1) mes sin concretar o finalizar el trabajo.\n` +
     `3. *Retiro del Trabajo:* El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).\n` +
     `4. *Ajustes por Lavado y Limpieza:* Existe la posibilidad de modificaciones del presupuesto debido a afectaciones adicionales encontradas en el proceso de limpieza y desengrase químico; el cliente será informado previamente antes de ejecutar cualquier trabajo extra.\n` +
+    `5. *Garantía de Servicio:* Garantía oficial de un (1) mes (30 días) a partir de la entrega del motor o pieza al cliente sobre los trabajos realizados (no cubre recalentamiento posterior ni mala instalación).\n` +
     `━━━━━━━━━━━━━━━━━━━━━━\n` +
     `*Próximo Paso:* Nuestro personal técnico evaluará las tolerancias de su pieza y en breve le enviaremos el presupuesto formal detallado renglón por renglón para su aprobación.\n\n` +
     `_Conserve su Número de Orden (#${troquel}) para cualquier consulta._\n` +
@@ -17586,6 +17697,7 @@ function printOrderReceptionTicket(orderId) {
         <strong>2.</strong> La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un (1) mes sin concretar o finalizar el trabajo.<br>
         <strong>3.</strong> El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).<br>
         <strong>4.</strong> Existe la posibilidad de modificaciones del presupuesto debido a afectaciones adicionales encontradas en el proceso de limpieza o descarbonizado; el cliente será informado previamente.<br>
+        <strong>5.</strong> Garantía oficial de 1 mes (30 días) a partir de la entrega sobre los trabajos de rectificación realizados.<br>
       </div>
 
       <div class="signature-row">
@@ -27639,7 +27751,7 @@ function openEditCompleteOrderModal(orderId) {
                 <option value="servicio" ${order.estado_actual === "servicio" || order.estado_actual === "asignacion_ejecucion" ? "selected" : ""}>4. En Servicio Técnico (Mecanizado)</option>
                 <option value="calidad" ${order.estado_actual === "calidad" || order.estado_actual === "control_calidad" ? "selected" : ""}>5. Control de Calidad</option>
                 <option value="entrega" ${order.estado_actual === "entrega" || order.estado_actual === "entregado" ? "selected" : ""}>6. Entrega y Liquidación</option>
-                <option value="archivado" ${order.estado_actual === "archivado" ? "selected" : ""}>Archivada (Histórico / Garantía 1 Año)</option>
+                <option value="archivado" ${order.estado_actual === "archivado" ? "selected" : ""}>Archivada (Histórico / Garantía 1 Mes - 30 Días)</option>
               </select>
             </div>
             <div class="form-field">
@@ -28228,10 +28340,14 @@ function saveEditedCompleteOrder(orderId) {
     order.factura_bloqueada = true;
     if (!order.fecha_entrega) order.fecha_entrega = getLocalIsoDate();
     if (!order.fecha_garantia_hasta) {
-      const gDate = new Date();
-      gDate.setFullYear(gDate.getFullYear() + 1);
-      order.fecha_garantia_hasta = getLocalIsoDate(gDate);
+      order.fecha_garantia_hasta = addDaysToIsoDate(order.fecha_entrega, WARRANTY_DAYS_RENACER);
     }
+  } else if (["recepcion", "diagnostico_presupuesto", "diagnostico", "aprobacion", "esperando_aprobacion_abono"].includes(estado)) {
+    order.factura_bloqueada = false;
+    order.qc_aprobado = false;
+    order.devuelto_calidad = false;
+    order.motivo_rechazo_qc = "";
+    order.subestado_ejecucion = "pendiente";
   } else if (estado === "entrega" || estado === "entregado") {
     order.factura_bloqueada = false;
   }
@@ -29349,7 +29465,7 @@ function buildOrderPrintableBodySection(order) {
       <div class="policies-box">
         <strong style="text-transform:uppercase; color:#b45309;">Políticas Oficiales y Términos de Garantía Renacer:</strong>
         <ol style="margin:4px 0 0 18px; padding:0;">
-          <li><strong>Garantía Oficial de 1 Año:</strong> Garantía de 365 días sobre tolerancias de rectificación y cepillado (no cubre recalentamiento severo posterior por falta de refrigerante).</li>
+          <li><strong>Garantía Oficial de 1 Mes (30 Días):</strong> Garantía de 30 días a partir de la entrega sobre tolerancias de rectificación y cepillado (no cubre recalentamiento severo posterior por falta de refrigerante ni mala instalación).</li>
           <li><strong>Plazo de Aprobación:</strong> El cliente dispone de un plazo mínimo de 3 días para aprobar presupuesto o retirar piezas.</li>
           <li><strong>Custodia y Retiro:</strong> La rectificadora no asume responsabilidad por piezas tras 30 días sin concretar trabajo. Retiro exclusivo previa liquidación del 100%.</li>
           <li><strong>Ajustes por Limpieza:</strong> Daños o fisuras internas descubiertas durante el baño químico serán notificadas de inmediato.</li>
