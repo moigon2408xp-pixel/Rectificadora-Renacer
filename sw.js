@@ -1,4 +1,4 @@
-const CACHE_NAME = 'renacer-taller-v52-3';
+const CACHE_NAME = 'renacer-taller-v52-4';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -45,16 +45,32 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Estrategia Network-First con revalidación y respaldo en caché para reflejar cambios inmediatamente
+  // Estrategia Network-First con tiempo límite (6s) y respaldo en caché para reflejar cambios sin colgar en redes lentas
   event.respondWith(
-    fetch(req, { cache: 'no-cache' })
-      .then((res) => {
-        if (res && res.status === 200 && res.type === 'basic') {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-        }
-        return res;
-      })
-      .catch(() => caches.match(req))
+    (function () {
+      var networkPromise = fetch(req, { cache: 'no-cache' })
+        .then(function (res) {
+          if (res && res.status === 200 && res.type === 'basic') {
+            var clone = res.clone();
+            caches.open(CACHE_NAME).then(function (cache) { cache.put(req, clone); });
+          }
+          return res;
+        });
+
+      var timeoutFallback = new Promise(function (resolve, reject) {
+        setTimeout(function () {
+          caches.match(req).then(function (cached) {
+            if (cached) resolve(cached);
+            else reject(new Error('network_timeout_no_cache'));
+          });
+        }, 6000);
+      });
+
+      return Promise.race([networkPromise, timeoutFallback]).catch(function () {
+        return networkPromise.catch(function () {
+          return caches.match(req);
+        });
+      });
+    })()
   );
 });
