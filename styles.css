@@ -2699,6 +2699,36 @@ body {
 .order-clean-pill-btn--danger {
   color: #f87171 !important;
 }
+.order-clean-pill-btn--tech-notes {
+  padding: 3px 8px;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 900;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+.order-clean-pill-btn--tech-notes.is-active {
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.55);
+}
+[data-theme="light"] .order-clean-pill-btn--tech-notes {
+  background: #ffffff;
+  color: #334155;
+  border: 1px solid #94a3b8;
+}
+[data-theme="light"] .order-clean-pill-btn--tech-notes:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+  border-color: #64748b;
+}
+[data-theme="light"] .order-clean-pill-btn--tech-notes.is-active {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0369a1;
+  border-color: rgba(2, 132, 199, 0.55);
+}
 
 /* Cabecera Limpia de Tarjeta de Orden (Sin texto superpuesto) */
 .clean-card-top-bar {
@@ -3939,25 +3969,40 @@ body {
 }
 
 .stage-pill-reset {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
+  gap: 6px;
+  width: auto;
+  height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
   border: 1.5px solid var(--border-color);
   background: var(--bg-card);
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 12px;
+  font-weight: 800;
   cursor: pointer;
   transition: all 0.2s;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .stage-pill-reset:hover {
   background: rgba(239, 68, 68, 0.15);
   border-color: #ef4444;
   color: #ef4444;
+}
+
+.stage-pill-reset.active {
+  background: rgba(245, 196, 0, 0.18);
+  border-color: var(--renacer-gold, #f5c400);
+  color: var(--gold-readable, #f5c400);
+}
+[data-theme="light"] .stage-pill-reset.active {
+  background: #182254;
+  border-color: #182254;
+  color: #f5df00;
 }
 
 /* RESPONSIVE MÓVIL Y TABLET */
@@ -5418,6 +5463,27 @@ body {
 
 .btn-troquel-clickable:active {
   transform: scale(0.97);
+}
+
+[data-theme="light"] .btn-troquel-clickable {
+  background: #fef3c7;
+  color: #78350f !important;
+  border: 1.5px solid #d97706;
+}
+[data-theme="light"] .btn-troquel-clickable:hover {
+  background: #f5c400;
+  color: #0c122c !important;
+  border-color: #b45309;
+}
+[data-theme="light"] .clean-card-top-bar .btn-troquel-clickable {
+  background: rgba(245, 196, 0, 0.16);
+  color: #fde047 !important;
+  border: 1px solid rgba(245, 196, 0, 0.55);
+}
+[data-theme="light"] .clean-card-top-bar .btn-troquel-clickable:hover {
+  background: #f5c400;
+  color: #0c122c !important;
+  border-color: #f5c400;
 }
 
 /* Resaltado interactivo de tarjeta al saltar desde Ficha/Troquel */
@@ -7311,11 +7377,6 @@ html[data-theme="light"] .worker-inline-photo-chip {
     border-radius: 12px !important;
     font-size: 11px !important;
     gap: 6px;
-  }
-  .renacer-filter-pill-bar .stage-pill-reset::after {
-    content: "Ver Todas";
-    font-weight: 800;
-    text-transform: uppercase;
   }
 }
 
