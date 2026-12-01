@@ -34,6 +34,7 @@ const SESSION_KEY = "RECTIFICADORA_RENACER_SESSION_V6";
 const DIRTY_FLAG_KEY = "RECTIFICADORA_RENACER_DIRTY_V8";
 const CLOUD_REV_KEY = "RECTIFICADORA_RENACER_CLOUD_REV_V8";
 const SYNC_BASE_DIGESTS_KEY = "RECTIFICADORA_RENACER_SYNC_BASE_V1";
+const DELETE_TOMBSTONES_KEY = "RECTIFICADORA_RENACER_DEL_TOMBSTONES_V1";
 const LOCAL_BACKUPS_KEY = "RECTIFICADORA_RENACER_LOCAL_BACKUPS_V8";
 const CATALOGS_VAULT_KEY = "RECTIFICADORA_RENACER_CATALOGS_VAULT_V1";
 const BITACORA_READS_KEY = "RECTIFICADORA_RENACER_BITACORA_READS_V1";
@@ -64,6 +65,17 @@ let lastSyncedRecordDigests = (function () {
     return {};
   }
 })();
+let inFlightCloudPullPromise = null;
+let lastCloudPullWasSuccess = false;
+let activeModalKind = "";
+let kioskTimerInterval = null;
+let kioskLivePollInterval = null;
+let html5QrCodeScannerInstance = null;
+let qrAttendanceScanLocked = false;
+
+function setActiveModalKind(kind) {
+  activeModalKind = String(kind || "");
+}
 const __actionSubmitGuards = {};
 function isDoubleActionGuard(actionKey, windowMs = 1800) {
   const now = Date.now();
@@ -84,7 +96,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.30.v52.5";
+const CURRENT_APP_VERSION = "2026.12.01.v52.6";
 const WARRANTY_DAYS_RENACER = 30;
 
 function addDaysToIsoDate(baseDateOrIso, days = WARRANTY_DAYS_RENACER) {
@@ -413,9 +425,113 @@ function loadCatalogsSafetyVault() {
   }
 }
 
-/* ---------- Papelera de Recuperación Permanente (v43): Nada se pierde jamás ---------- */
+/* ---------- Papelera de Recuperación Permanente (v43) + Tombstones Anti-Borrado Fantasma (v52.6) ---------- */
+function getExplicitDeletionTombstones() {
+  const parsed = safeJsonParse(safeLocalStorageGet(DELETE_TOMBSTONES_KEY), {});
+  return parsed && typeof parsed === "object" ? parsed : {};
+}
+
+function saveExplicitDeletionTombstones(map) {
+  try {
+    const clean = {};
+    const now = Date.now();
+    const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
+    Object.keys(map || {}).forEach((colKey) => {
+      const bucket = map[colKey];
+      if (!bucket || typeof bucket !== "object") return;
+      const entries = Object.keys(bucket)
+        .filter((id) => now - (Number(bucket[id]) || 0) <= maxAgeMs)
+        .sort((a, b) => (Number(bucket[b]) || 0) - (Number(bucket[a]) || 0))
+        .slice(0, 250);
+      if (entries.length) {
+        clean[colKey] = {};
+        entries.forEach((id) => { clean[colKey][id] = Number(bucket[id]) || now; });
+      }
+    });
+    safeLocalStorageSet(DELETE_TOMBSTONES_KEY, JSON.stringify(clean));
+  } catch (e) {}
+}
+
+function recordExplicitDeletionTombstone(colKey, id) {
+  const c = String(colKey || "").trim();
+  const k = String(id || "").trim();
+  if (!c || !k) return;
+  const map = getExplicitDeletionTombstones();
+  if (!map[c] || typeof map[c] !== "object") map[c] = {};
+  map[c][k] = Date.now();
+  saveExplicitDeletionTombstones(map);
+}
+
+function clearExplicitDeletionTombstone(colKey, id) {
+  const c = String(colKey || "").trim();
+  const k = String(id || "").trim();
+  if (!c || !k) return;
+  const map = getExplicitDeletionTombstones();
+  if (map[c] && Object.prototype.hasOwnProperty.call(map[c], k)) {
+    delete map[c][k];
+    saveExplicitDeletionTombstones(map);
+  }
+}
+
+function isRecordExplicitlyDeleted(colKey, id, serverDb, localDb) {
+  const c = String(colKey || "").trim();
+  const k = String(id || "").trim();
+  if (!c || !k) return false;
+  const map = getExplicitDeletionTombstones();
+  if (map[c] && Object.prototype.hasOwnProperty.call(map[c], k)) {
+    return true;
+  }
+  const pools = [];
+  if (localDb && Array.isArray(localDb.papelera_respaldo)) pools.push(localDb.papelera_respaldo);
+  if (serverDb && Array.isArray(serverDb.papelera_respaldo)) pools.push(serverDb.papelera_respaldo);
+  for (let p = 0; p < pools.length; p++) {
+    const pap = pools[p];
+    for (let i = 0; i < pap.length; i++) {
+      const entry = pap[i];
+      if (!entry) continue;
+      if (String(entry.id_entidad || "") === k) return true;
+      const d = entry.datos;
+      if (d && typeof d === "object") {
+        if (c === "subtareas" && Array.isArray(d.subtareas) && d.subtareas.some((s) => s && String(s.id_subtarea || "") === k)) return true;
+        if (c === "finanzas_movimientos") {
+          const movs = Array.isArray(d.finanzas) ? d.finanzas : (Array.isArray(d.linkedMovs) ? d.linkedMovs : []);
+          if (movs.some((m) => m && String(m.id_mov || m.id_movimiento || "") === k)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function archiveToRecycleBin(tipoEntidad, idEntidad, etiqueta, datosObj, motivo = "") {
   try {
+    const entityType = String(tipoEntidad || "").trim();
+    const entityId = String(idEntidad || "").trim();
+    const typeToCol = {
+      orden: "ordenes",
+      cliente: "clientes",
+      movimiento_finanzas: "finanzas_movimientos",
+      asistencia: "asistencias",
+      cuenta_por_pagar: "cuentas_por_pagar",
+      cuenta_por_cobrar_manual: "cuentas_por_cobrar_manuales",
+      repuesto: "inventario_repuestos",
+      voucher: "vouchers_nomina"
+    };
+    if (typeToCol[entityType] && entityId) {
+      recordExplicitDeletionTombstone(typeToCol[entityType], entityId);
+    }
+    if (datosObj && typeof datosObj === "object") {
+      if (Array.isArray(datosObj.subtareas)) {
+        datosObj.subtareas.forEach((s) => {
+          if (s && s.id_subtarea) recordExplicitDeletionTombstone("subtareas", s.id_subtarea);
+        });
+      }
+      const depMovs = Array.isArray(datosObj.finanzas) ? datosObj.finanzas : (Array.isArray(datosObj.linkedMovs) ? datosObj.linkedMovs : []);
+      depMovs.forEach((m) => {
+        const mid = m && (m.id_mov || m.id_movimiento);
+        if (mid) recordExplicitDeletionTombstone("finanzas_movimientos", mid);
+      });
+    }
     if (!db) return null;
     if (!Array.isArray(db.papelera_respaldo)) db.papelera_respaldo = [];
     const cloned = JSON.parse(JSON.stringify(datosObj || {}));
@@ -891,16 +1007,116 @@ function formatVehicleModelFirstHtml(datosMotor, mode = "card") {
   return `<strong>${escapeHtml(primary)}</strong>${secondary ? ` <span style="font-size:0.86em; font-weight:600; opacity:0.75;">${escapeHtml(secondary)}</span>` : ""}`;
 }
 
-function cleanTimeHuman(raw) {
-  if (!raw) return "-";
-  const str = String(raw).trim();
+function formatAttendanceTime12h(rawOrDate) {
+  if (!rawOrDate) return "";
+  if (rawOrDate instanceof Date && !isNaN(rawOrDate.getTime())) {
+    const h24 = rawOrDate.getHours();
+    const min = String(rawOrDate.getMinutes()).padStart(2, "0");
+    const ampm = h24 >= 12 ? "PM" : "AM";
+    const h12 = h24 % 12 || 12;
+    return `${String(h12).padStart(2, "0")}:${min} ${ampm}`;
+  }
+  const str = String(rawOrDate).trim();
+  if (!str) return "";
   if (str.includes("1899-12-") || str.includes("T")) {
     const d = new Date(str);
     if (!isNaN(d.getTime())) {
-      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return formatAttendanceTime12h(d);
     }
   }
+  const m12 = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])\.?\s*m?\.?$/i);
+  if (m12) {
+    const hh = String(parseInt(m12[1], 10) || 12).padStart(2, "0");
+    const mm = m12[2];
+    const ap = m12[3].toUpperCase() === "P" ? "PM" : "AM";
+    return `${hh}:${mm} ${ap}`;
+  }
+  const m24 = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m24) {
+    const hNum = parseInt(m24[1], 10);
+    const ap = hNum >= 12 ? "PM" : "AM";
+    const h12 = hNum % 12 || 12;
+    return `${String(h12).padStart(2, "0")}:${m24[2]} ${ap}`;
+  }
   return str;
+}
+
+function isRealAttendanceEntryTime(val, estado) {
+  const txt = String(val || "").trim().toLowerCase();
+  const est = String(estado || "").trim().toLowerCase();
+  if (est === "activo en taller") return false;
+  if (!txt || txt === "destajo" || txt === "--" || txt === "-" || txt === "activo") return false;
+  return true;
+}
+
+function getAttendanceDateIso(rec) {
+  return rec ? cleanDateISO(rec.fecha, false) : "";
+}
+
+function scoreAttendanceRecordPriority(rec) {
+  if (!rec) return -1;
+  let sc = 0;
+  const est = String(rec.estado || "").trim().toLowerCase();
+  const met = String(rec.metodo_registro || rec.metodo || "").trim().toLowerCase();
+  if (isRealAttendanceEntryTime(rec.hora_entrada || rec.hora_registro, rec.estado)) sc += 20;
+  if (met.includes("qr")) sc += 10;
+  else if (met.includes("kiosco") || met.includes("pin") || met.includes("matriz")) sc += 8;
+  if (rec.codigo_sics && ["P", "T", "F", "J", "L"].includes(String(rec.codigo_sics).toUpperCase().trim())) sc += 4;
+  if (rec.hora_salida_almuerzo || rec.hora_regreso_almuerzo || (rec.hora_salida && rec.hora_salida !== "Por Pieza")) sc += 2;
+  if (est === "inasistencia" || est === "permiso justificado" || est === "libre / descanso") sc += 12;
+  return sc;
+}
+
+function consolidateSameDayAttendanceForUser(userId, userName, dateIso, preferredRec) {
+  if (!Array.isArray(db.asistencias) || !dateIso) return preferredRec || null;
+  const uId = String(userId || "").trim();
+  const uNorm = normalizeTextPlain(userName || "");
+  const matches = db.asistencias.filter((a) => {
+    if (!a || cleanDateISO(a.fecha, false) !== dateIso) return false;
+    if (uId && String(a.usuario_id || "").trim() === uId) return true;
+    if (uNorm && normalizeTextPlain(a.nombre || a.nombre_usuario || "") === uNorm) return true;
+    return false;
+  });
+  if (matches.length <= 1) return preferredRec || matches[0] || null;
+  const winner = preferredRec || matches.slice().sort((a, b) => scoreAttendanceRecordPriority(b) - scoreAttendanceRecordPriority(a))[0];
+  matches.forEach((other) => {
+    if (!other || other === winner) return;
+    if (!winner.hora_salida_almuerzo && other.hora_salida_almuerzo) winner.hora_salida_almuerzo = other.hora_salida_almuerzo;
+    if (!winner.hora_regreso_almuerzo && other.hora_regreso_almuerzo) winner.hora_regreso_almuerzo = other.hora_regreso_almuerzo;
+    if ((!winner.hora_salida || winner.hora_salida === "Por Pieza") && other.hora_salida && other.hora_salida !== "Por Pieza") {
+      winner.hora_salida = other.hora_salida;
+    }
+    const otherObs = String(other.observacion || "").trim();
+    if (otherObs && otherObs.includes("Troquel #") && !String(winner.observacion || "").includes(otherObs)) {
+      winner.observacion = winner.observacion ? `${winner.observacion} · ${otherObs}` : otherObs;
+    }
+  });
+  const duplicateSet = new Set(matches.filter((m) => m !== winner));
+  duplicateSet.forEach((dup) => {
+    const dupId = dup && (dup.id_asist || dup.id_asistencia);
+    if (dupId) recordExplicitDeletionTombstone("asistencias", dupId);
+  });
+  db.asistencias = db.asistencias.filter((a) => !duplicateSet.has(a));
+  return winner;
+}
+
+function formatAttendanceSicsSubtext(rec, fallbackTitle) {
+  if (!rec) return "";
+  const formatted = cleanTimeHuman(rec.hora_entrada);
+  if (formatted && formatted !== "-" && formatted !== "--" && formatted.toLowerCase() !== "destajo") {
+    return formatted.slice(0, 10);
+  }
+  return String(fallbackTitle || "");
+}
+
+function cleanTimeHuman(raw) {
+  if (!raw) return "-";
+  const str = String(raw).trim();
+  if (!str) return "-";
+  const low = str.toLowerCase();
+  if (low === "destajo" || low === "--" || low === "-" || low === "activo") return str;
+  const formatted = formatAttendanceTime12h(str);
+  return formatted || str;
 }
 
 function formatLiveSubtaskTimer(sub) {
@@ -2033,18 +2249,28 @@ function prepareSheetsPayload(sourceDb) {
     papelera_respaldo: Array.isArray(d.papelera_respaldo) ? d.papelera_respaldo.slice(0, 25) : []
   };
 
-  let metaJson = JSON.stringify(metaState);
-  if (metaJson.length > 44000) {
-    metaState.papelera_respaldo = metaState.papelera_respaldo.slice(0, 8);
-    metaState.movimientos_inventario = metaState.movimientos_inventario.slice(-25);
     metaJson = JSON.stringify(metaState);
-  }
-  if (metaJson.length > 46000) {
-    metaState.papelera_respaldo = [];
-    metaState.movimientos_inventario = [];
-    metaState.vouchers_nomina = metaState.vouchers_nomina.slice(0, 45);
-    metaJson = JSON.stringify(metaState);
-  }
+    if (metaJson.length > 44000) {
+      metaState.papelera_respaldo = metaState.papelera_respaldo.slice(0, 8);
+      metaState.movimientos_inventario = metaState.movimientos_inventario.slice(-25);
+      metaJson = JSON.stringify(metaState);
+    }
+    if (metaJson.length > 38000) {
+      // Estas colecciones ya se guardan en sus pestañas dedicadas (Vouchers_Nomina, Config_Sistema, Inventario_Repuestos, Cuentas_Por_Pagar).
+      // Aligerarlas aquí evita que Code.gs (límite 48.000 chars) trunque SYS-META-STATE y corrompa el JSON.
+      metaState.papelera_respaldo = [];
+      metaState.movimientos_inventario = [];
+      metaState.vouchers_nomina = [];
+      metaJson = JSON.stringify(metaState);
+    }
+    if (metaJson.length > 38000) {
+      metaState.finanzas_extras = {};
+      metaState.usuarios_extras = {};
+      metaState.inventario_repuestos = [];
+      metaState.cuentas_por_pagar = [];
+      metaState.cuentas_por_cobrar_manuales = [];
+      metaJson = JSON.stringify(metaState);
+    }
 
   const visibleBitacora = (d.bitacora || []).filter(
     (b) => b && b.id_mensaje !== "SYS-META-STATE" && b.orden_id !== "__SYSTEM__"
@@ -2222,7 +2448,9 @@ function prepareSheetsPayload(sourceDb) {
     { clave: "finanzas_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(finanzasExtras || {}), 44000), ultima_actualizacion: nowStr },
     { clave: "usuarios_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(usuariosExtras || {}), 44000), ultima_actualizacion: nowStr },
     { clave: "movimientos_inventario", valor_json: sanitizeSheetsCellStr(JSON.stringify((d.movimientos_inventario || []).slice(-180)), 44000), ultima_actualizacion: nowStr },
-    { clave: "cuentas_por_cobrar_manuales", valor_json: sanitizeSheetsCellStr(JSON.stringify(safeCxcManual), 44000), ultima_actualizacion: nowStr }
+    { clave: "cuentas_por_cobrar_manuales", valor_json: sanitizeSheetsCellStr(JSON.stringify(safeCxcManual), 44000), ultima_actualizacion: nowStr },
+    { clave: "asistencia_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(asistenciaExtras || {}), 44000), ultima_actualizacion: nowStr },
+    { clave: "catalogo_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(catalogoExtras || {}), 44000), ultima_actualizacion: nowStr }
   ];
 
   const papelera_respaldo = (d.papelera_respaldo || []).slice(0, 200).map((p) => ({
@@ -2284,9 +2512,9 @@ function hydrateDatabaseFromSheets(cloudData) {
   const meta = extractCloudMetaState(cloudData) || {};
   const vault = loadCatalogsSafetyVault() || {};
   const uExtras = cfgTab.usuarios_extras || meta.usuarios_extras || {};
-  const cExtras = meta.catalogo_extras || {};
+  const cExtras = { ...(meta.catalogo_extras || {}), ...(cfgTab.catalogo_extras || {}) };
   const fExtras = { ...(meta.finanzas_extras || {}), ...(cfgTab.finanzas_extras || {}) };
-  const aExtras = meta.asistencia_extras || {};
+  const aExtras = { ...(meta.asistencia_extras || {}), ...(cfgTab.asistencia_extras || {}) };
   const parseBoolSheet = (v) => v === true || String(v).toLowerCase() === "true";
   const hasNativeCol = (row, key) => row && row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== "";
   const cloudMapaAB = (cfgTab.config && cfgTab.config.mapa_lista_a_b) || (meta.config && meta.config.mapa_lista_a_b) || {};
@@ -2647,15 +2875,16 @@ function hydrateDatabaseFromSheets(cloudData) {
       nombre: String(a.nombre_usuario || a.nombre || ""),
       fecha: cleanDateISO(a.fecha || new Date().toISOString(), false),
       hora_entrada: cleanTimeHuman(a.hora_registro || a.hora_entrada || "Activo"),
-      hora_salida: String((hasNativeCol(a, "hora_salida") ? a.hora_salida : "") || extra.hora_salida || ""),
-      hora_salida_almuerzo: String((hasNativeCol(a, "hora_salida_almuerzo") ? a.hora_salida_almuerzo : "") || extra.hora_salida_almuerzo || ""),
-      hora_regreso_almuerzo: String((hasNativeCol(a, "hora_regreso_almuerzo") ? a.hora_regreso_almuerzo : "") || extra.hora_regreso_almuerzo || ""),
+      hora_salida: a.hora_salida ? cleanTimeHuman(a.hora_salida) : (extra.hora_salida ? cleanTimeHuman(extra.hora_salida) : ""),
+      hora_salida_almuerzo: a.hora_salida_almuerzo ? cleanTimeHuman(a.hora_salida_almuerzo) : (extra.hora_salida_almuerzo ? cleanTimeHuman(extra.hora_salida_almuerzo) : ""),
+      hora_regreso_almuerzo: a.hora_regreso_almuerzo ? cleanTimeHuman(a.hora_regreso_almuerzo) : (extra.hora_regreso_almuerzo ? cleanTimeHuman(extra.hora_regreso_almuerzo) : ""),
       es_tardanza: hasNativeCol(a, "es_tardanza") ? parseBoolSheet(a.es_tardanza) : Boolean(extra.es_tardanza),
       metodo_registro: String((hasNativeCol(a, "metodo_registro") ? a.metodo_registro : "") || extra.metodo_registro || ""),
       codigo_sics: String(extra.codigo_sics || ""),
       motivo_ausencia: String(extra.motivo_ausencia || ""),
       estado: String(a.observacion || a.estado || "Presente"),
-      observacion: String(a.turno_modalidad || "Jornada Completa")
+      observacion: String(a.turno_modalidad || "Jornada Completa"),
+      cloud_confirmed: true
     };
   });
 
@@ -3269,7 +3498,7 @@ function clearLocalChangesDirtyIfUpToDate(pushSnapshotTs) {
 function scheduleCloudRetry() {
   if (cloudRetryTimer) return;
   const attemptIdx = Math.min(cloudPushConsecutiveFailures, 3);
-  const delayMs = [6000, 12000, 20000, 30000][attemptIdx] || 15000;
+  const delayMs = [3500, 7000, 12000, 20000][attemptIdx] || 12000;
   cloudRetryTimer = setTimeout(() => {
     cloudRetryTimer = null;
     if (!hasUnsyncedLocalChanges) return;
@@ -3588,7 +3817,7 @@ function mergeSubtaskRecordSmart(serverSub, localSub, actorIsAdmin) {
   return out;
 }
 
-function mergeCollection3Way(serverArr, localArr, baseDigests, keyFn, smartMergeFn, allowLocalDelete = true) {
+function mergeCollection3Way(serverArr, localArr, baseDigests, keyFn, smartMergeFn, allowLocalDelete = true, explicitDeleteFn = null) {
   const sList = Array.isArray(serverArr) ? serverArr : [];
   const lList = Array.isArray(localArr) ? localArr : [];
   const baseMap = baseDigests && typeof baseDigests === "object" ? baseDigests : {};
@@ -3631,8 +3860,11 @@ function mergeCollection3Way(serverArr, localArr, baseDigests, keyFn, smartMerge
       // Ambos cambiaron o no hay base previa -> fusión inteligente campo a campo
       result.push(smartMergeFn ? smartMergeFn(sItem, lItem) : lItem);
     } else if (sItem && !lItem) {
-      // Existe en servidor pero no en local: solo eliminar si existía en base (borrado local explícito) y rol autorizado
-      if (hasBase && baseSig && allowLocalDelete) {
+      // Existe en servidor pero no en local:
+      // SOLO eliminar del servidor si existía en la base sincronizada, el rol está autorizado
+      // Y fue eliminado explícitamente (tombstone / Papelera). Un caché o pestaña vieja JAMÁS borra órdenes ni abonos!
+      const isExplicitDelete = explicitDeleteFn ? Boolean(explicitDeleteFn(k, sItem)) : true;
+      if (hasBase && baseSig && allowLocalDelete && isExplicitDelete) {
         return;
       }
       result.push(sItem);
@@ -3757,13 +3989,16 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
 
   const baseDigests = lastSyncedRecordDigests || {};
 
+  const delChecker = (col) => (k) => isRecordExplicitlyDeleted(col, k, s, l);
+
   const mergedOrdenes = mergeCollection3Way(
     s.ordenes,
     l.ordenes,
     baseDigests.ordenes,
     (x) => x && x.id_orden,
     (srvOrd, locOrd) => mergeOrderRecordSmart(srvOrd, locOrd, canEditCommercial),
-    canDeleteAdminRecords
+    canDeleteAdminRecords,
+    delChecker("ordenes")
   );
 
   const mergedSubtareas = mergeCollection3Way(
@@ -3772,7 +4007,8 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     baseDigests.subtareas,
     (x) => x && x.id_subtarea,
     (srvSub, locSub) => mergeSubtaskRecordSmart(srvSub, locSub, localCanOverrideCatalogs),
-    canDeleteAdminRecords
+    canDeleteAdminRecords,
+    delChecker("subtareas")
   );
 
   const mergedClientes = mergeCollection3Way(
@@ -3781,7 +4017,8 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     baseDigests.clientes,
     (x) => x && x.id_cliente,
     (srvCli, locCli) => (canEditCommercial ? { ...srvCli, ...locCli } : srvCli),
-    canDeleteAdminRecords
+    canDeleteAdminRecords,
+    delChecker("clientes")
   );
 
   const mergedFinanzas = mergeCollection3Way(
@@ -3790,7 +4027,8 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     baseDigests.finanzas_movimientos,
     (x) => x && (x.id_mov || x.id_movimiento),
     (srvMov, locMov) => (localCanOverrideCatalogs ? { ...srvMov, ...locMov } : srvMov),
-    canDeleteAdminRecords
+    canDeleteAdminRecords,
+    delChecker("finanzas_movimientos")
   );
 
   const mergedAsistencias = mergeCollection3Way(
@@ -3812,16 +4050,18 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
       return {
         ...srvA,
         ...locA,
-        hora_entrada: pickEntrada,
+        hora_entrada: pickEntrada ? cleanTimeHuman(pickEntrada) : "",
         hora_salida_almuerzo: locA.hora_salida_almuerzo || srvA.hora_salida_almuerzo || "",
         hora_regreso_almuerzo: locA.hora_regreso_almuerzo || srvA.hora_regreso_almuerzo || "",
         hora_salida: pickSalida,
         es_tardanza: Boolean(locA.es_tardanza || srvA.es_tardanza),
         codigo_sics: locA.codigo_sics || srvA.codigo_sics || "",
-        metodo_registro: locA.metodo_registro || srvA.metodo_registro || ""
+        metodo_registro: locA.metodo_registro || srvA.metodo_registro || "",
+        cloud_confirmed: Boolean(srvA.cloud_confirmed || locA.cloud_confirmed)
       };
     },
-    canDeleteAdminRecords
+    canDeleteAdminRecords,
+    delChecker("asistencias")
   );
 
   return normalizeDatabaseSchema({
@@ -3841,16 +4081,16 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     bitacora: mergeArrayByKey(s.bitacora, l.bitacora, (x) => x && x.id_mensaje),
     finanzas_movimientos: mergedFinanzas,
     cuentas_por_pagar: localCanOverrideCatalogs
-      ? mergeCollection3Way(s.cuentas_por_pagar, l.cuentas_por_pagar, baseDigests.cuentas_por_pagar, (x) => x && x.id_cxp, null, true)
+      ? mergeCollection3Way(s.cuentas_por_pagar, l.cuentas_por_pagar, baseDigests.cuentas_por_pagar, (x) => x && x.id_cxp, null, true, delChecker("cuentas_por_pagar"))
       : s.cuentas_por_pagar,
     cuentas_por_cobrar_manuales: localCanOverrideCatalogs
-      ? mergeCollection3Way(s.cuentas_por_cobrar_manuales, l.cuentas_por_cobrar_manuales, baseDigests.cuentas_por_cobrar_manuales, (x) => x && x.id_cxc, null, true)
+      ? mergeCollection3Way(s.cuentas_por_cobrar_manuales, l.cuentas_por_cobrar_manuales, baseDigests.cuentas_por_cobrar_manuales, (x) => x && x.id_cxc, null, true, delChecker("cuentas_por_cobrar_manuales"))
       : s.cuentas_por_cobrar_manuales,
-    inventario_repuestos: mergeCollection3Way(s.inventario_repuestos, l.inventario_repuestos, baseDigests.inventario_repuestos, (x) => x && (x.id_repuesto || x.id), null, canDeleteAdminRecords),
+    inventario_repuestos: mergeCollection3Way(s.inventario_repuestos, l.inventario_repuestos, baseDigests.inventario_repuestos, (x) => x && (x.id_repuesto || x.id), null, canDeleteAdminRecords, delChecker("inventario_repuestos")),
     movimientos_inventario: mergeArrayByKey(s.movimientos_inventario, l.movimientos_inventario, (x) => x && (x.id_mov || x.id)),
     asistencias: mergedAsistencias,
     vouchers_nomina: localCanOverrideCatalogs
-      ? mergeCollection3Way(s.vouchers_nomina, l.vouchers_nomina, baseDigests.vouchers_nomina, (x) => x && x.id_voucher, null, true)
+      ? mergeCollection3Way(s.vouchers_nomina, l.vouchers_nomina, baseDigests.vouchers_nomina, (x) => x && x.id_voucher, null, true, delChecker("vouchers_nomina"))
       : s.vouchers_nomina,
     papelera_respaldo: mergeArrayByKey(s.papelera_respaldo, l.papelera_respaldo, (x) => x && x.id_eliminado)
   });
@@ -3899,26 +4139,45 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
   const pushStartTs = Date.now();
 
   try {
-    // BLINDAJE v46 (TODOS LOS ROLES): Si este equipo aún NO ha sincronizado desde la nube en esta sesión,
-    // leer y fusionar 3-Way PRIMERO contra el servidor para JAMÁS sobrescribir pagos, etapas o tareas con caché viejo.
+    // BLINDAJE v46 / v52.6: Si este equipo aún NO ha sincronizado desde la nube en esta sesión,
+    // aprovechar lectura en curso o leer y fusionar 3-Way PRIMERO contra el servidor antes de escribir.
     if (!hasSyncedFromCloudOnce && !opts.force) {
-      try {
-        const preRes = await fetchWithTimeout(`${GAS_API_URL}?action=sync_all&t=${Date.now()}`, {}, 28000);
-        const preJson = await preRes.json();
-        if (preJson && preJson.success && preJson.data && !preJson.data.busy) {
-          const preHydrated = hydrateDatabaseFromSheets(preJson.data);
-          lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(preHydrated));
-          db = mergeDatabasesNonDestructive(preHydrated, db, opts.actorRole || null);
-          captureSyncedRecordDigests(preHydrated);
-          saveLocalOnly();
-          if (preJson.data.turboSyncSupported) cloudTurboSyncSupported = true;
-          if (typeof preJson.data.revision === "number") {
-            lastKnownCloudRevision = preJson.data.revision;
-            try { localStorage.setItem(CLOUD_REV_KEY, String(lastKnownCloudRevision)); } catch (e) {}
+      if (inFlightCloudPullPromise) {
+        try {
+          await Promise.race([inFlightCloudPullPromise, new Promise((r) => setTimeout(r, 6500))]);
+        } catch (e) {}
+      }
+      if (!hasSyncedFromCloudOnce) {
+        const tryPreSyncPull = async () => {
+          const preRes = await fetchWithTimeout(`${GAS_API_URL}?action=sync_all&t=${Date.now()}`, {}, 18000);
+          const preJson = await preRes.json();
+          if (preJson && preJson.success && preJson.data && !preJson.data.busy) {
+            const preHydrated = hydrateDatabaseFromSheets(preJson.data);
+            lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(preHydrated));
+            db = mergeDatabasesNonDestructive(preHydrated, db, opts.actorRole || null);
+            saveLocalOnly();
+            captureSyncedRecordDigests(preHydrated);
+            if (preJson.data.turboSyncSupported) cloudTurboSyncSupported = true;
+            if (typeof preJson.data.revision === "number") {
+              lastKnownCloudRevision = preJson.data.revision;
+              try { localStorage.setItem(CLOUD_REV_KEY, String(lastKnownCloudRevision)); } catch (e) {}
+            }
+            hasSyncedFromCloudOnce = true;
+            return true;
           }
-          hasSyncedFromCloudOnce = true;
+          return false;
+        };
+        try {
+          const preOk = await tryPreSyncPull();
+          if (!preOk) {
+            await new Promise((r) => setTimeout(r, 600));
+            await tryPreSyncPull();
+          }
+        } catch (preErr) {}
+        if (!hasSyncedFromCloudOnce && Object.keys(lastSyncedRecordDigests || {}).length === 0) {
+          throw new Error("Sincronizando base inicial desde Google Sheets antes de guardar cambios");
         }
-      } catch (preErr) {}
+      }
     }
 
     do {
@@ -4025,9 +4284,9 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         }
 
         // Si otro teléfono estaba terminando de escribir justo en este segundo, esperar brevemente y reintentar sin alarmar
-        if (data.busy && data.retryable && busyRetries < 2) {
+        if (data.busy && data.retryable && busyRetries < 3) {
           busyRetries++;
-          await new Promise((r) => setTimeout(r, 1800 * busyRetries));
+          await new Promise((r) => setTimeout(r, 1400 * busyRetries));
           cloudPushPending = true;
           continue;
         }
@@ -4036,7 +4295,7 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         }
 
         // Si el servidor reporta conflicto (otro equipo guardó cambios más nuevos), fusionamos 3-Way sin perder nada y reintentamos
-        if (data.conflict && data.serverState && conflictRetries < 3) {
+        if (data.conflict && data.serverState && conflictRetries < 5) {
           conflictRetries++;
           const serverHydrated = hydrateDatabaseFromSheets(data.serverState);
           lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(serverHydrated));
@@ -4081,6 +4340,11 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         lastCloudPushDoneTs = Date.now();
         lastCloudPushDurationMs = Math.max(1, Date.now() - pushStartTs);
         lastCloudWrittenTabsCount = Array.isArray(data.writtenTabs) ? data.writtenTabs.length : (isPartial ? changedTabs.length : 14);
+        if (Array.isArray(db.asistencias)) {
+          db.asistencias.forEach((a) => {
+            if (a && a.cloud_confirmed === false) a.cloud_confirmed = true;
+          });
+        }
         clearLocalChangesDirtyIfUpToDate(pushSnapshotTs);
 
         const stamp = data.savedAt || new Date().toLocaleTimeString();
@@ -4207,6 +4471,7 @@ function isAnyModalOpen() {
 async function syncFromGoogleSheets(silent = false, opts = {}) {
   if (!GAS_API_URL) return false;
   const forceFull = Boolean(opts && opts.forceFull);
+  const skipCooldown = Boolean(opts && opts.skipCooldown);
 
   // BLINDAJE MODAL ACTIVO (v41): Si el usuario tiene un modal o formulario abierto (ej. Matriz de Destajo,
   // Editar Factura, Nueva Orden o Liquidación), pausar la lectura silenciosa de fondo para jamás
@@ -4235,12 +4500,13 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
     }
   }
 
-  if (silent && !forceFull && lastCloudPushDoneTs && Date.now() - lastCloudPushDoneTs < 4000) {
+  if (silent && !forceFull && !skipCooldown && lastCloudPushDoneTs && Date.now() - lastCloudPushDoneTs < 4000) {
     return false;
   }
 
   const pullStartTs = Date.now();
   if (!silent) updateCloudSyncBadge("syncing");
+  const pullPromise = (async () => {
   try {
     // ZERO-COST POLL v44: si ya sincronizamos antes y es lectura silenciosa, enviar sinceRev para que
     // Apps Script responda en <1s sin abrir Sheets cuando nadie modificó nada.
@@ -4334,8 +4600,8 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
           notifyRemoteCloudChanges(prevBitacoraIds, prevOrderStages, db);
         }
         lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(db));
-        captureSyncedRecordDigests(db);
         saveLocalOnly();
+        captureSyncedRecordDigests(db);
         saveCatalogsSafetyVault(db);
         populateLoginSelect();
         if (currentUser) {
@@ -4386,7 +4652,14 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
     updateCloudSyncBadge(hasUnsyncedLocalChanges ? "pending" : "error");
     if (!silent) showToast("Trabajando con base local (sin respuesta de Google Sheets).", "error");
     return false;
+  } finally {
+    if (inFlightCloudPullPromise === pullPromise) {
+      inFlightCloudPullPromise = null;
+    }
   }
+  })();
+  inFlightCloudPullPromise = pullPromise;
+  return await pullPromise;
 }
 
 async function createCloudBackupNow() {
@@ -4748,15 +5021,25 @@ async function restoreFromRecycleBin(delId) {
 
   switch (entry.tipo_entidad) {
     case "orden":
-      if (d.orden) db.ordenes = upsertByKey(db.ordenes, d.orden, (x) => x.id_orden);
+      if (d.orden) {
+        clearExplicitDeletionTombstone("ordenes", d.orden.id_orden);
+        db.ordenes = upsertByKey(db.ordenes, d.orden, (x) => x.id_orden);
+      }
       if (Array.isArray(d.subtareas)) {
-        d.subtareas.forEach((s) => { db.subtareas = upsertByKey(db.subtareas, s, (x) => x.id_subtarea); });
+        d.subtareas.forEach((s) => {
+          if (s && s.id_subtarea) clearExplicitDeletionTombstone("subtareas", s.id_subtarea);
+          db.subtareas = upsertByKey(db.subtareas, s, (x) => x.id_subtarea);
+        });
       }
       if (Array.isArray(d.bitacora)) {
         d.bitacora.forEach((b) => { db.bitacora = upsertByKey(db.bitacora, b, (x) => x.id_mensaje); });
       }
       if (Array.isArray(d.finanzas)) {
-        d.finanzas.forEach((f) => { db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, f, (x) => x.id_mov || x.id_movimiento); });
+        d.finanzas.forEach((f) => {
+          const fid = f && (f.id_mov || f.id_movimiento);
+          if (fid) clearExplicitDeletionTombstone("finanzas_movimientos", fid);
+          db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, f, (x) => x.id_mov || x.id_movimiento);
+        });
       }
       if (d.inventarioReintegrado && Array.isArray(d.movimientos_inventario) && d.movimientos_inventario.length) {
         if (!Array.isArray(db.movimientos_inventario)) db.movimientos_inventario = [];
@@ -4768,6 +5051,7 @@ async function restoreFromRecycleBin(delId) {
       }
       break;
     case "cliente":
+      if (d && d.id_cliente) clearExplicitDeletionTombstone("clientes", d.id_cliente);
       db.clientes = upsertByKey(db.clientes, d, (x) => x.id_cliente);
       break;
     case "catalogo_a":
@@ -4780,15 +5064,29 @@ async function restoreFromRecycleBin(delId) {
       db.usuarios = upsertByKey(db.usuarios, d, (x) => x.id_usuario);
       break;
     case "cuenta_por_pagar":
-      if (d.cxp) db.cuentas_por_pagar = upsertByKey(db.cuentas_por_pagar, d.cxp, (x) => x.id_cxp);
+      if (d.cxp) {
+        clearExplicitDeletionTombstone("cuentas_por_pagar", d.cxp.id_cxp);
+        db.cuentas_por_pagar = upsertByKey(db.cuentas_por_pagar, d.cxp, (x) => x.id_cxp);
+      }
       if (Array.isArray(d.linkedMovs)) {
-        d.linkedMovs.forEach((m) => { db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, m, (x) => x.id_mov || x.id_movimiento); });
+        d.linkedMovs.forEach((m) => {
+          const mid = m && (m.id_mov || m.id_movimiento);
+          if (mid) clearExplicitDeletionTombstone("finanzas_movimientos", mid);
+          db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, m, (x) => x.id_mov || x.id_movimiento);
+        });
       }
       break;
     case "cuenta_por_cobrar_manual":
-      if (d.cxc) db.cuentas_por_cobrar_manuales = upsertByKey(db.cuentas_por_cobrar_manuales, d.cxc, (x) => x.id_cxc);
+      if (d.cxc) {
+        clearExplicitDeletionTombstone("cuentas_por_cobrar_manuales", d.cxc.id_cxc);
+        db.cuentas_por_cobrar_manuales = upsertByKey(db.cuentas_por_cobrar_manuales, d.cxc, (x) => x.id_cxc);
+      }
       if (Array.isArray(d.linkedMovs)) {
-        d.linkedMovs.forEach((m) => { db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, m, (x) => x.id_mov || x.id_movimiento); });
+        d.linkedMovs.forEach((m) => {
+          const mid = m && (m.id_mov || m.id_movimiento);
+          if (mid) clearExplicitDeletionTombstone("finanzas_movimientos", mid);
+          db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, m, (x) => x.id_mov || x.id_movimiento);
+        });
       }
       break;
     case "cuenta_bancaria": {
@@ -4798,20 +5096,27 @@ async function restoreFromRecycleBin(delId) {
       break;
     }
     case "voucher":
+      if (d && d.id_voucher) clearExplicitDeletionTombstone("vouchers_nomina", d.id_voucher);
       db.vouchers_nomina = upsertByKey(db.vouchers_nomina, d, (x) => x.id_voucher);
       break;
-    case "movimiento_finanzas":
+    case "movimiento_finanzas": {
+      const fid = d && (d.id_mov || d.id_movimiento);
+      if (fid) clearExplicitDeletionTombstone("finanzas_movimientos", fid);
       db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, d, (x) => x.id_mov || x.id_movimiento);
       break;
-    case "asistencia":
+    }
+    case "asistencia": {
+      const aid = d && (d.id_asist || d.id_asistencia);
+      if (aid) clearExplicitDeletionTombstone("asistencias", aid);
       db.asistencias = upsertByKey(db.asistencias, d, (x) => x.id_asist || x.id_asistencia);
       break;
+    }
     case "limpieza_lote":
-      if (Array.isArray(d.ordenes)) d.ordenes.forEach((o) => { db.ordenes = upsertByKey(db.ordenes, o, (x) => x.id_orden); });
-      if (Array.isArray(d.subtareas)) d.subtareas.forEach((s) => { db.subtareas = upsertByKey(db.subtareas, s, (x) => x.id_subtarea); });
+      if (Array.isArray(d.ordenes)) d.ordenes.forEach((o) => { if (o && o.id_orden) clearExplicitDeletionTombstone("ordenes", o.id_orden); db.ordenes = upsertByKey(db.ordenes, o, (x) => x.id_orden); });
+      if (Array.isArray(d.subtareas)) d.subtareas.forEach((s) => { if (s && s.id_subtarea) clearExplicitDeletionTombstone("subtareas", s.id_subtarea); db.subtareas = upsertByKey(db.subtareas, s, (x) => x.id_subtarea); });
       if (Array.isArray(d.bitacora)) d.bitacora.forEach((b) => { db.bitacora = upsertByKey(db.bitacora, b, (x) => x.id_mensaje); });
-      if (Array.isArray(d.finanzas_movimientos)) d.finanzas_movimientos.forEach((f) => { db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, f, (x) => x.id_mov || x.id_movimiento); });
-      if (Array.isArray(d.cuentas_por_pagar)) d.cuentas_por_pagar.forEach((c) => { db.cuentas_por_pagar = upsertByKey(db.cuentas_por_pagar, c, (x) => x.id_cxp); });
+      if (Array.isArray(d.finanzas_movimientos)) d.finanzas_movimientos.forEach((f) => { const fid = f && (f.id_mov || f.id_movimiento); if (fid) clearExplicitDeletionTombstone("finanzas_movimientos", fid); db.finanzas_movimientos = upsertByKey(db.finanzas_movimientos, f, (x) => x.id_mov || x.id_movimiento); });
+      if (Array.isArray(d.cuentas_por_pagar)) d.cuentas_por_pagar.forEach((c) => { if (c && c.id_cxp) clearExplicitDeletionTombstone("cuentas_por_pagar", c.id_cxp); db.cuentas_por_pagar = upsertByKey(db.cuentas_por_pagar, c, (x) => x.id_cxp); });
       break;
     default:
       showToast("Tipo de respaldo no reconocido.", "warning");
@@ -5486,7 +5791,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v52.5 · Motor listo";
+      st.textContent = "v52.6 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -6756,6 +7061,15 @@ function navigateTab(tabId) {
   toggleSidebarMenu(false);
   renderApp();
   window.scrollTo({ top: 0, behavior: "smooth" });
+
+  // v52.6: Al entrar a Asistencia Semanal, sincronizar al instante para mostrar marcas QR recientes sin esperar 20s
+  if (tabId === "attendance" && currentUser && !hasUnsyncedLocalChanges && !cloudPushInFlight) {
+    setTimeout(() => {
+      if (currentTab === "attendance" && !isAnyModalOpen()) {
+        syncFromGoogleSheets(true, { skipCooldown: true });
+      }
+    }, 60);
+  }
 
   if (typeof isTextEditMode !== "undefined" && isTextEditMode) {
     setTimeout(() => {
@@ -10114,6 +10428,7 @@ function renderEnriqueHub() {
 
 /* ---------- 2. TABLERO DE LOS 6 ESTADOS OFICIALES DEL TALLER RENACER (JESÚS ANDRADE) ---------- */
 let pipelineWarrantySubfilter = "all"; // "all" | "active_warranty"
+let pipelineIncludeAllHistory = false; // Solo true al pulsar "Quitar Filtros" (muestra 1-6 + Entregados + Archivados + Anulados)
 let pipelineDateMode = "entrada"; // "entrada" | "salida"
 let pipelineDateFrom = "";
 let pipelineDateTo = "";
@@ -10128,6 +10443,9 @@ function getOrderExitDateIso(order) {
   if (!order) return "";
   const direct = cleanDateISO(order.fecha_entrega || order.fecha_archivado || "", false);
   if (direct) return direct;
+  if (order.estado_actual === "anulado") {
+    return cleanDateISO(order.fecha_anulacion || order.ultima_actualizacion || order.fecha_ingreso || "", false);
+  }
   if (order.estado_actual === "archivado") {
     const garIso = cleanDateISO(order.fecha_garantia_hasta || "", false);
     if (garIso && /^\d{4}-\d{2}-\d{2}$/.test(garIso)) {
@@ -10211,6 +10529,24 @@ function clearPipelineDateFilter() {
   renderScreen();
 }
 
+function clearAllPipelineFilters() {
+  currentPhaseFilter = "all";
+  pipelineWarrantySubfilter = "all";
+  pipelineDateFrom = "";
+  pipelineDateTo = "";
+  pipelineDatePreset = "";
+  searchQuery = "";
+  pipelineIncludeAllHistory = true;
+  try {
+    const searchInp = document.getElementById("global-search-input");
+    if (searchInp) searchInp.value = "";
+    const clearBtn = document.getElementById("clear-search-btn");
+    if (clearBtn) clearBtn.classList.add("hidden");
+  } catch (e) {}
+  currentTab = "pipeline";
+  renderApp();
+}
+
 let pipelineSortOrder = (function () {
   try {
     const saved = localStorage.getItem("RENACER_PIPELINE_SORT");
@@ -10254,10 +10590,13 @@ function renderPipelineScreen(forcedState) {
   const countArchivados = dateBaseOrders.filter((o) => o.estado_actual === "archivado" || o.estado_actual === "anulado").length;
   const countGarantias = dateBaseOrders.filter((o) => Boolean(o.garantia_activa)).length;
 
+  const showAllUnfiltered = activeFilter === "all" && Boolean(pipelineIncludeAllHistory) && !hasDateFilter;
+
   const counts = {
     all: hasDateFilter
       ? dateBaseOrders.filter((o) => o.estado_actual !== "anulado").length
       : dateBaseOrders.filter((o) => o.estado_actual !== "anulado" && o.estado_actual !== "archivado").length,
+    totalGlobal: dateBaseOrders.length,
     recepcion: dateBaseOrders.filter((o) => o.estado_actual === "recepcion" || o.estado_actual === "diagnostico_presupuesto").length,
     diagnostico: dateBaseOrders.filter((o) => o.estado_actual === "diagnostico").length,
     aprobacion: dateBaseOrders.filter((o) => o.estado_actual === "aprobacion" || o.estado_actual === "esperando_aprobacion_abono").length,
@@ -10286,9 +10625,12 @@ function renderPipelineScreen(forcedState) {
     filteredOrders = filteredOrders.filter((o) => o.estado_actual === "calidad" || o.estado_actual === "control_calidad");
   } else if (activeFilter === "entrega" || activeFilter === "entregado") {
     filteredOrders = filteredOrders.filter((o) => (o.estado_actual === "entrega" || o.estado_actual === "entregado") && o.estado_actual !== "archivado");
+  } else if (showAllUnfiltered) {
+    // "Quitar Filtros": mostrar TODAS las órdenes del correlativo (1-6 + Entregados + Archivados + Anulados)
+    filteredOrders = filteredOrders.slice();
   } else {
-    // Sin filtro de fecha: mostrar activas (excluye archivadas/anuladas).
-    // Con filtro de fecha (Entrada o Salida): mostrar TODAS las órdenes del período INCLUYENDO las Archivadas.
+    // Vista normal o con filtro de fecha: activas (excluye archivadas/anuladas);
+    // con filtro de fecha incluye las Archivadas del período.
     filteredOrders = hasDateFilter
       ? filteredOrders.filter((o) => o.estado_actual !== "anulado")
       : filteredOrders.filter((o) => o.estado_actual !== "anulado" && o.estado_actual !== "archivado");
@@ -10367,7 +10709,7 @@ function renderPipelineScreen(forcedState) {
           ${pipelineSortOrder === "asc" ? "Menor → Mayor" : "Mayor → Menor"}
         </button>
 
-        <button type="button" class="btn ${activeFilter === "all" ? "btn--primary" : "btn--ghost"}" onclick="setPhaseFilter('all')">
+        <button type="button" class="btn ${activeFilter === "all" && !showAllUnfiltered ? "btn--primary" : "btn--ghost"}" onclick="setPhaseFilter('all')">
           ${hasDateFilter ? `Todas del Período (${counts.all})` : `Activas en Taller (${counts.all})`}
         </button>
         <button type="button" class="btn btn--gold" onclick="openNewOrderModal()">
@@ -10399,10 +10741,22 @@ function renderPipelineScreen(forcedState) {
       <button type="button" class="stage-pill-btn ${activeFilter === "archivado" ? "active" : ""}" onclick="setPhaseFilter('archivado')" style="border-color:rgba(148, 163, 184, 0.4);" title="Órdenes Archivadas y Garantías">
         <i class="fas fa-archive"></i> Archivados &amp; Garantía <span class="count-badge" style="background:rgba(255,255,255,0.15); color:#fff;">${counts.archivados}</span>
       </button>
-      <button type="button" class="stage-pill-reset" onclick="setPhaseFilter('all')" title="Ver todas las órdenes (${counts.all})">
-        <i class="fas fa-filter-circle-xmark"></i>
+      <button type="button" id="btn-pipeline-clear-all-filters" class="stage-pill-reset ${showAllUnfiltered ? "active" : ""}" onclick="clearAllPipelineFilters()" title="Quitar todos los filtros y mostrar TODAS las órdenes (Etapas 1-6 + Entregados + Archivados + Anulados)">
+        <i class="fas fa-filter-circle-xmark"></i> Quitar Filtros (${counts.totalGlobal})
       </button>
     </div>
+
+    ${showAllUnfiltered ? `
+      <div class="pipeline-date-active-banner" style="margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+        <span>
+          <i class="fas fa-layer-group"></i>
+          <strong>Vista Sin Filtros (Correlativo Completo):</strong> Mostrando TODAS las <strong>${filteredOrders.length} orden(es)</strong> (Etapas 1-6 + Entregadas + Archivadas + Anuladas).
+        </span>
+        <button type="button" class="btn btn--ghost btn--xs" onclick="setPhaseFilter('all')">
+          <i class="fas fa-compress"></i> Volver a Solo Activas en Taller
+        </button>
+      </div>
+    ` : ""}
 
     <!-- BARRA DE FILTRO POR FECHA (ENTRADA / SALIDA POR INDIVIDUAL · INCLUYE ARCHIVADAS) (v52.1) -->
     <div class="pipeline-date-filter-bar ${hasDateFilter ? "is-filtered" : ""}">
@@ -10474,6 +10828,7 @@ function renderPipelineScreen(forcedState) {
 }
 
 function setPhaseFilter(filter) {
+  pipelineIncludeAllHistory = false;
   currentPhaseFilter = filter;
   currentTab = "pipeline";
   renderApp();
@@ -10686,6 +11041,7 @@ async function cancelOrderWithReason(orderId) {
 }
 
 function setPhaseFilter(filter) {
+  pipelineIncludeAllHistory = false;
   currentPhaseFilter = filter;
   currentTab = "pipeline";
   renderApp();
@@ -11187,7 +11543,7 @@ function renderOrderCardTelegramStyle(order) {
               : ""
           }
           <span style="color:#334155;">|</span>
-          <button type="button" class="order-clean-pill-btn" onclick="openTechnicalNotesModal('${order.id_orden}')" title="${order.notas_tecnicas ? "Ver / Editar Notas Técnicas (Medidas cargadas)" : "Agregar Notas Técnicas (Medidas y Tolerancias)"}" style="padding:3px 8px; gap:5px; font-size:11px; font-weight:900; border-radius:8px; ${order.notas_tecnicas ? "background:rgba(56,189,248,0.18); color:#38bdf8; border:1px solid rgba(56,189,248,0.55);" : "background:rgba(255,255,255,0.06); color:#e2e8f0; border:1px solid rgba(148,163,184,0.3);"}">
+          <button type="button" class="order-clean-pill-btn order-clean-pill-btn--tech-notes ${order.notas_tecnicas ? "is-active" : ""}" onclick="openTechnicalNotesModal('${order.id_orden}')" title="${order.notas_tecnicas ? "Ver / Editar Notas Técnicas (Medidas cargadas)" : "Agregar Notas Técnicas (Medidas y Tolerancias)"}">
             <i class="fas fa-ruler-combined"></i> <span>Notas Técnicas${order.notas_tecnicas ? " •" : ""}</span>
           </button>
         </div>
@@ -11384,6 +11740,7 @@ function deleteSubtaskDirect(subtaskId, orderId) {
     cancelButtonText: "Cancelar"
   }).then((res) => {
     if (res.isConfirmed) {
+      recordExplicitDeletionTombstone("subtareas", subtaskId);
       db.subtareas = db.subtareas.filter((s) => s.id_subtarea !== subtaskId);
       if (order) {
         if (!usesSeparateClientServices) {
@@ -12468,11 +12825,33 @@ function openModal({ title, icon = "fa-cogs", body, footer = "", wide = false })
 
 function closeModal() {
   const root = document.getElementById("modal-root");
-  if (!root) return;
-  root.classList.add("hidden");
-  root.innerHTML = "";
+  const prevKind = activeModalKind;
+  setActiveModalKind("");
+  if (kioskTimerInterval) {
+    clearInterval(kioskTimerInterval);
+    kioskTimerInterval = null;
+  }
+  if (kioskLivePollInterval) {
+    clearInterval(kioskLivePollInterval);
+    kioskLivePollInterval = null;
+  }
+  if (typeof stopActiveQrScannerSafely === "function") {
+    stopActiveQrScannerSafely();
+  }
+  if (root) {
+    root.classList.add("hidden");
+    root.innerHTML = "";
+  }
   if (typeof tempAssignmentState !== "undefined") {
     tempAssignmentState = { orderId: null, subtasks: [] };
+  }
+  // v52.6: Al cerrar Kiosco QR o Escáner QR, refrescar Asistencia Semanal al instante sin esperar 20s
+  if ((prevKind === "attendance_kiosk" || prevKind === "attendance_scanner") && currentUser && !hasUnsyncedLocalChanges && !cloudPushInFlight) {
+    setTimeout(() => {
+      if (!isAnyModalOpen()) {
+        syncFromGoogleSheets(true, { skipCooldown: true });
+      }
+    }, 60);
   }
 }
 
@@ -14878,6 +15257,11 @@ function saveNewOrder(targetMode = false) {
       ? (saldoPendienteInicial <= 0.01 ? "pago_total" : "abono")
       : "pendiente_definir";
   const nowStr = cleanDateISO(new Date().toISOString(), true);
+  const createdTs = Date.now();
+  const hasAnyOrderPhotos = Boolean(
+    (Array.isArray(tempNewOrderState.galeriaPieza) && tempNewOrderState.galeriaPieza.length > 0) ||
+    (Array.isArray(tempNewOrderState.galeriaRepuestos) && tempNewOrderState.galeriaRepuestos.length > 0)
+  );
 
   const newOrder = {
     id_orden: newOrderId,
@@ -14911,6 +15295,10 @@ function saveNewOrder(targetMode = false) {
     motivo_rechazo_qc: "",
     fecha_ingreso: nowStr,
     tiempo_neto_minutos: 0,
+    updated_at: createdTs,
+    fin_updated_at: createdTs,
+    stage_updated_at: createdTs,
+    photos_updated_at: hasAnyOrderPhotos ? createdTs : 0,
     servicios_cliente: []
   };
 
@@ -14970,7 +15358,16 @@ function saveNewOrder(targetMode = false) {
     fecha_hora: nowStr
   });
 
-  saveDatabase();
+  saveDatabase(`Nueva orden #${cleanTroquel}`);
+  if (typeof flushCloudPush === "function") {
+    Promise.resolve(flushCloudPush(true, { reason: `Nueva orden #${cleanTroquel}` }))
+      .then((ok) => {
+        if (ok === true) {
+          showToast(`Orden #${cleanTroquel} guardada en Google Sheets.`, "success");
+        }
+      })
+      .catch(() => {});
+  }
   closeModal();
   renderApp();
 
@@ -16598,6 +16995,12 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
 
   // v52.2: Gerencia puede guardar libremente con 0 trabajos o con trabajos en "Por asignar" (sin bloqueos)
   // para retirar tareas del tablero de un técnico o dejar la orden lista para asignar después.
+  const draftSubIds = new Set(draftSubs.map((s) => String(s && s.id_subtarea ? s.id_subtarea : "")));
+  (db.subtareas || []).forEach((s) => {
+    if (s && s.orden_id === orderId && s.id_subtarea && !draftSubIds.has(String(s.id_subtarea))) {
+      recordExplicitDeletionTombstone("subtareas", s.id_subtarea);
+    }
+  });
   db.subtareas = (db.subtareas || []).filter((s) => s.orden_id !== orderId).concat(draftSubs);
 
   // PRESERVAR intacto el total facturado al cliente (solo recalculado desde Lista A + repuestos)
@@ -19535,37 +19938,55 @@ function renderWorkerPanelScreen() {
   const workerTodayCheckIn = getWorkerTodayCheckInRecord(activeWorkerId);
   const workerPresence = getWorkerCurrentPresence(activeWorkerId);
   const isBlockedByAttendance = isTechOwnView && isWorkerBlockedByAttendanceGate(currentUser);
+  const hasPendingAttSync = Boolean(
+    workerTodayCheckIn && (workerTodayCheckIn.cloud_confirmed === false || (hasUnsyncedLocalChanges && !cloudPushInFlight))
+  );
 
-  // BARRA SUPERIOR DEDICADA DE ESCANEO DE ASISTENCIA (v47 — pedido de Jesús para vista principal del trabajador)
+  // BARRA SUPERIOR DEDICADA DE ESCANEO DE ASISTENCIA (v47 / v52.6 — con estado de confirmación en Sheets/SICS)
   const attendanceQuickTopBarHtml = isTechOwnView
     ? `
-      <div class="worker-attendance-top-bar ${workerTodayCheckIn ? "worker-attendance-top-bar--checked" : ""}">
+      <div class="worker-attendance-top-bar ${workerTodayCheckIn ? "worker-attendance-top-bar--checked" : ""}" style="${hasPendingAttSync ? "border-color:rgba(245,158,11,0.75); background:rgba(245,158,11,0.08);" : ""}">
         <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
-          <div style="width:36px; height:36px; border-radius:10px; flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:16px; background:${workerTodayCheckIn ? "rgba(34,197,94,0.16)" : "rgba(245,223,0,0.16)"}; color:${workerTodayCheckIn ? "#22c55e" : "var(--renacer-gold)"};">
-            <i class="fas ${workerTodayCheckIn ? "fa-check-circle" : "fa-qrcode"}"></i>
+          <div style="width:36px; height:36px; border-radius:10px; flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:16px; background:${hasPendingAttSync ? "rgba(245,158,11,0.18)" : (workerTodayCheckIn ? "rgba(34,197,94,0.16)" : "rgba(245,223,0,0.16)")}; color:${hasPendingAttSync ? "#f59e0b" : (workerTodayCheckIn ? "#22c55e" : "var(--renacer-gold)")};">
+            <i class="fas ${hasPendingAttSync ? "fa-cloud-arrow-up" : (workerTodayCheckIn ? "fa-check-circle" : "fa-qrcode")}"></i>
           </div>
           <div style="min-width:0;">
-            <div style="font-size:12.5px; font-weight:900; color:${workerTodayCheckIn ? "#22c55e" : "var(--renacer-gold)"};">
-              ${workerTodayCheckIn ? `Asistencia de hoy registrada (${escapeHtml(workerPresence.label)})` : "Asistencia Presencial Pendiente Hoy"}
+            <div style="font-size:12.5px; font-weight:900; color:${hasPendingAttSync ? "#f59e0b" : (workerTodayCheckIn ? "#22c55e" : "var(--renacer-gold)")};">
+              ${
+                hasPendingAttSync
+                  ? `Asistencia registrada localmente (${escapeHtml(workerPresence.label)}) — Pendiente de confirmar en Gerencia`
+                  : (workerTodayCheckIn ? `Asistencia de hoy confirmada en SICS (${escapeHtml(workerPresence.label)})` : "Asistencia Presencial Pendiente Hoy")
+              }
             </div>
             <div style="font-size:11px; color:var(--text-muted); font-weight:600;">
               ${
-                workerTodayCheckIn
-                  ? "Puedes volver a escanear para registrar salida/regreso de almuerzo o fin de jornada."
-                  : "Escanea el QR en el teléfono de Recepción o Gerencia para abrir tu mesa de trabajo."
+                hasPendingAttSync
+                  ? "Toca 'Subir a SICS Ahora' para enviarla a Asistencia Semanal de Gerencia."
+                  : (workerTodayCheckIn
+                    ? "Puedes volver a escanear para registrar salida/regreso de almuerzo o fin de jornada."
+                    : "Escanea el QR en el teléfono de Recepción o Gerencia para abrir tu mesa de trabajo.")
               }
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          id="btn-worker-top-scan-attendance"
-          class="btn ${workerTodayCheckIn ? "btn--ghost" : "btn--gold"} worker-attendance-top-btn"
-          style="${workerTodayCheckIn ? "border-color:rgba(34,197,94,0.5); color:#22c55e;" : ""}"
-          onclick="openTechnicianQrScanModal()"
-        >
-          <i class="fas fa-qrcode"></i> Escanear Asistencia
-        </button>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          ${
+            hasPendingAttSync
+              ? `<button type="button" id="btn-worker-retry-att-sync" class="btn btn--warning btn--sm" style="font-weight:900;" onclick="retryPendingAttendanceUploadNow()">
+                   <i class="fas fa-cloud-arrow-up"></i> Subir a SICS Ahora
+                 </button>`
+              : ""
+          }
+          <button
+            type="button"
+            id="btn-worker-top-scan-attendance"
+            class="btn ${workerTodayCheckIn ? "btn--ghost" : "btn--gold"} worker-attendance-top-btn"
+            style="${workerTodayCheckIn ? "border-color:rgba(34,197,94,0.5); color:#22c55e;" : ""}"
+            onclick="openTechnicianQrScanModal()"
+          >
+            <i class="fas fa-qrcode"></i> Escanear Asistencia
+          </button>
+        </div>
       </div>
     `
     : "";
@@ -19682,9 +20103,8 @@ function setSubtaskToPending(subtaskId) {
 
 function registerWorkerActiveDayProject(workerId, workerName, troquelCode, serviceDesc) {
   const todayIso = getLocalIsoDate();
-  const existing = db.asistencias.find(
-    (a) => a.usuario_id === workerId && cleanDateISO(a.fecha) === todayIso
-  );
+  if (!Array.isArray(db.asistencias)) db.asistencias = [];
+  const existing = findBestAttendanceRecordForUserDay({ id_usuario: workerId, nombre: workerName }, todayIso);
   const projectLabel = `Troquel #${troquelCode} (${serviceDesc})`;
   if (existing) {
     if (!String(existing.observacion || "").includes(`#${troquelCode}`)) {
@@ -19694,7 +20114,7 @@ function registerWorkerActiveDayProject(workerId, workerName, troquelCode, servi
     }
   } else {
     db.asistencias.unshift({
-      id_asist: "ASI-" + Date.now(),
+      id_asist: `ASI_${workerId}_${todayIso}`,
       usuario_id: workerId,
       nombre: workerName,
       fecha: todayIso,
@@ -21211,6 +21631,12 @@ function deletePayrollVoucher(voucherId, reopenUserId = "") {
       if (Array.isArray(voucher.pagos_detalle)) {
         voucher.pagos_detalle.forEach((pd) => { if (pd && pd.movimiento_id) movIdSet.add(pd.movimiento_id); });
       }
+      (db.finanzas_movimientos || []).forEach((m) => {
+        if (m && (movIdSet.has(m.id_mov) || m.voucher_id === voucherId)) {
+          const mid = m.id_mov || m.id_movimiento;
+          if (mid) recordExplicitDeletionTombstone("finanzas_movimientos", mid);
+        }
+      });
       db.finanzas_movimientos = (db.finanzas_movimientos || []).filter(
         (m) => !movIdSet.has(m.id_mov) && m.voucher_id !== voucherId
       );
@@ -24715,17 +25141,7 @@ function findBestAttendanceRecordForUserDay(userObj, dateIso) {
   });
   if (!matches.length) return null;
   // Priorizar siempre registros presenciales reales (QR / Kiosco / Matriz Semanal) sobre filas pasivas de "Destajo"
-  const score = (rec) => {
-    let sc = 0;
-    const ent = String(rec.hora_entrada || rec.hora_registro || "").trim().toLowerCase();
-    const met = String(rec.metodo_registro || rec.metodo || "").trim().toLowerCase();
-    if (ent && ent !== "destajo" && ent !== "--" && ent !== "-") sc += 10;
-    if (met.includes("qr") || met.includes("kiosco") || met.includes("pin") || met.includes("matriz")) sc += 6;
-    if (rec.codigo_sics) sc += 4;
-    if (rec.es_tardanza) sc += 1;
-    return sc;
-  };
-  return matches.slice().sort((a, b) => score(b) - score(a))[0];
+  return matches.slice().sort((a, b) => scoreAttendanceRecordPriority(b) - scoreAttendanceRecordPriority(a))[0];
 }
 
 function renderSicsWeeklyAttendanceMatrix() {
@@ -24770,7 +25186,7 @@ function renderSicsWeeklyAttendanceMatrix() {
           else if (code === "F") { uF++; totF++; }
           else if (code === "J") { uJ++; totJ++; }
           const subTxt = code === "P" || code === "T"
-            ? (rec.hora_entrada && rec.hora_entrada !== "Destajo" ? String(rec.hora_entrada).slice(0, 8) : meta.title)
+            ? formatAttendanceSicsSubtext(rec, meta.title)
             : (rec.motivo_ausencia ? String(rec.motivo_ausencia).slice(0, 9) : meta.title.slice(0, 7));
           const methodTag = String(rec.metodo_registro || rec.metodo || "").trim();
 
@@ -24900,12 +25316,11 @@ function renderSicsWeeklyAttendanceMatrix() {
 function openWeeklyAttendanceCellModal(userId, dateIso) {
   const u = (db.usuarios || []).find((x) => x.id_usuario === userId);
   if (!u) return;
-  const existing = (db.asistencias || []).find(
-    (a) => cleanDateISO(a.fecha, false) === dateIso && (a.usuario_id === u.id_usuario || a.nombre === u.nombre)
-  );
+  const existing = findBestAttendanceRecordForUserDay(u, dateIso);
   const curCode = existing ? getAttendanceSicsCode(existing) : "P";
-  const curIn = existing ? (existing.hora_entrada || "09:00 AM") : "09:00 AM";
-  const curOut = existing ? (existing.hora_salida || "") : "";
+  const curInRaw = existing ? existing.hora_entrada : "";
+  const curIn = isRealAttendanceEntryTime(curInRaw, existing && existing.estado) ? formatAttendanceTime12h(curInRaw) : "09:00 AM";
+  const curOut = existing ? (existing.hora_salida && existing.hora_salida !== "Por Pieza" ? existing.hora_salida : "") : "";
   const curReason = existing ? (existing.motivo_ausencia || existing.observacion || "") : "";
 
   openModal({
@@ -24966,13 +25381,11 @@ function saveWeeklyAttendanceCell(userId, dateIso) {
   };
 
   if (!Array.isArray(db.asistencias)) db.asistencias = [];
-  let rec = db.asistencias.find(
-    (a) => cleanDateISO(a.fecha, false) === dateIso && (a.usuario_id === u.id_usuario || a.nombre === u.nombre)
-  );
+  let rec = findBestAttendanceRecordForUserDay(u, dateIso);
 
   if (!rec) {
     rec = {
-      id_asist: "ASI-" + Date.now(),
+      id_asist: `ASI_${u.id_usuario}_${dateIso}`,
       usuario_id: u.id_usuario,
       nombre: u.nombre,
       fecha: dateIso
@@ -24980,14 +25393,24 @@ function saveWeeklyAttendanceCell(userId, dateIso) {
     db.asistencias.unshift(rec);
   }
 
+  const normalizedIn = inTime ? formatAttendanceTime12h(inTime) : "09:00 AM";
+  const normalizedOut = outTime ? formatAttendanceTime12h(outTime) : "";
+
+  rec.usuario_id = u.id_usuario;
+  rec.nombre = u.nombre;
+  rec.fecha = dateIso;
   rec.codigo_sics = code;
   rec.estado = labelMap[code] || "Puntual";
   rec.es_tardanza = code === "T";
-  rec.hora_entrada = (code === "P" || code === "T") ? (inTime || "09:00 AM") : "--";
-  rec.hora_salida = (code === "P" || code === "T") ? outTime : "";
+  rec.hora_entrada = (code === "P" || code === "T") ? (normalizedIn || "09:00 AM") : "--";
+  rec.hora_registro = rec.hora_entrada;
+  rec.hora_salida = (code === "P" || code === "T") ? normalizedOut : "";
   rec.motivo_ausencia = reason;
   rec.observacion = reason || labelMap[code];
   rec.metodo_registro = rec.metodo_registro || "Matriz Semanal";
+  rec.cloud_confirmed = true;
+
+  consolidateSameDayAttendanceForUser(u.id_usuario, u.nombre, dateIso, rec);
 
   saveDatabase(`Asistencia ${code} registrada: ${u.nombre} (${dateIso})`);
   closeModal();
@@ -24997,6 +25420,12 @@ function saveWeeklyAttendanceCell(userId, dateIso) {
 
 function clearWeeklyAttendanceCell(userId, dateIso) {
   const u = (db.usuarios || []).find((x) => x.id_usuario === userId);
+  (db.asistencias || []).forEach((a) => {
+    if (a && cleanDateISO(a.fecha, false) === dateIso && (a.usuario_id === userId || (u && a.nombre === u.nombre))) {
+      const aid = a.id_asist || a.id_asistencia;
+      if (aid) recordExplicitDeletionTombstone("asistencias", aid);
+    }
+  });
   db.asistencias = (db.asistencias || []).filter(
     (a) => !(cleanDateISO(a.fecha, false) === dateIso && (a.usuario_id === userId || (u && a.nombre === u.nombre)))
   );
@@ -29278,6 +29707,7 @@ function saveEditedCompleteOrder(orderId) {
 
   // Calcular totales actualizados estrictamente desde Servicios al Cliente + Repuestos
   recalcOrderTotalsFromClientServices(order);
+  order.updated_at = nowTs;
 
   // Registrar en bitácora (oculto automáticamente para perfiles técnicos por confidencialidad financiera)
   db.bitacora.push({
@@ -29293,7 +29723,10 @@ function saveEditedCompleteOrder(orderId) {
     fecha_hora: getLocalIsoDateTime()
   });
 
-  saveDatabase();
+  saveDatabase(`Orden #${troquel} modificada`);
+  if (typeof flushCloudPush === "function") {
+    Promise.resolve(flushCloudPush(true, { reason: `Orden #${troquel} modificada` })).catch(() => {});
+  }
   closeModal();
   renderApp();
   showToast(
@@ -29365,9 +29798,6 @@ function cancelOrArchiveFromEditModal(orderId) {
    CONTROL DE ASISTENCIA PRESENCIAL POR QR DINÁMICO Y POR PERFIL (JESÚS ANDRADE)
    Entrada, Salida a Almorzar, Regreso y Salida de Jornada con Anti-Fraude
    ============================================================================ */
-let kioskTimerInterval = null;
-let html5QrCodeScannerInstance = null;
-let qrAttendanceScanLocked = false;
 
 function getTodayAttendanceList() {
   const todayIso = getLocalIsoDate();
@@ -29395,17 +29825,12 @@ function toggleMandatoryAttendanceGate(enabled) {
 
 function getWorkerTodayCheckInRecord(userId) {
   if (!userId) return null;
-  const todayRecords = getTodayAttendanceList();
-  return (
-    todayRecords.find((a) => {
-      if (String(a.usuario_id || "") !== String(userId)) return false;
-      const entrada = String(a.hora_entrada || a.hora_registro || "").trim().toLowerCase();
-      const estado = String(a.estado || "").trim().toLowerCase();
-      // Excluir registros pasivos de "Destajo" / "Activo en Taller": exigir entrada presencial real
-      if (!entrada || entrada === "destajo" || estado === "activo en taller") return false;
-      return true;
-    }) || null
-  );
+  const todayRecords = getTodayAttendanceList().filter((a) => {
+    if (String(a.usuario_id || "") !== String(userId)) return false;
+    return isRealAttendanceEntryTime(a.hora_entrada || a.hora_registro, a.estado);
+  });
+  if (!todayRecords.length) return null;
+  return todayRecords.slice().sort((a, b) => scoreAttendanceRecordPriority(b) - scoreAttendanceRecordPriority(a))[0];
 }
 
 function isWorkerBlockedByAttendanceGate(user) {
@@ -29514,17 +29939,9 @@ function drawDynamicQrCode(container, text, size = 200) {
   container.appendChild(tokenBadge);
 }
 
-function openAttendanceKioskModal() {
-  if (kioskTimerInterval) clearInterval(kioskTimerInterval);
-
-  let secondsLeft = 45;
-
-  // En el kiosco de marcar asistencia SOLO deben figurar los técnicos de taller (Havell, Angel, Jose)
-  const activeWorkers = (db.usuarios || []).filter(
-    (u) => u.activo && u.rol === "tecnico"
-  );
-
-  const workersProfilesHtml = activeWorkers
+function buildKioskWorkersCardsHtml() {
+  const activeWorkers = (db.usuarios || []).filter((u) => u && u.activo && u.rol === "tecnico");
+  return activeWorkers
     .map((w) => {
       const pres = getWorkerCurrentPresence(w.id_usuario);
       let badgeColor = "#94a3b8";
@@ -29532,7 +29949,7 @@ function openAttendanceKioskModal() {
       let dotIcon = "fa-circle";
       if (pres.status === "en_taller") {
         badgeColor = "#22c55e";
-        badgeText = "En Taller";
+        badgeText = pres.rec && pres.rec.hora_entrada ? `En Taller · ${formatAttendanceTime12h(pres.rec.hora_entrada)}` : "En Taller";
         dotIcon = "fa-check-circle";
       } else if (pres.status === "en_almuerzo") {
         badgeColor = "#f59e0b";
@@ -29545,26 +29962,111 @@ function openAttendanceKioskModal() {
       }
 
       return `
-        <button type="button" class="kiosk-worker-card-btn" onclick="quickAttendanceByProfile('${w.id_usuario}')" title="Marcar entrada/salida para ${w.nombre}">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <strong style="font-size:12.5px; color:var(--text-main);">${w.nombre}</strong>
-            <span style="font-size:10.5px; font-weight:800; color:${badgeColor}; display:flex; align-items:center; gap:4px;">
-              <i class="fas ${dotIcon}"></i> ${badgeText}
+        <button type="button" class="kiosk-worker-card-btn" onclick="quickAttendanceByProfile('${w.id_usuario}')" title="Marcar entrada/salida para ${escapeHtml(w.nombre)}">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <strong style="font-size:12.5px; color:var(--text-main);">${escapeHtml(w.nombre)}</strong>
+            <span style="font-size:10.5px; font-weight:800; color:${badgeColor}; display:flex; align-items:center; gap:4px; white-space:nowrap;">
+              <i class="fas ${dotIcon}"></i> ${escapeHtml(badgeText)}
             </span>
           </div>
           <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
-            ${w.rol_label || w.rol} · <span style="color:var(--renacer-gold); font-weight:700;">Tocar para marcar</span>
+            ${escapeHtml(w.rol_label || w.rol)} · <span style="color:var(--renacer-gold); font-weight:700;">Tocar para marcar</span>
           </div>
         </button>
       `;
     })
     .join("");
+}
+
+async function pollKioskAttendanceUpdatesFromCloud() {
+  if (activeModalKind !== "attendance_kiosk") {
+    if (kioskLivePollInterval) {
+      clearInterval(kioskLivePollInterval);
+      kioskLivePollInterval = null;
+    }
+    return false;
+  }
+  const listEl = document.getElementById("kiosk-workers-list");
+  if (!listEl) return false;
+  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) return false;
+  if (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending) return false;
+
+  const pollStartTs = Date.now();
+  try {
+    const prevChecked = new Set(
+      (db.usuarios || [])
+        .filter((u) => u && u.rol === "tecnico" && getWorkerTodayCheckInRecord(u.id_usuario))
+        .map((u) => u.id_usuario)
+    );
+    const useSinceRev = hasSyncedFromCloudOnce && lastKnownCloudRevision > 0;
+    const syncUrl = useSinceRev
+      ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}&t=${Date.now()}`
+      : `${GAS_API_URL}?action=sync_all&t=${Date.now()}`;
+    const res = await fetchWithTimeout(syncUrl, {}, 12000);
+    const json = await res.json();
+    if (!json || !json.success || !json.data || json.data.busy || json.data.unchanged) {
+      return false;
+    }
+    if (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending || lastLocalMutationTs > pollStartTs || activeModalKind !== "attendance_kiosk") {
+      return false;
+    }
+    const freshDb = hydrateDatabaseFromSheets(json.data);
+    hasSyncedFromCloudOnce = true;
+    lastCloudPullDoneTs = Date.now();
+    if (typeof json.data.revision === "number") {
+      lastKnownCloudRevision = json.data.revision;
+      try { localStorage.setItem(CLOUD_REV_KEY, String(lastKnownCloudRevision)); } catch (e) {}
+    }
+    db = freshDb;
+    lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(db));
+    saveLocalOnly();
+    captureSyncedRecordDigests(db);
+
+    const updatedListEl = document.getElementById("kiosk-workers-list");
+    if (updatedListEl) {
+      updatedListEl.innerHTML = buildKioskWorkersCardsHtml();
+    }
+
+    const newlyArrived = (db.usuarios || []).filter(
+      (u) => u && u.rol === "tecnico" && !prevChecked.has(u.id_usuario) && getWorkerTodayCheckInRecord(u.id_usuario)
+    );
+    const feedEl = document.getElementById("kiosk-live-feed");
+    if (newlyArrived.length > 0) {
+      const lastTech = newlyArrived[newlyArrived.length - 1];
+      const rec = getWorkerTodayCheckInRecord(lastTech.id_usuario);
+      const code = rec ? getAttendanceSicsCode(rec) : "P";
+      const tm = rec ? formatAttendanceTime12h(rec.hora_entrada) : "";
+      const msg = `Detectado en vivo: ${lastTech.nombre} (${tm} · ${code})`;
+      if (feedEl) {
+        feedEl.classList.remove("hidden");
+        feedEl.innerHTML = `<i class="fas fa-check-circle"></i> <strong>${escapeHtml(msg)}</strong>`;
+      }
+      showToast(msg, "success");
+    }
+
+    if (currentTab === "attendance" || currentTab === "dashboard") {
+      try { renderScreen(); } catch (e) {}
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function openAttendanceKioskModal() {
+  if (kioskTimerInterval) clearInterval(kioskTimerInterval);
+  if (kioskLivePollInterval) clearInterval(kioskLivePollInterval);
+  setActiveModalKind("attendance_kiosk");
+
+  let secondsLeft = 45;
+  const workersProfilesHtml = buildKioskWorkersCardsHtml();
 
   openModal({
     title: "Kiosco de Asistencia Presencial (QR Dinámico y Perfil)",
     icon: "fa-qrcode",
     wide: true,
     body: `
+      <div id="kiosk-live-feed" class="hidden" style="margin-bottom:12px; padding:9px 14px; border-radius:10px; background:rgba(34,197,94,0.16); border:1.5px solid rgba(34,197,94,0.55); color:#22c55e; font-size:12.5px; display:flex; align-items:center; gap:8px;"></div>
       <div style="display:grid; grid-template-columns: 1fr 1fr; gap:18px; align-items:start;" class="kiosk-grid-responsive">
         <!-- COLUMNA IZQUIERDA: QR DINÁMICO ANTI-FRAUDE 45s -->
         <div class="attendance-kiosk-wrapper" style="background:var(--bg-card); border:1.5px solid var(--border-subtle); border-radius:16px; padding:18px;">
@@ -29590,14 +30092,15 @@ function openAttendanceKioskModal() {
 
         <!-- COLUMNA DERECHA: REGISTRO DIRECTO POR PERFIL (SI NO TIENEN TELÉFONO) -->
         <div style="background:var(--bg-card); border:1.5px solid var(--border-subtle); border-radius:16px; padding:18px;">
-          <div style="font-size:12.5px; color:#38bdf8; font-weight:900; text-transform:uppercase; margin-bottom:4px;">
-            <i class="fas fa-user-circle"></i> Marcar por Perfil (Sin Teléfono)
+          <div style="font-size:12.5px; color:#38bdf8; font-weight:900; text-transform:uppercase; margin-bottom:4px; display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span><i class="fas fa-user-circle"></i> Marcar por Perfil (En Vivo)</span>
+            <span style="font-size:10px; color:#22c55e; font-weight:800;"><i class="fas fa-circle" style="font-size:7px;"></i> Refresco cada 4s</span>
           </div>
           <p style="font-size:11.5px; color:var(--text-muted); margin-bottom:12px;">
-            Si se dañó el teléfono o no lo tienen a mano, el técnico toca su perfil e ingresa su PIN numérico.
+            Al escanear o marcar aquí, la asistencia aparece en vivo aquí mismo y en la Matriz SICS.
           </p>
 
-          <div style="display:grid; gap:8px;">
+          <div id="kiosk-workers-list" style="display:grid; gap:8px;">
             ${workersProfilesHtml}
           </div>
 
@@ -29643,6 +30146,10 @@ function openAttendanceKioskModal() {
       generateNewKioskQr();
     }
   }, 1000);
+
+  kioskLivePollInterval = setInterval(() => {
+    pollKioskAttendanceUpdatesFromCloud();
+  }, 4000);
 }
 
 function quickAttendanceByProfile(userId) {
@@ -29722,7 +30229,7 @@ async function ensureHtml5QrcodeLoaded() {
   let ctor = resolveHtml5QrcodeCtor();
   if (ctor) return ctor;
   const sources = [
-    `./html5-qrcode.min.js?v=20261130_v52_5`,
+    `./html5-qrcode.min.js?v=20261201_v52_6`,
     "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js",
     "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"
   ];
@@ -29752,6 +30259,7 @@ function stopActiveQrScannerSafely() {
 function openTechnicianQrScanModal() {
   stopActiveQrScannerSafely();
   qrAttendanceScanLocked = false;
+  setActiveModalKind("attendance_scanner");
 
   openModal({
     title: "Escanear QR de Asistencia Presencial",
@@ -29991,14 +30499,16 @@ function promptManagerAuthorizedAttendancePin(targetUserId) {
 function handleAttendanceActionForUser(user, method) {
   const now = new Date();
   const todayIso = getLocalIsoDate(now);
-  const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const timeStr = formatAttendanceTime12h(now);
 
-  let existing = (db.asistencias || []).find((a) => cleanDateISO(a.fecha, false) === todayIso && a.usuario_id === user.id_usuario);
+  const existing = findBestAttendanceRecordForUserDay(user, todayIso);
+  const hasRealEntry = Boolean(existing && isRealAttendanceEntryTime(existing.hora_entrada, existing.estado));
+  const displayEntry = hasRealEntry ? formatAttendanceTime12h(existing.hora_entrada) : "";
 
-  const entradaText = ((_o0) => (_o0 != null ? _o0.hora_entrada : undefined))(existing) ? `✅ Entrada: ${existing.hora_entrada} (${existing.estado})` : "⏳ Sin marcar entrada";
-  const almuerzoSalText = ((_o0) => (_o0 != null ? _o0.hora_salida_almuerzo : undefined))(existing) ? `✅ Salió a almuerzo: ${existing.hora_salida_almuerzo}` : "⏳ Sin salida a almuerzo";
-  const almuerzoRegText = ((_o0) => (_o0 != null ? _o0.hora_regreso_almuerzo : undefined))(existing) ? `✅ Regresó de almuerzo: ${existing.hora_regreso_almuerzo}` : "⏳ Sin regreso de almuerzo";
-  const salidaText = ((_o0) => (_o0 != null ? _o0.hora_salida : undefined))(existing) ? `✅ Salida final: ${existing.hora_salida}` : "⏳ Sin salida de jornada";
+  const entradaText = hasRealEntry ? `✅ Entrada: ${displayEntry} (${existing.estado})` : "⏳ Sin marcar entrada";
+  const almuerzoSalText = ((_o0) => (_o0 != null ? _o0.hora_salida_almuerzo : undefined))(existing) ? `✅ Salió a almuerzo: ${cleanTimeHuman(existing.hora_salida_almuerzo)}` : "⏳ Sin salida a almuerzo";
+  const almuerzoRegText = ((_o0) => (_o0 != null ? _o0.hora_regreso_almuerzo : undefined))(existing) ? `✅ Regresó de almuerzo: ${cleanTimeHuman(existing.hora_regreso_almuerzo)}` : "⏳ Sin regreso de almuerzo";
+  const salidaText = ((_o0) => (_o0 != null && _o0.hora_salida !== "Por Pieza" ? _o0.hora_salida : undefined))(existing) ? `✅ Salida final: ${cleanTimeHuman(existing.hora_salida)}` : "⏳ Sin salida de jornada";
 
   Swal.fire({
     title: `Control de Horario: ${user.nombre}`,
@@ -30013,11 +30523,13 @@ function handleAttendanceActionForUser(user, method) {
           <div style="font-size:12px; color:var(--text-muted);">${salidaText}</div>
         </div>
 
-        <p style="font-weight:800; margin-bottom:10px; color:var(--text-main);">Selecciona la acción a certificar en este momento:</p>
+        <p style="font-weight:800; margin-bottom:10px; color:var(--text-main);">
+          ${hasRealEntry ? "Ya marcaste tu Entrada hoy. Elige Almuerzo o Salida si corresponde:" : "Pulsa 1. ENTRADA para registrar en Asistencia Semanal y desbloquear:"}
+        </p>
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-          <button type="button" id="swal-att-btn-entrada" class="btn btn--gold" style="padding:10px; font-weight:800; font-size:12px; display:flex; align-items:center; justify-content:center; gap:6px;">
-            <i class="fas fa-sun"></i> 1. Entrada
+          <button type="button" id="swal-att-btn-entrada" class="btn btn--gold" style="${!hasRealEntry ? "grid-column:1 / -1; padding:13px; font-size:13.5px;" : "padding:10px; font-size:12px; opacity:0.85;"} font-weight:900; display:flex; align-items:center; justify-content:center; gap:6px;">
+            <i class="fas fa-sun"></i> ${hasRealEntry ? "1. Confirmar Entrada" : "1. REGISTRAR ENTRADA AHORA (Desbloquear Mesa)"}
           </button>
           <button type="button" id="swal-att-btn-almuerzo-sal" class="btn btn--warning" style="padding:10px; font-weight:800; font-size:12px; display:flex; align-items:center; justify-content:center; gap:6px;">
             <i class="fas fa-utensils"></i> 2. Salida Almuerzo
@@ -30025,7 +30537,7 @@ function handleAttendanceActionForUser(user, method) {
           <button type="button" id="swal-att-btn-almuerzo-reg" class="btn btn--primary" style="padding:10px; font-weight:800; font-size:12px; display:flex; align-items:center; justify-content:center; gap:6px;">
             <i class="fas fa-undo"></i> 3. Regreso Almuerzo
           </button>
-          <button type="button" id="swal-att-btn-salida" class="btn btn--ghost" style="padding:10px; font-weight:800; font-size:12px; border-color:#0284c7; color:#38bdf8; display:flex; align-items:center; justify-content:center; gap:6px;">
+          <button type="button" id="swal-att-btn-salida" class="btn btn--ghost" style="grid-column:1 / -1; padding:10px; font-weight:800; font-size:12px; border-color:#0284c7; color:#38bdf8; display:flex; align-items:center; justify-content:center; gap:6px;">
             <i class="fas fa-door-open"></i> 4. Salida Jornada
           </button>
         </div>
@@ -30051,27 +30563,79 @@ function handleAttendanceActionForUser(user, method) {
   });
 }
 
+async function retryPendingAttendanceUploadNow() {
+  showToast("Subiendo tu asistencia a Gerencia (Asistencia Semanal)...", "info");
+  cloudPushConsecutiveFailures = 0;
+  const ok = await flushCloudPush(true, {
+    reason: "Reintento manual asistencia QR",
+    actor: currentUser ? currentUser.nombre : "Sistema",
+    actorRole: currentUser ? currentUser.rol : null
+  });
+  if (ok === true && currentUser) {
+    const rec = findBestAttendanceRecordForUserDay(currentUser, getLocalIsoDate());
+    if (rec) rec.cloud_confirmed = true;
+    saveLocalOnly();
+    renderApp();
+    showToast("Asistencia confirmada en Google Sheets (Asistencia Semanal).", "success");
+  } else if (ok === false) {
+    renderApp();
+    showToast("No hubo respuesta aún de Google Sheets. Verifica tu internet e intenta nuevamente.", "warning");
+  }
+}
+
+async function pushAttendanceCriticalWithRetry(rec, user, action) {
+  let synced = await flushCloudPush(true, {
+    reason: `Asistencia ${action} ${user.nombre}`,
+    actor: user.nombre,
+    actorRole: currentUser ? currentUser.rol : user.rol
+  });
+  if (synced === false) {
+    await new Promise((r) => setTimeout(r, 900));
+    cloudPushConsecutiveFailures = 0;
+    synced = await flushCloudPush(true, {
+      reason: `Reintento asistencia ${action} ${user.nombre}`,
+      actor: user.nombre,
+      actorRole: currentUser ? currentUser.rol : user.rol
+    });
+  }
+  return synced;
+}
+
 async function executeAttendanceAction(user, action, method) {
   if (!user) return;
   if (isDoubleActionGuard(`att_${user.id_usuario}_${action}`, 1800)) return;
   const now = new Date();
   const todayIso = getLocalIsoDate(now);
-  const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const timeStr = formatAttendanceTime12h(now);
   const methodLabel = method === "qr_dinamico_presencial"
     ? "QR Presencial"
     : (method === "perfil_kiosco" ? "Kiosco Perfil" : String(method || "QR Presencial"));
 
   let existing = findBestAttendanceRecordForUserDay(user, todayIso);
+  let preservedArrivalTime = "";
+  let sicsCodeForToast = "P";
+  let isLateForToast = false;
+  let displayTimeForToast = timeStr;
 
   if (action === "entrada") {
-    const isLate = now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() > 15);
-    const sicsCode = isLate ? "T" : "P";
-    const obsTxt = isLate
+    const hadRealEntryBefore = Boolean(existing && isRealAttendanceEntryTime(existing.hora_entrada, existing.estado));
+    if (hadRealEntryBefore) {
+      preservedArrivalTime = formatAttendanceTime12h(existing.hora_entrada);
+      displayTimeForToast = preservedArrivalTime;
+      isLateForToast = Boolean(existing.es_tardanza || getAttendanceSicsCode(existing) === "T");
+      sicsCodeForToast = getAttendanceSicsCode(existing) || (isLateForToast ? "T" : "P");
+    } else {
+      isLateForToast = now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() > 15);
+      sicsCodeForToast = isLateForToast ? "T" : "P";
+    }
+
+    const obsTxt = isLateForToast
       ? `Llegada después de las 9:15 AM (${methodLabel} - Horario oficial 9:00 AM – 6:00 PM)`
       : `Asistencia presencial puntual (${methodLabel} - Horario 9:00 AM – 6:00 PM)`;
+
     if (!existing) {
       existing = {
-        id_asist: "ASI-" + Date.now(),
+        id_asist: `ASI_${user.id_usuario}_${todayIso}`,
         fecha: todayIso,
         usuario_id: user.id_usuario,
         nombre: user.nombre,
@@ -30081,13 +30645,14 @@ async function executeAttendanceAction(user, action, method) {
         hora_regreso_almuerzo: "",
         hora_salida: "",
         estado_hoy: "En Taller",
-        estado: isLate ? "Tardanza" : "Puntual",
-        es_tardanza: isLate,
-        codigo_sics: sicsCode,
+        estado: isLateForToast ? "Tardanza" : "Puntual",
+        es_tardanza: isLateForToast,
+        codigo_sics: sicsCodeForToast,
         metodo_registro: methodLabel,
         metodo: method,
         motivo_ausencia: "",
         observacion: obsTxt,
+        cloud_confirmed: false,
         dispositivo: (typeof navigator !== "undefined" && navigator.userAgent ? navigator.userAgent : "").slice(0, 50)
       };
       if (!Array.isArray(db.asistencias)) db.asistencias = [];
@@ -30096,35 +30661,77 @@ async function executeAttendanceAction(user, action, method) {
       existing.usuario_id = user.id_usuario;
       existing.nombre = user.nombre;
       existing.fecha = todayIso;
-      existing.hora_entrada = timeStr;
-      existing.hora_registro = timeStr;
+      if (!hadRealEntryBefore) {
+        existing.hora_entrada = timeStr;
+        existing.hora_registro = timeStr;
+        existing.estado = isLateForToast ? "Tardanza" : "Puntual";
+        existing.es_tardanza = isLateForToast;
+        existing.codigo_sics = sicsCodeForToast;
+        existing.observacion = obsTxt;
+      } else {
+        existing.hora_entrada = preservedArrivalTime;
+        existing.hora_registro = preservedArrivalTime;
+      }
       if (existing.hora_salida === "Por Pieza") existing.hora_salida = "";
-      existing.estado = isLate ? "Tardanza" : "Puntual";
-      existing.es_tardanza = isLate;
-      existing.codigo_sics = sicsCode;
       existing.estado_hoy = "En Taller";
-      existing.metodo_registro = methodLabel;
-      existing.metodo = method;
-      existing.observacion = obsTxt;
+      if (!existing.metodo_registro || !hadRealEntryBefore) existing.metodo_registro = methodLabel;
+      if (!existing.metodo || !hadRealEntryBefore) existing.metodo = method;
+      existing.cloud_confirmed = false;
     }
+
+    existing = consolidateSameDayAttendanceForUser(user.id_usuario, user.nombre, todayIso, existing);
     saveDatabase(`Asistencia entrada ${user.nombre}`);
-    if (typeof Swal !== "undefined" && Swal && typeof Swal.close === "function") Swal.close();
-    closeModal();
-    renderApp();
-    showToast(`Entrada registrada (${timeStr} · ${isLate ? "Tardanza" : "Puntual"}). Sincronizando en Asistencia Semanal...`, isLate ? "warning" : "info");
-    const synced = await flushCloudPush(true, {
-      reason: `Asistencia entrada ${user.nombre}`,
-      actorRole: currentUser ? currentUser.rol : null
-    });
-    if (synced) {
-      showToast(`Asistencia de ${user.nombre} (${timeStr} · ${sicsCode}) sincronizada en Asistencia Semanal.`, isLate ? "warning" : "success");
+
+    // Mostrar estado de sincronización mientras confirma con Google Sheets para que el técnico no cierre Chrome antes de subir
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+      Swal.fire({
+        title: "Sincronizando con Asistencia Semanal...",
+        html: `<div style="font-size:13px; line-height:1.5;">Guardando entrada de <strong>${escapeHtml(user.nombre)}</strong> (${escapeHtml(displayTimeForToast)}) en Google Sheets.<br/><small style="color:#64748b;">Espera un momento antes de apagar la pantalla.</small></div>`,
+        allowOutsideClick: false,
+        showConfirmButton: false
+      });
+    }
+
+    const synced = await pushAttendanceCriticalWithRetry(existing, user, action);
+    if (synced !== false) {
+      existing.cloud_confirmed = true;
+      saveLocalOnly();
+      if (typeof Swal !== "undefined" && Swal && typeof Swal.close === "function") Swal.close();
+      closeModal();
+      renderApp();
+      showToast(
+        preservedArrivalTime
+          ? `Entrada de ${user.nombre} (${preservedArrivalTime} · ${sicsCodeForToast}) confirmada en Asistencia Semanal.`
+          : `Asistencia de ${user.nombre} (${displayTimeForToast} · ${sicsCodeForToast}) confirmada en Asistencia Semanal.`,
+        isLateForToast ? "warning" : "success"
+      );
+    } else {
+      existing.cloud_confirmed = false;
+      saveLocalOnly();
+      scheduleCloudRetry();
+      closeModal();
+      renderApp();
+      if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+        const retryChoice = await Swal.fire({
+          icon: "warning",
+          title: "Pendiente de subir a Gerencia",
+          html: `<div style="font-size:13px; line-height:1.5;">Tu asistencia de hoy (<strong>${escapeHtml(displayTimeForToast)}</strong>) se guardó en tu teléfono, pero Google Sheets no respondió aún.<br/>Pulsa <strong>Reintentar Subida</strong> con internet activo para que aparezca de una vez en el cuadro de Gerencia.</div>`,
+          showCancelButton: true,
+          confirmButtonColor: "#182254",
+          confirmButtonText: "Reintentar Subida Ahora",
+          cancelButtonText: "Continuar (Reintenta Automático)"
+        });
+        if (retryChoice && retryChoice.isConfirmed) {
+          await retryPendingAttendanceUploadNow();
+        }
+      }
     }
     return;
   }
 
   if (!existing) {
     existing = {
-      id_asist: "ASI-" + Date.now(),
+      id_asist: `ASI_${user.id_usuario}_${todayIso}`,
       fecha: todayIso,
       usuario_id: user.id_usuario,
       nombre: user.nombre,
@@ -30141,6 +30748,7 @@ async function executeAttendanceAction(user, action, method) {
       metodo: method,
       motivo_ausencia: "",
       observacion: `Asistencia presencial en taller (${methodLabel})`,
+      cloud_confirmed: false,
       dispositivo: (typeof navigator !== "undefined" && navigator.userAgent ? navigator.userAgent : "").slice(0, 50)
     };
     if (!Array.isArray(db.asistencias)) db.asistencias = [];
@@ -30150,32 +30758,36 @@ async function executeAttendanceAction(user, action, method) {
   if (action === "salida_almuerzo") {
     existing.hora_salida_almuerzo = timeStr;
     existing.estado_hoy = "En Almuerzo";
-    showToast(`Salida a almorzar registrada para ${user.nombre} (${timeStr}).`);
   } else if (action === "regreso_almuerzo") {
     existing.hora_regreso_almuerzo = timeStr;
     existing.estado_hoy = "En Taller";
-    showToast(`Regreso de almuerzo registrado para ${user.nombre} (${timeStr}).`);
   } else if (action === "salida_jornada") {
     existing.hora_salida = timeStr;
     existing.estado_hoy = "Jornada Finalizada";
-    showToast(`Salida final de jornada registrada para ${user.nombre} (${timeStr}).`);
   }
+  existing.cloud_confirmed = false;
+  existing = consolidateSameDayAttendanceForUser(user.id_usuario, user.nombre, todayIso, existing);
 
   saveDatabase(`Asistencia ${action} ${user.nombre}`);
   if (typeof Swal !== "undefined" && Swal && typeof Swal.close === "function") Swal.close();
   closeModal();
   renderApp();
-  await flushCloudPush(true, {
-    reason: `Asistencia ${action} ${user.nombre}`,
-    actorRole: currentUser ? currentUser.rol : null
-  });
+  const syncedOther = await pushAttendanceCriticalWithRetry(existing, user, action);
+  if (syncedOther !== false) {
+    existing.cloud_confirmed = true;
+    saveLocalOnly();
+    renderApp();
+    if (action === "salida_almuerzo") showToast(`Salida a almorzar confirmada para ${user.nombre} (${timeStr}).`);
+    else if (action === "regreso_almuerzo") showToast(`Regreso de almuerzo confirmado para ${user.nombre} (${timeStr}).`);
+    else if (action === "salida_jornada") showToast(`Salida final confirmada para ${user.nombre} (${timeStr}).`);
+  }
 }
 
 function markLunchReturnPrompt(asistId) {
   const rec = (db.asistencias || []).find((a) => a.id_asist === asistId);
   if (!rec) return;
   const now = new Date();
-  const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const timeStr = formatAttendanceTime12h(now);
   rec.hora_regreso_almuerzo = timeStr;
   rec.estado_hoy = "En Taller";
   saveDatabase();
@@ -30273,7 +30885,6 @@ function buildOrderPrintableBodySection(order) {
           <div><strong>Pieza:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(order.datos_motor) || "Cámara")}</div>
           <div><strong>Vehículo / Marca:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || "")} ${escapeHtml(((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || "")}</div>
           <div><strong>Serial Fundición:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.serial : undefined))(order.datos_motor) || "S/N")}</div>
-          <div><strong>Observaciones del Cliente:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.observaciones : undefined))(order.datos_motor) || "Ingreso regular a taller")}</div>
         </div>
       </div>
 
@@ -30298,6 +30909,17 @@ function buildOrderPrintableBodySection(order) {
           <td style="padding:7px 8px; text-align:right; font-weight:900; font-size:17px; color:#0f1638;">$${Number(order.monto_total).toFixed(2)}</td>
         </tr>
       </table>
+
+      <div class="notes-pdf-stack">
+        <div class="notes-pdf-box notes-pdf-box--obs">
+          <div class="notes-pdf-label">Observaciones del Cliente:</div>
+          <div class="notes-pdf-content">${escapeHtml(((_o1) => (_o1 != null ? _o1.observaciones : undefined))(order.datos_motor) || "Ingreso regular a taller")}</div>
+        </div>
+        <div class="notes-pdf-box notes-pdf-box--tech">
+          <div class="notes-pdf-label">Notas Técnicas:</div>
+          <div class="notes-pdf-content">${escapeHtml(String(order.notas_tecnicas || "").trim() || "Sin notas técnicas adicionales.")}</div>
+        </div>
+      </div>
 
       <div class="policies-box">
         <strong style="text-transform:uppercase; color:#b45309;">Políticas Oficiales y Términos de Garantía Renacer:</strong>
@@ -30332,6 +30954,12 @@ const ORDER_PDF_SHARED_CSS = `
   table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
   th { background: #0f1638; color: #ffffff; padding: 8px 10px; font-size: 11px; text-transform: uppercase; }
   .totals-table { width: 280px; margin-left: auto; margin-bottom: 16px; }
+  .notes-pdf-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+  .notes-pdf-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #0f1638; border-radius: 8px; padding: 8px 12px; }
+  .notes-pdf-box--tech { background: #f0f9ff; border-color: #bae6fd; border-left-color: #0284c7; }
+  .notes-pdf-label { font-size: 11px; font-weight: 800; text-transform: uppercase; color: #0f1638; margin-bottom: 3px; letter-spacing: 0.3px; }
+  .notes-pdf-box--tech .notes-pdf-label { color: #0369a1; }
+  .notes-pdf-content { font-size: 12px; color: #0f172a; white-space: pre-wrap; line-height: 1.45; }
   .policies-box { background: #fffbeb; border: 1px dashed #d97706; border-radius: 8px; padding: 10px 14px; font-size: 11px; margin-bottom: 28px; }
   .signatures-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; margin-top: 56px; text-align: center; }
   .sig-line { border-top: 1px solid #475569; padding-top: 6px; font-size: 11.5px; font-weight: bold; }
@@ -30771,8 +31399,18 @@ window.addEventListener("DOMContentLoaded", () => {
   // Cronómetro en tiempo real (Fase 3): actualiza cada segundo los trabajos "En Proceso"
   setInterval(tickLiveSubtaskTimers, 1000);
 
-  // Sincronización automática de fondo cada 20 segundos (zero-cost con sinceRev <1s cuando no hay cambios)
-  setInterval(() => syncFromGoogleSheets(true), 20000);
+  // Sincronización automática de fondo: cada 5s en Asistencia Semanal (zero-cost sinceRev) y cada 20s en el resto
+  setInterval(() => {
+    if (isAnyModalOpen()) return;
+    if (hasUnsyncedLocalChanges && !cloudPushInFlight && !cloudPushDebounceTimer && navigator.onLine !== false) {
+      _executeSingleCloudPush(true);
+      return;
+    }
+    const minAge = currentTab === "attendance" ? 4500 : 18500;
+    if (!lastCloudPullDoneTs || Date.now() - lastCloudPullDoneTs >= minAge) {
+      syncFromGoogleSheets(true, { skipCooldown: currentTab === "attendance" });
+    }
+  }, 5000);
 
   // Sincronizar automáticamente en vivo al regresar a la pestaña; al salir, empujar cualquier cambio pendiente con keepalive
   window.addEventListener("visibilitychange", () => {
@@ -30780,7 +31418,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (hasUnsyncedLocalChanges || cloudPushPending || cloudPushDebounceTimer) {
         sendKeepaliveCloudPushOnExit();
       }
-    } else if (!lastCloudPullDoneTs || Date.now() - lastCloudPullDoneTs >= 6000) {
+    } else if (!lastCloudPullDoneTs || Date.now() - lastCloudPullDoneTs >= 3000) {
       syncFromGoogleSheets(true);
     }
   });
@@ -30799,25 +31437,23 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
   window.addEventListener("focus", () => {
-    if (!lastCloudPullDoneTs || Date.now() - lastCloudPullDoneTs >= 6000) {
+    if (!lastCloudPullDoneTs || Date.now() - lastCloudPullDoneTs >= 3000) {
       syncFromGoogleSheets(true);
     }
   });
-  // Sincronización en tiempo real entre pestañas abiertas del mismo navegador (evita peleas entre perfiles en la misma PC)
+  // Sincronización atómica entre pestañas del mismo navegador:
+  // Jamás adelantar lastKnownCloudRevision ni lastSyncedRecordDigests si db en esta pestaña no se actualizó con el mismo snapshot!
   window.addEventListener("storage", (ev) => {
     try {
-      if (ev.key === CLOUD_REV_KEY && ev.newValue) {
-        const nextRev = Number(ev.newValue) || 0;
-        if (nextRev > lastKnownCloudRevision) lastKnownCloudRevision = nextRev;
-      }
-      if (ev.key === SYNC_BASE_DIGESTS_KEY && ev.newValue) {
-        const parsedBase = safeJsonParse(ev.newValue, null);
-        if (parsedBase && typeof parsedBase === "object") lastSyncedRecordDigests = parsedBase;
-      }
-      if (ev.key === STORAGE_KEY && ev.newValue && !hasUnsyncedLocalChanges && !cloudPushInFlight && !isAnyModalOpen()) {
+      if (ev.key === STORAGE_KEY && ev.newValue && !hasUnsyncedLocalChanges && !cloudPushInFlight && !cloudPushPending && !isAnyModalOpen()) {
         const parsedDb = safeJsonParse(ev.newValue, null);
         if (parsedDb && Array.isArray(parsedDb.usuarios)) {
           db = normalizeDatabaseSchema(parsedDb);
+          const revVal = Number(safeLocalStorageGet(CLOUD_REV_KEY) || "0") || 0;
+          if (revVal > lastKnownCloudRevision) lastKnownCloudRevision = revVal;
+          const baseRaw = safeLocalStorageGet(SYNC_BASE_DIGESTS_KEY);
+          const parsedBase = baseRaw ? safeJsonParse(baseRaw, null) : null;
+          if (parsedBase && typeof parsedBase === "object") lastSyncedRecordDigests = parsedBase;
           if (currentUser) renderApp();
         }
       }
@@ -31675,11 +32311,19 @@ function buildExecutiveReportsModel() {
     const advPendiente = getPendingUserAdvancesForIds(scopeIds).total;
     const netoPendiente = Math.max(0, brutoPendiente - advPendiente);
 
-    const attPeriod = (db.asistencias || []).filter(
+    const attRawPeriod = (db.asistencias || []).filter(
       (a) => (scopeIds.includes(a.usuario_id) || scopeNames.has(a.nombre)) && isDateInReportRange(a.fecha)
     );
+    const attBestByDay = new Map();
+    attRawPeriod.forEach((a) => {
+      const dIso = cleanDateISO(a.fecha, false) || "_";
+      const prev = attBestByDay.get(dIso);
+      if (!prev || scoreAttendanceRecordPriority(a) >= scoreAttendanceRecordPriority(prev)) {
+        attBestByDay.set(dIso, a);
+      }
+    });
     const attCounts = { P: 0, T: 0, F: 0, J: 0, L: 0 };
-    attPeriod.forEach((a) => {
+    attBestByDay.forEach((a) => {
       const code = getAttendanceSicsCode(a);
       if (attCounts[code] !== undefined) attCounts[code]++;
     });
