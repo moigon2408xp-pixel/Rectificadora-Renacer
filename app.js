@@ -84,7 +84,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.11.30.v52.4";
+const CURRENT_APP_VERSION = "2026.11.30.v52.5";
 const WARRANTY_DAYS_RENACER = 30;
 
 function addDaysToIsoDate(baseDateOrIso, days = WARRANTY_DAYS_RENACER) {
@@ -1785,7 +1785,8 @@ function prepareSheetsPayload(sourceDb) {
       repuestos_comprados_taller: Boolean(o.repuestos_comprados_taller),
       items_repuestos: Array.isArray(o.items_repuestos) ? o.items_repuestos : [],
       monto_repuestos: Number(o.monto_repuestos) || 0,
-      servicios_cliente: Array.isArray(o.servicios_cliente) ? o.servicios_cliente : undefined
+      servicios_cliente: Array.isArray(o.servicios_cliente) ? o.servicios_cliente : undefined,
+      notas_tecnicas: String(o.notas_tecnicas || "")
     };
     return {
       id_orden: o.id_orden || "",
@@ -2402,6 +2403,7 @@ function hydrateDatabaseFromSheets(cloudData) {
         serial: motorObj.serial || "S/N",
         observaciones: motorObj.observaciones || ""
       },
+      notas_tecnicas: String(motorObj.notas_tecnicas || ""),
       galeria_fotos_pieza: Array.isArray(fotosPieza) && (fotosPieza.length || Number(qcMeta.photos_updated_at) > 0) ? fotosPieza : [DEMO_PHOTOS.camaraCorsa],
       galeria_fotos_repuestos: Array.isArray(fotosRep) ? fotosRep : [],
       repuestos_comprados_taller: Boolean(motorObj.repuestos_comprados_taller),
@@ -3460,6 +3462,7 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     }
     out.tiempo_neto_minutos = Math.max(Number(s.tiempo_neto_minutos) || 0, Number(l.tiempo_neto_minutos) || 0);
     out.fecha_inicio_produccion = s.fecha_inicio_produccion || l.fecha_inicio_produccion || "";
+    out.notas_tecnicas = String(s.notas_tecnicas || "");
     out.galeria_fotos_pieza = mergedPhotos.galeria_fotos_pieza;
     out.galeria_fotos_repuestos = mergedPhotos.galeria_fotos_repuestos;
     out.photos_updated_at = mergedPhotos.photos_updated_at;
@@ -3481,6 +3484,7 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
   return {
     ...s,
     ...metaWinner,
+    notas_tecnicas: metaWinner.notas_tecnicas !== undefined ? String(metaWinner.notas_tecnicas || "") : String(s.notas_tecnicas || ""),
     // Dominio financiero protegido
     servicios_cliente: finWinner.servicios_cliente !== undefined ? finWinner.servicios_cliente : s.servicios_cliente,
     items_repuestos: finWinner.items_repuestos !== undefined ? finWinner.items_repuestos : s.items_repuestos,
@@ -5482,7 +5486,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v52.4 · Motor listo";
+      st.textContent = "v52.5 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -10576,6 +10580,9 @@ function renderOrdersCompactTable(orders) {
               <button type="button" class="btn btn--ghost btn--xs" onclick="openDualGalleryInspector('${o.id_orden}')" title="Fotos de pieza y repuestos">
                 <i class="fas fa-camera"></i>
               </button>
+              <button type="button" class="btn btn--ghost btn--xs" style="${o.notas_tecnicas ? "color:#38bdf8; border-color:rgba(56,189,248,0.55); background:rgba(56,189,248,0.12);" : ""}" onclick="openTechnicalNotesModal('${o.id_orden}')" title="${o.notas_tecnicas ? "Ver / Editar Notas Técnicas (con medidas cargadas)" : "Agregar Notas Técnicas (medidas y tolerancias)"}">
+                <i class="fas fa-ruler-combined"></i>
+              </button>
               <button type="button" class="btn btn--ghost btn--xs bitacora-btn-has-badge" onclick="openOrderCrmModal('${o.id_orden}')" title="Chat y Bitácora">
                 <i class="fas fa-comments"></i>${renderBitacoraUnreadBadgeHtml(o.id_orden, "bitacora-unread-badge--sm")}
               </button>
@@ -11179,6 +11186,10 @@ function renderOrderCardTelegramStyle(order) {
                  </button>`
               : ""
           }
+          <span style="color:#334155;">|</span>
+          <button type="button" class="order-clean-pill-btn" onclick="openTechnicalNotesModal('${order.id_orden}')" title="${order.notas_tecnicas ? "Ver / Editar Notas Técnicas (Medidas cargadas)" : "Agregar Notas Técnicas (Medidas y Tolerancias)"}" style="padding:3px 8px; gap:5px; font-size:11px; font-weight:900; border-radius:8px; ${order.notas_tecnicas ? "background:rgba(56,189,248,0.18); color:#38bdf8; border:1px solid rgba(56,189,248,0.55);" : "background:rgba(255,255,255,0.06); color:#e2e8f0; border:1px solid rgba(148,163,184,0.3);"}">
+            <i class="fas fa-ruler-combined"></i> <span>Notas Técnicas${order.notas_tecnicas ? " •" : ""}</span>
+          </button>
         </div>
 
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
@@ -11194,6 +11205,96 @@ function renderOrderCardTelegramStyle(order) {
       </div>
     </article>
   `;
+}
+
+function openTechnicalNotesModal(orderId) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const canEdit = Boolean(
+    currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "recepcion")
+  );
+  const clientObs = (order.datos_motor && order.datos_motor.observaciones) ? String(order.datos_motor.observaciones).trim() : "";
+  const techNotes = String(order.notas_tecnicas || "");
+  const safeTroquel = escapeHtml(order.codigo_troquel || order.id_orden);
+  const motorTxt = order.datos_motor
+    ? `${escapeHtml(order.datos_motor.modelo || "")} ${escapeHtml(order.datos_motor.marca || "")} (${escapeHtml(order.datos_motor.tipo_pieza || "Pieza")})`.trim()
+    : "";
+
+  openModal({
+    title: `Notas Técnicas (Medidas y Rectificación) — TROQUEL #${safeTroquel}`,
+    icon: "fa-ruler-combined",
+    body: `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; padding:10px 12px; border-radius:10px; background:var(--bg-input); border:1px solid var(--border-subtle);">
+        <div>
+          <div style="font-size:13.5px; font-weight:900; color:var(--text-main);">${motorTxt || "Pieza / Motor"}</div>
+          <div style="font-size:11.5px; color:var(--text-muted);">Troquel #${safeTroquel}${!(currentUser && currentUser.rol === "tecnico") ? ` · Cliente: <strong>${escapeHtml(order.nombre_cliente || "")}</strong>` : ""}</div>
+        </div>
+        <span style="font-size:11px; font-weight:800; padding:4px 9px; border-radius:99px; background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.45);">
+          <i class="fas fa-eye"></i> Visible en Mesa del Técnico
+        </span>
+      </div>
+
+      ${clientObs ? `
+        <div style="margin-bottom:12px; padding:10px 12px; border-radius:10px; background:rgba(245,223,0,0.06); border:1px solid rgba(245,223,0,0.3);">
+          <div style="font-size:11px; font-weight:900; color:var(--renacer-gold); text-transform:uppercase; margin-bottom:4px;">
+            <i class="fas fa-comment-dots"></i> Observaciones del Cliente (Recepción)
+          </div>
+          <div style="font-size:12.5px; color:var(--text-main); white-space:pre-wrap;">${escapeHtml(clientObs)}</div>
+        </div>
+      ` : ""}
+
+      <div class="form-field">
+        <label style="font-weight:900; color:#38bdf8; display:flex; align-items:center; gap:6px;">
+          <i class="fas fa-ruler-combined"></i> Notas Técnicas (Medidas, Cortes, Tolerancias e Instrucciones de Rectificación)
+        </label>
+        ${canEdit ? `
+          <textarea
+            id="quick-tech-notes-textarea"
+            rows="6"
+            placeholder="Ej: Bancada a 0.20, biela a 0.10, cepillar 0.15mm, instalar 16 guías de bronce, revisar altura de válvulas..."
+            style="width:100%; border-radius:10px; border:1.5px solid rgba(56,189,248,0.55); padding:10px 12px; background:var(--bg-input); color:var(--text-main); font-family:inherit; font-size:13.5px; line-height:1.5;"
+          >${escapeHtml(techNotes)}</textarea>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:5px;">
+            <i class="fas fa-info-circle"></i> Esta nota aparece destacada directamente en la mesa del técnico que va a rectificar esta pieza y se sincroniza al instante en la nube.
+          </div>
+        ` : `
+          <div style="padding:12px 14px; border-radius:10px; border:1.5px solid rgba(56,189,248,0.45); background:rgba(56,189,248,0.08); font-size:13.5px; line-height:1.55; color:var(--text-main); white-space:pre-wrap;">${techNotes ? escapeHtml(techNotes) : "Sin notas técnicas registradas todavía para esta pieza."}</div>
+        `}
+      </div>
+    `,
+    footer: canEdit
+      ? `
+        <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+        <button type="button" class="btn btn--gold" style="font-weight:900;" onclick="saveTechnicalNotesFromModal('${escapeHtml(order.id_orden)}')">
+          <i class="fas fa-save"></i> Guardar Notas Técnicas
+        </button>
+      `
+      : `<button type="button" class="btn btn--primary" onclick="closeModal()">Cerrar</button>`
+  });
+}
+
+function saveTechnicalNotesFromModal(orderId) {
+  const canEdit = Boolean(
+    currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "recepcion")
+  );
+  if (!canEdit) {
+    showToast("Solo Gerencia, Jefe de Taller o Recepción pueden editar las Notas Técnicas.", "warning");
+    return false;
+  }
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return false;
+  const el = document.getElementById("quick-tech-notes-textarea");
+  const nextNotes = el ? String(el.value || "").trim() : "";
+  order.notas_tecnicas = nextNotes;
+  order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+  saveDatabase(`Notas técnicas actualizadas Troquel #${order.codigo_troquel}`);
+  closeModal();
+  renderApp();
+  showToast(nextNotes ? `Notas Técnicas guardadas en Troquel #${order.codigo_troquel}.` : `Notas Técnicas limpiadas en Troquel #${order.codigo_troquel}.`, "success");
+  if (typeof flushCloudPush === "function") {
+    flushCloudPush(true, `Notas técnicas Troquel #${order.codigo_troquel}`).catch(() => {});
+  }
+  return true;
 }
 
 function sendQuickInlineChatMessage(orderId) {
@@ -12517,8 +12618,8 @@ function quickViewOrderDetails(orderId) {
           </div>
           <div style="font-size:15px; font-weight:900;">${formatVehicleModelFirstHtml(order.datos_motor, "card")}</div>
           <div style="font-size:12.5px; color:var(--text-main); margin-top:2px;">Pieza: <strong>${order.datos_motor.tipo_pieza}</strong></div>
-          ${order.datos_motor.serial_pieza ? `<div style="font-size:11.5px; color:var(--text-muted);">Serial: ${order.datos_motor.serial_pieza}</div>` : ""}
-          ${order.observaciones_iniciales ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:6px; font-style:italic;">Nota: "${order.observaciones_iniciales}"</div>` : ""}
+          ${order.datos_motor.serial && order.datos_motor.serial !== "S/N" ? `<div style="font-size:11.5px; color:var(--text-muted);">Serial: ${escapeHtml(order.datos_motor.serial)}</div>` : ""}
+          ${(order.datos_motor && order.datos_motor.observaciones) ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:6px;"><strong>Observaciones del Cliente:</strong> ${escapeHtml(order.datos_motor.observaciones)}</div>` : ""}
         </div>
 
         <div style="background:var(--bg-card); padding:12px 14px; border-radius:12px; border:1px solid var(--border-subtle);">
@@ -12534,6 +12635,19 @@ function quickViewOrderDetails(orderId) {
             ${cleanPhone ? `<a href="https://wa.me/${cleanPhone.startsWith('58') ? cleanPhone : '58' + cleanPhone.replace(/^0/, '')}" target="_blank" class="btn btn--xs" style="background:#25d366; color:#fff; text-decoration:none;"><i class="fab fa-whatsapp"></i> WhatsApp</a>` : ""}
           </div>
         </div>
+      </div>
+
+      <!-- Notas Técnicas (Medidas y Tolerancias para el Técnico) -->
+      <div style="margin-bottom:14px; padding:10px 14px; border-radius:12px; border:1.5px solid rgba(56,189,248,0.45); background:rgba(56,189,248,0.07);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:4px;">
+          <div style="font-size:11px; font-weight:900; color:#38bdf8; text-transform:uppercase;">
+            <i class="fas fa-ruler-combined"></i> Notas Técnicas (Medidas e Instrucciones para Rectificación)
+          </div>
+          <button type="button" class="btn btn--ghost btn--xs" style="border-color:rgba(56,189,248,0.55); color:#38bdf8; font-weight:800;" onclick="openTechnicalNotesModal('${order.id_orden}')">
+            <i class="fas fa-edit"></i> ${order.notas_tecnicas ? "Editar Notas Técnicas" : "Agregar Notas Técnicas"}
+          </button>
+        </div>
+        <div style="font-size:12.5px; color:var(--text-main); white-space:pre-wrap;">${order.notas_tecnicas ? escapeHtml(order.notas_tecnicas) : `<span style="color:var(--text-muted); font-style:italic;">Sin notas técnicas registradas aún.</span>`}</div>
       </div>
 
       <!-- Resumen Financiero -->
@@ -13811,14 +13925,18 @@ function addInventorySpareToTempOrder() {
     showToast("Selecciona un repuesto del inventario.", "warning");
     return;
   }
-  const qty = parseInt(((_o0) => (_o0 != null ? _o0.value : undefined))(qtyInp), 10) || 1;
+  const qty = Math.max(1, parseInt(((_o0) => (_o0 != null ? _o0.value : undefined))(qtyInp), 10) || 1);
   const spare = (db.inventario_repuestos || []).find((r) => r.id_repuesto === select.value);
   if (!spare) return;
 
-  if (spare.stock_actual < qty) {
+  const alreadyQueuedQty = (tempNewOrderState.itemsPresupuesto || [])
+    .filter((it) => it && it.es_repuesto_inventario && it.id_repuesto === spare.id_repuesto)
+    .reduce((acc, it) => acc + Math.max(1, Number(it.cantidad) || Number(it.cantidad_descontar) || 1), 0);
+
+  if ((Number(spare.stock_actual) || 0) < alreadyQueuedQty + qty) {
     Swal.fire({
       title: "Stock Insuficiente",
-      text: `Solo quedan ${spare.stock_actual} ${spare.unidad} de ${spare.nombre} en inventario.`,
+      text: `Solo quedan ${spare.stock_actual} ${spare.unidad || "pz"} de ${spare.nombre} en inventario${alreadyQueuedQty > 0 ? ` (ya tienes ${alreadyQueuedQty} en este presupuesto)` : ""}.`,
       icon: "warning",
       confirmButtonColor: "#182254"
     });
@@ -13826,12 +13944,16 @@ function addInventorySpareToTempOrder() {
   }
 
   const unitPrice = Number(spare.precio_venta) || 0;
-  const totalPrice = unitPrice * qty;
+  const totalPrice = Number((unitPrice * qty).toFixed(2));
 
   tempNewOrderState.itemsPresupuesto.push({
-    id_temp: "SP_" + Date.now(),
+    id_temp: "SP_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
     id_repuesto: spare.id_repuesto,
-    descripcion: `Repuesto: ${spare.nombre} (x${qty} ${spare.unidad || "pz"})`,
+    descripcion: `Repuesto: ${spare.nombre}`,
+    por_unidad: true,
+    unidad_label: spare.unidad || "Pieza",
+    cantidad: qty,
+    precio_unitario: unitPrice,
     monto: totalPrice,
     comision: 0,
     es_repuesto_inventario: true,
@@ -13839,7 +13961,7 @@ function addInventorySpareToTempOrder() {
   });
 
   renderTempBudgetItems();
-  showToast(`Repuesto "${spare.nombre}" (x${qty}) añadido al presupuesto ($${totalPrice.toFixed(2)}).`);
+  showToast(`Repuesto "${spare.nombre}" (x${qty} · $${unitPrice.toFixed(2)} c/u) añadido al presupuesto ($${totalPrice.toFixed(2)}).`);
 }
 
 function openNewOrderModal() {
@@ -14037,11 +14159,11 @@ function openNewOrderModal() {
             </div>
           </div>
           <div class="form-field" style="margin-top:10px;">
-            <label>Observaciones de Recepción (Fisuras, rayones, estado inicial)</label>
+            <label>Observaciones del Cliente (Reclamo, fallas o estado de llegada)</label>
             <textarea
               id="new-ord-obs"
               rows="3"
-              placeholder="Ej: Presenta recalentamiento entre cilindros 2 y 3, sin levas..."
+              placeholder="Ej: Cliente indica recalentamiento entre cilindros 2 y 3, llega sin levas..."
               style="width:100%; border-radius:10px; border:1.5px solid var(--border-color); padding:9px 12px; background:var(--bg-input); color:var(--text-main); font-family:inherit; font-size:13px;"
             ></textarea>
             <input type="hidden" id="new-ord-pieza" value="Cámara / Culata" />
@@ -14169,10 +14291,23 @@ function openNewOrderModal() {
           <div id="temp-budget-items-container"></div>
         </div>
 
-        <!-- 5. TÉRMINOS Y CONDICIONES OBLIGATORIAS DEL TALLER (ACTUALIZACIÓN 2026) -->
+        <!-- 6. NOTAS TÉCNICAS (MEDIDAS, TOLERANCIAS E INSTRUCCIONES PARA EL TÉCNICO) -->
+        <div class="form-section-box" style="border:1.5px solid rgba(56, 189, 248, 0.5); background:rgba(56, 189, 248, 0.05);">
+          <div class="form-section-title" style="color:#38bdf8; font-weight:900;">
+            <i class="fas fa-ruler-combined"></i> 6. Notas Técnicas (Medidas, Cortes y Tolerancias para el Técnico)
+          </div>
+          <textarea
+            id="new-ord-notas-tecnicas"
+            rows="3"
+            placeholder="Ej: Bancada a 0.20, biela a 0.10, cepillar 0.15mm, cambiar 16 guías... (Visible directamente en la mesa del técnico que rectifica)"
+            style="width:100%; border-radius:10px; border:1.5px solid rgba(56,189,248,0.45); padding:9px 12px; background:var(--bg-input); color:var(--text-main); font-family:inherit; font-size:13px;"
+          ></textarea>
+        </div>
+
+        <!-- 7. TÉRMINOS Y CONDICIONES OBLIGATORIAS DEL TALLER (ACTUALIZACIÓN 2026) -->
         <div class="form-section-box" style="background:rgba(245, 223, 0, 0.06); border:1.5px dashed var(--renacer-gold-warm);">
           <div class="form-section-title" style="color:var(--renacer-gold); font-weight:900;">
-            <i class="fas fa-balance-scale"></i> 5. Términos y Condiciones del Taller (Notificación Obligatoria al Cliente)
+            <i class="fas fa-balance-scale"></i> 7. Términos y Condiciones del Taller (Notificación Obligatoria al Cliente)
           </div>
           <div style="font-size:12px; color:var(--text-main); line-height:1.6; display:grid; gap:6px; margin-top:6px;">
             <div><strong>1. Plazo de Aprobación / Retiro:</strong> El cliente dispone de un plazo mínimo de tres (3) días para aprobar el presupuesto o retirar las piezas del taller.</div>
@@ -14493,6 +14628,15 @@ function updateTempBudgetItem(index, field, value) {
     const qty = Math.max(1, Number(value) || 1);
     item.cantidad = qty;
     if (qty > 1) item.por_unidad = true;
+    if (item.es_repuesto_inventario) {
+      item.cantidad_descontar = qty;
+      if (item.id_repuesto) {
+        const spChk = (db.inventario_repuestos || []).find((r) => r.id_repuesto === item.id_repuesto);
+        if (spChk && (Number(spChk.stock_actual) || 0) < qty) {
+          showToast(`Atención: solo hay ${spChk.stock_actual} ${spChk.unidad || "pz"} disponibles de "${spChk.nombre}" en inventario.`, "warning");
+        }
+      }
+    }
     const uPrice = Number(((_v) => (_v !== null && _v !== undefined ? _v : (item.monto)))(item.precio_unitario)) || 0;
     item.precio_unitario = uPrice;
     item.monto = Number((uPrice * qty).toFixed(2));
@@ -14656,6 +14800,7 @@ function saveNewOrder(targetMode = false) {
   const modelo = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-modelo")) || "").trim();
   const serial = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-serial")) || "").trim() || "S/N";
   const obs = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-obs")) || "").trim();
+  const notasTecnicas = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-notas-tecnicas")) || "").trim();
 
   if (!name || !troquel || !marca || !modelo) {
     showToast("Por favor completa Nombre del Cliente, Código de Troquel, Marca y Modelo.", "error");
@@ -14749,6 +14894,7 @@ function saveNewOrder(targetMode = false) {
       serial,
       observaciones: obs || (isGenericMigration ? "Orden migrada del sistema anterior." : "Recepción inicial con registro fotográfico.")
     },
+    notas_tecnicas: notasTecnicas,
     galeria_fotos_pieza: tempNewOrderState.galeriaPieza.length ? tempNewOrderState.galeriaPieza : [DEMO_PHOTOS.camaraCorsa],
     galeria_fotos_repuestos: tempNewOrderState.galeriaRepuestos,
     estado_actual: advanceToService ? "servicio" : (advanceToDiag ? "diagnostico" : "diagnostico_presupuesto"),
@@ -14773,7 +14919,7 @@ function saveNewOrder(targetMode = false) {
     if (it.es_repuesto_inventario && it.id_repuesto) {
       const sp = (db.inventario_repuestos || []).find((r) => r.id_repuesto === it.id_repuesto);
       if (sp) {
-        const cant = Number(it.cantidad_descontar) || 1;
+        const cant = Math.max(1, Number(it.cantidad) || Number(it.cantidad_descontar) || 1);
         sp.stock_actual = Math.max(0, (Number(sp.stock_actual) || 0) - cant);
         if (!Array.isArray(db.movimientos_inventario)) db.movimientos_inventario = [];
         db.movimientos_inventario.unshift({
@@ -15504,7 +15650,7 @@ function openSubtaskAssignmentModal(orderId, directAdvance = false) {
           <div style="font-size:12px; color:var(--text-muted); line-height:1.45;">
             Pieza: <strong>${escapeHtml(order.datos_motor.tipo_pieza)}</strong> · Serial: <strong>${escapeHtml(order.datos_motor.serial)}</strong><br/>
             Cliente: <strong>${escapeHtml(order.nombre_cliente)}</strong> (${escapeHtml(order.documento_cliente)})<br/>
-            Observaciones: ${escapeHtml(order.datos_motor.observaciones || "Sin observaciones")}
+            Observaciones del Cliente: ${escapeHtml(order.datos_motor.observaciones || "Sin observaciones")}
           </div>
         </div>
         <div class="form-section-box" style="margin-bottom:0; padding:12px 14px; border-color:rgba(245,223,0,0.35);">
@@ -15519,6 +15665,19 @@ function openSubtaskAssignmentModal(orderId, directAdvance = false) {
             <i class="fas fa-info-circle"></i> Los trabajos de destajo que agregues abajo son independientes y <strong>no alteran</strong> el precio facturado al cliente.
           </div>
         </div>
+      </div>
+
+      <!-- NOTAS TÉCNICAS EDITABLES DIRECTO EN LA MATRIZ (MEDIDAS PARA EL TÉCNICO) -->
+      <div class="form-section-box" style="margin-bottom:2px; padding:10px 14px; border-color:rgba(56,189,248,0.5); background:rgba(56,189,248,0.06);">
+        <div class="form-section-title" style="color:#38bdf8; margin-bottom:6px; font-size:12px;">
+          <i class="fas fa-ruler-combined"></i> Notas Técnicas para el Técnico (Medidas, Cortes y Tolerancias — Visible en su Mesa)
+        </div>
+        <textarea
+          id="assign-modal-notas-tecnicas"
+          rows="2"
+          placeholder="Ej: Bancada a 0.20, biela a 0.10, cepillar 0.15mm, instalar 16 guías..."
+          style="width:100%; border-radius:8px; border:1.5px solid rgba(56,189,248,0.45); padding:7px 10px; background:var(--bg-input); color:var(--text-main); font-family:inherit; font-size:12.5px;"
+        >${escapeHtml(order.notas_tecnicas || "")}</textarea>
       </div>
 
       <!-- SELECTOR RÁPIDO DESDE LISTA B (CATÁLOGO DE TRABAJOS DE DESTAJO & OUTSOURCING) -->
@@ -15758,6 +15917,9 @@ function pickDestajoWorkForOrder(orderId, destajoId) {
   }
 
   const unitPay = Number(work.pago_destajo) || 0;
+  const unitHint = resolveRequestedUnitsForDestajoWork(order, work);
+  const initialQty = Math.max(1, Number(unitHint.qty) || 1);
+  const initialTotalComm = Number((unitPay * initialQty).toFixed(2));
   const newSub = {
     id_subtarea: generateUniqueSubtaskId(),
     orden_id: order.id_orden,
@@ -15766,11 +15928,11 @@ function pickDestajoWorkForOrder(orderId, destajoId) {
     tecnico_id: defaultTechId,
     nombre_tecnico: defaultTechName,
     monto_servicio: 0,
-    por_unidad: Boolean(work.por_unidad),
+    por_unidad: Boolean(work.por_unidad || unitHint.porUnidad || initialQty > 1),
     unidad_label: work.unidad_label || "",
-    cantidad: 1,
+    cantidad: initialQty,
     pago_unitario: unitPay,
-    comision_base_tecnico: unitPay,
+    comision_base_tecnico: initialTotalComm,
     es_outsourcing: Boolean(work.es_outsourcing),
     es_repuesto_externo: false,
     estado_subtarea: work.es_outsourcing ? "terminado" : "pendiente",
@@ -15784,7 +15946,10 @@ function pickDestajoWorkForOrder(orderId, destajoId) {
   tempAssignmentState.subtasks.push(newSub);
 
   renderAssignmentModalRows(orderId);
-  showToast(`Trabajo #${tempAssignmentState.subtasks.length}: "${work.nombre}" ($${unitPay.toFixed(2)}${work.por_unidad ? " c/u" : ""}) agregado a la matriz.`, "success");
+  const qtyToastText = initialQty > 1
+    ? ` (x${initialQty} uds. × $${unitPay.toFixed(2)} = $${initialTotalComm.toFixed(2)})`
+    : ` ($${unitPay.toFixed(2)}${work.por_unidad ? " c/u" : ""})`;
+  showToast(`Trabajo #${tempAssignmentState.subtasks.length}: "${work.nombre}"${qtyToastText} agregado a la matriz.`, "success");
 }
 
 function removeSubtaskFromAssignmentDraft(subtaskId, orderId) {
@@ -16016,31 +16181,169 @@ function assignAllSubtasksInModalTo(techId, orderId) {
   }
 }
 
+function extractRequestedQtyFromService(srv) {
+  if (!srv) return 1;
+  const directQty = Number(srv.cantidad);
+  if (isFinite(directQty) && directQty > 1) {
+    return Math.max(1, Math.round(directQty));
+  }
+  const desc = String(srv.descripcion || srv.nombre || "");
+  const m = desc.match(/(?:\(\s*x|\bx)\s*(\d{1,3})\b/i);
+  if (m && m[1]) {
+    const parsed = parseInt(m[1], 10);
+    if (isFinite(parsed) && parsed > 1 && parsed <= 100) {
+      return parsed;
+    }
+  }
+  return 1;
+}
+
+function normalizeUnitStemForMatch(str) {
+  let s = normalizeTextPlain(str || "").trim();
+  if (!s) return "";
+  if (s.endsWith("es") && s.length > 4) s = s.slice(0, -2);
+  else if (s.endsWith("s") && s.length > 3) s = s.slice(0, -1);
+  return s;
+}
+
+const DESTAJO_UNIT_DOMAIN_STEMS = [
+  "guia", "valvula", "asiento", "piston", "cilindro", "biela", "camisa",
+  "rosca", "esparrago", "bujia", "inyector", "sello", "gorro", "taquete",
+  "leva", "bancada", "munon", "tapa", "buje", "casquillo", "bronce",
+  "tornillo", "pasador", "arandela", "anillo", "cono", "botador", "balancin"
+];
+
+function extractDomainStemsFromText(str) {
+  const norm = normalizeTextPlain(str || "");
+  if (!norm) return [];
+  const words = norm.split(/[^a-z0-9]+/).filter(Boolean);
+  const found = [];
+  for (let i = 0; i < words.length; i++) {
+    const stem = normalizeUnitStemForMatch(words[i]);
+    if (DESTAJO_UNIT_DOMAIN_STEMS.indexOf(stem) !== -1 && found.indexOf(stem) === -1) {
+      found.push(stem);
+    }
+  }
+  return found;
+}
+
 function getExpectedListaBForOrder(order) {
   if (!order) return [];
   const clientServices = getOrderClientServices(order);
   const catList = db.catalogo_servicios || [];
   const destajoById = new Map((db.catalogo_destajo || []).map((w) => [String(w.id_destajo), w]));
-  const seen = new Set();
+  const byWorkId = new Map();
   const out = [];
 
   clientServices.forEach((srv) => {
     const srvNorm = normalizeTextPlain(srv.descripcion || srv.nombre || "");
-    const catMatch = catList.find((c) => {
-      if (!c) return false;
-      if (srv.id_cat && String(c.id_cat) === String(srv.id_cat)) return true;
-      return normalizeTextPlain(c.nombre) === srvNorm;
-    });
+    const catMatch =
+      (srv.id_cat ? catList.find((c) => c && String(c.id_cat) === String(srv.id_cat)) : null) ||
+      catList.find((c) => c && normalizeTextPlain(c.nombre) === srvNorm);
     if (!catMatch || !Array.isArray(catMatch.destajo_ids)) return;
+
+    const srvQty = extractRequestedQtyFromService(srv);
+    const isExplicitUnitSource = Boolean(srv.por_unidad) || Boolean(catMatch.por_unidad) || srvQty > 1;
+    const isOneToOnePerUnit = catMatch.destajo_ids.length === 1 && isExplicitUnitSource;
+
     catMatch.destajo_ids.forEach((did) => {
-      const w = destajoById.get(String(did));
-      if (w && w.activo !== false && !seen.has(String(w.id_destajo))) {
-        seen.add(String(w.id_destajo));
-        out.push({ work: w, sourceService: catMatch.nombre, sourceCatId: catMatch.id_cat || "" });
+      const key = String(did);
+      const w = destajoById.get(key);
+      if (!w || w.activo === false) return;
+      const shouldScaleQty = Boolean(w.por_unidad) || isOneToOnePerUnit;
+
+      if (byWorkId.has(key)) {
+        const existing = byWorkId.get(key);
+        if (shouldScaleQty && isExplicitUnitSource) {
+          existing.explicitUnitQtySum = (Number(existing.explicitUnitQtySum) || 0) + srvQty;
+          existing.expectedQty = Math.max(1, existing.explicitUnitQtySum);
+          existing.shouldUseUnitMode = Boolean(existing.shouldUseUnitMode || existing.expectedQty > 1);
+        }
+        return;
       }
+
+      const explicitSum = shouldScaleQty && isExplicitUnitSource ? srvQty : 0;
+      const expectedQty = explicitSum > 0 ? explicitSum : 1;
+      const entry = {
+        work: w,
+        sourceService: catMatch.nombre,
+        sourceCatId: catMatch.id_cat || "",
+        explicitUnitQtySum: explicitSum,
+        expectedQty: Math.max(1, expectedQty),
+        shouldUseUnitMode: Boolean(w.por_unidad || (shouldScaleQty && expectedQty > 1))
+      };
+      byWorkId.set(key, entry);
+      out.push(entry);
     });
   });
   return out;
+}
+
+function resolveRequestedUnitsForDestajoWork(order, work) {
+  if (!order || !work) return { qty: 1, porUnidad: Boolean(work && work.por_unidad) };
+
+  // 1. Prioridad máxima: vínculo oficial Lista A -> Lista B
+  const expected = getExpectedListaBForOrder(order);
+  const direct = expected.find((e) => e && e.work && String(e.work.id_destajo) === String(work.id_destajo));
+  if (direct && direct.expectedQty > 1) {
+    return { qty: direct.expectedQty, porUnidad: true };
+  }
+
+  // 2. Fallback inteligente: si el trabajo de Lista B es por unidad o coincide en nombre/pieza con un ítem por unidad del presupuesto
+  const clientServices = getOrderClientServices(order);
+  const workNorm = normalizeTextPlain(work.nombre || "");
+  const workUnitStem = normalizeUnitStemForMatch(work.unidad_label || "");
+  const workStems = extractDomainStemsFromText(work.nombre || "");
+  if (workUnitStem && workStems.indexOf(workUnitStem) === -1) {
+    workStems.push(workUnitStem);
+  }
+
+  let matchedServiceQty = 0;
+  let matchedSpareQty = 0;
+
+  clientServices.forEach((srv) => {
+    const qty = extractRequestedQtyFromService(srv);
+    if (qty <= 1) return;
+    const srvNorm = normalizeTextPlain(srv.descripcion || srv.nombre || "");
+    const srvUnitStem = normalizeUnitStemForMatch(srv.unidad_label || "");
+    const srvStems = extractDomainStemsFromText(srv.descripcion || srv.nombre || "");
+    if (srvUnitStem && srvStems.indexOf(srvUnitStem) === -1) {
+      srvStems.push(srvUnitStem);
+    }
+
+    const exactNameMatch = Boolean(workNorm && srvNorm && (srvNorm.indexOf(workNorm) !== -1 || workNorm.indexOf(srvNorm) !== -1));
+    const unitLabelMatch = Boolean(
+      work.por_unidad &&
+      workUnitStem &&
+      srvUnitStem &&
+      workUnitStem === srvUnitStem &&
+      workUnitStem !== "pieza" &&
+      workUnitStem !== "unidad" &&
+      workUnitStem !== "pz" &&
+      workUnitStem !== "ud"
+    );
+    let stemMatch = false;
+    if (work.por_unidad && workStems.length && srvStems.length) {
+      for (let i = 0; i < workStems.length; i++) {
+        if (srvStems.indexOf(workStems[i]) !== -1) {
+          stemMatch = true;
+          break;
+        }
+      }
+    }
+
+    if (exactNameMatch || unitLabelMatch || stemMatch) {
+      const isSpare = Boolean(srv.es_repuesto_inventario) || srvNorm.indexOf("repuesto") === 0;
+      if (isSpare) matchedSpareQty += qty;
+      else matchedServiceQty += qty;
+    }
+  });
+
+  const bestQty = matchedServiceQty > 0 ? matchedServiceQty : matchedSpareQty;
+  if (bestQty > 1) {
+    return { qty: bestQty, porUnidad: true };
+  }
+  return { qty: 1, porUnidad: Boolean(work.por_unidad) };
 }
 
 function autoPopulateDestajoFromListaA(orderId) {
@@ -16065,7 +16368,10 @@ function autoPopulateDestajoFromListaA(orderId) {
   );
   let added = 0;
 
-  expected.forEach(({ work, sourceService, sourceCatId }) => {
+  expected.forEach((entry) => {
+    const work = entry.work;
+    const sourceService = entry.sourceService;
+    const sourceCatId = entry.sourceCatId;
     if (existingNorms.has(normalizeTextPlain(work.nombre))) return;
     let defaultTechId = null;
     let defaultTechName = "Sin asignar";
@@ -16077,6 +16383,8 @@ function autoPopulateDestajoFromListaA(orderId) {
       }
     }
     const unitPay = Number(work.pago_destajo) || 0;
+    const initialQty = Math.max(1, Number(entry.expectedQty) || 1);
+    const totalComm = Number((unitPay * initialQty).toFixed(2));
     const newSub = {
       id_subtarea: generateUniqueSubtaskId(),
       orden_id: order.id_orden,
@@ -16085,11 +16393,11 @@ function autoPopulateDestajoFromListaA(orderId) {
       tecnico_id: defaultTechId,
       nombre_tecnico: defaultTechName,
       monto_servicio: 0,
-      por_unidad: Boolean(work.por_unidad),
+      por_unidad: Boolean(work.por_unidad || entry.shouldUseUnitMode || initialQty > 1),
       unidad_label: work.unidad_label || "",
-      cantidad: 1,
+      cantidad: initialQty,
       pago_unitario: unitPay,
-      comision_base_tecnico: unitPay,
+      comision_base_tecnico: totalComm,
       es_outsourcing: Boolean(work.es_outsourcing),
       es_repuesto_externo: false,
       estado_subtarea: work.es_outsourcing ? "terminado" : "pendiente",
@@ -16167,15 +16475,19 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
           ${missingExpected.length ? `
             <div style="margin-top:4px; padding:8px 10px; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(217,119,6,0.4);">
               <strong style="color:#b45309; display:block; margin-bottom:5px;">Sub-trabajos de Lista B vinculados en Lista A aún no incluidos:</strong>
-              ${missingExpected.map((e) => `
+              ${missingExpected.map((e) => {
+                const expQty = Math.max(1, Number(e.expectedQty) || 1);
+                const expTotal = Number(((Number(e.work.pago_destajo || 0)) * expQty).toFixed(2));
+                return `
                 <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 0; cursor:pointer;">
                   <span style="display:flex; align-items:center; gap:7px;">
                     <input type="checkbox" class="swal-verify-add-work" value="${escapeHtml(e.work.id_destajo)}" style="width:15px; height:15px; accent-color:#d97706;" />
-                    <span>+ ${escapeHtml(e.work.nombre)} <small style="color:#64748b;">(de ${escapeHtml(e.sourceService)})</small></span>
+                    <span>+ ${escapeHtml(e.work.nombre)}${expQty > 1 ? ` <strong>(x${expQty})</strong>` : ""} <small style="color:#64748b;">(de ${escapeHtml(e.sourceService)})</small></span>
                   </span>
-                  <strong style="font-family:'JetBrains Mono',monospace;">$${Number(e.work.pago_destajo || 0).toFixed(2)}</strong>
+                  <strong style="font-family:'JetBrains Mono',monospace;">$${expTotal.toFixed(2)}</strong>
                 </label>
-              `).join("")}
+              `;
+              }).join("")}
             </div>
           ` : ""}
         </div>
@@ -16204,6 +16516,9 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
         const w = (db.catalogo_destajo || []).find((x) => String(x.id_destajo) === did);
         if (!w) return;
         const unitPay = Number(w.pago_destajo) || 0;
+        const unitHint = resolveRequestedUnitsForDestajoWork(order, w);
+        const initialQty = Math.max(1, Number(unitHint.qty) || 1);
+        const totalComm = Number((unitPay * initialQty).toFixed(2));
         const extTech = w.es_outsourcing
           ? (db.usuarios || []).find((u) => (u.rol === "outsourcing" || u.es_externo) && u.activo !== false)
           : null;
@@ -16215,11 +16530,11 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
           tecnico_id: extTech ? extTech.id_usuario : null,
           nombre_tecnico: extTech ? extTech.nombre : "Sin asignar",
           monto_servicio: 0,
-          por_unidad: Boolean(w.por_unidad),
+          por_unidad: Boolean(w.por_unidad || unitHint.porUnidad || initialQty > 1),
           unidad_label: w.unidad_label || "",
-          cantidad: 1,
+          cantidad: initialQty,
           pago_unitario: unitPay,
-          comision_base_tecnico: unitPay,
+          comision_base_tecnico: totalComm,
           es_outsourcing: Boolean(w.es_outsourcing),
           es_repuesto_externo: false,
           estado_subtarea: w.es_outsourcing ? "terminado" : "pendiente",
@@ -16300,6 +16615,11 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   const hasPendingOrUnassigned = !canOrderAutoAdvanceToQuality(order, draftSubs);
   let returnedToServiceFromLate = false;
   let explicitStageApplied = false;
+
+  const assignTechNotesEl = document.getElementById("assign-modal-notas-tecnicas");
+  if (assignTechNotesEl) {
+    order.notas_tecnicas = String(assignTechNotesEl.value || "").trim();
+  }
 
   if (!isArchivedOrCancelled && targetStageSel && targetStageSel !== "auto") {
     order.estado_actual = targetStageSel;
@@ -19102,6 +19422,17 @@ function renderWorkerPanelScreen() {
             : ""
         }
 
+        ${
+          ord.notas_tecnicas && String(ord.notas_tecnicas).trim()
+            ? `<div class="worker-tech-notes-callout" style="margin:6px 12px 0; padding:8px 11px; border-radius:10px; background:rgba(56,189,248,0.14); border:1.5px solid rgba(56,189,248,0.55); color:var(--text-main); font-size:12px; line-height:1.45;">
+                <div style="font-size:10.5px; font-weight:900; color:#38bdf8; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:2px;">
+                  <i class="fas fa-ruler-combined"></i> Notas Técnicas / Medidas
+                </div>
+                <div style="white-space:pre-wrap; font-weight:700;">${escapeHtml(ord.notas_tecnicas)}</div>
+              </div>`
+            : ""
+        }
+
         <!-- BARRA FINA DE PROGRESO -->
         <div class="worker-progress-track" style="height:4px; border-radius:0;">
           <div class="worker-progress-fill" style="width:${progressPercent}%; background:${isAllDone ? "#22c55e" : isUnstarted ? "#f5df00" : "#38bdf8"}; border-radius:0;"></div>
@@ -19127,6 +19458,9 @@ function renderWorkerPanelScreen() {
           <div class="worker-footer-controls-zone">
             ${troquelUnifiedControlsHtml}
             <div class="worker-footer-btns">
+              <button type="button" class="btn btn--ghost btn--xs" style="${ord.notas_tecnicas ? "border-color:rgba(56,189,248,0.6); color:#38bdf8; background:rgba(56,189,248,0.12); font-weight:800;" : ""}" onclick="openTechnicalNotesModal('${ord.id_orden}')" title="Ver Notas Técnicas y Medidas">
+                <i class="fas fa-ruler-combined"></i> Notas
+              </button>
               <button type="button" class="btn btn--ghost btn--xs" onclick="openDualGalleryInspector('${ord.id_orden}')" title="Fotos de recepción y repuestos">
                 <i class="fas fa-images"></i> Fotos
               </button>
@@ -28303,8 +28637,8 @@ function openEditCompleteOrderModal(orderId) {
             </div>
           </div>
           <div class="form-field" style="margin-top:10px;">
-            <label>Observaciones Técnicas / Diagnóstico de Entrada</label>
-            <textarea id="edit-ord-obs" rows="3" style="width:100%; border-radius:10px; border:1.5px solid var(--border-color); padding:10px; background:var(--bg-input); color:var(--text-main);" placeholder="Describe el estado de llegada, fisuras, guías rotas o detalles técnicos importantes...">${order.datos_motor.observaciones || ''}</textarea>
+            <label>Observaciones del Cliente</label>
+            <textarea id="edit-ord-obs" rows="3" style="width:100%; border-radius:10px; border:1.5px solid var(--border-color); padding:10px; background:var(--bg-input); color:var(--text-main);" placeholder="Reclamo del cliente, estado de llegada o detalles reportados en recepción...">${escapeHtml(order.datos_motor.observaciones || "")}</textarea>
           </div>
         </div>
 
@@ -28334,6 +28668,19 @@ function openEditCompleteOrderModal(orderId) {
             <div id="edit-services-live-dropdown" class="budget-services-dropdown-list hidden"></div>
           </div>
           <div id="edit-services-table-wrapper" style="overflow-x:auto;"></div>
+        </div>
+
+        <!-- 3B. NOTAS TÉCNICAS (MEDIDAS, TOLERANCIAS E INSTRUCCIONES PARA EL TÉCNICO) -->
+        <div class="form-section-box" style="border:1.5px solid rgba(56, 189, 248, 0.5); background:rgba(56, 189, 248, 0.05);">
+          <div class="form-section-title" style="color:#38bdf8; font-weight:900;">
+            <i class="fas fa-ruler-combined"></i> Notas Técnicas (Medidas, Cortes y Tolerancias para el Técnico)
+          </div>
+          <textarea
+            id="edit-ord-notas-tecnicas"
+            rows="3"
+            style="width:100%; border-radius:10px; border:1.5px solid rgba(56,189,248,0.45); padding:10px; background:var(--bg-input); color:var(--text-main); font-family:inherit; font-size:13px;"
+            placeholder="Ej: Bancada a 0.20, biela a 0.10, cepillar 0.15mm, cambiar 16 guías... (Visible directamente en la mesa del técnico)"
+          >${escapeHtml(order.notas_tecnicas || "")}</textarea>
         </div>
 
         <!-- 4. REPUESTOS DEL TALLER (ÁREA JAVIER ANDRADE) -->
@@ -28762,6 +29109,8 @@ function saveEditedCompleteOrder(orderId) {
   const modelo = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-modelo")) || "").trim();
   const serial = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-serial")) || "").trim();
   const obs = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-obs")) || "").trim();
+  const notasTecnicasEl = document.getElementById("edit-ord-notas-tecnicas");
+  const notasTecnicasEdit = notasTecnicasEl ? String(notasTecnicasEl.value || "").trim() : null;
 
   if (!troquel || !cliName || !marca || !modelo) {
     showToast("Por favor completa los campos obligatorios (*).", "error");
@@ -28874,6 +29223,9 @@ function saveEditedCompleteOrder(orderId) {
   order.datos_motor.modelo = modelo;
   order.datos_motor.serial = serial;
   order.datos_motor.observaciones = obs;
+  if (notasTecnicasEdit !== null) {
+    order.notas_tecnicas = notasTecnicasEdit;
+  }
 
   order.repuestos_comprados_taller = tempEditOrderState.comproRepuestosTaller;
   order.items_repuestos = tempEditOrderState.repuestos;
@@ -29370,7 +29722,7 @@ async function ensureHtml5QrcodeLoaded() {
   let ctor = resolveHtml5QrcodeCtor();
   if (ctor) return ctor;
   const sources = [
-    `./html5-qrcode.min.js?v=20261130_v52_4`,
+    `./html5-qrcode.min.js?v=20261130_v52_5`,
     "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js",
     "https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"
   ];
@@ -29921,7 +30273,7 @@ function buildOrderPrintableBodySection(order) {
           <div><strong>Pieza:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(order.datos_motor) || "Cámara")}</div>
           <div><strong>Vehículo / Marca:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || "")} ${escapeHtml(((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || "")}</div>
           <div><strong>Serial Fundición:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.serial : undefined))(order.datos_motor) || "S/N")}</div>
-          <div><strong>Diagnóstico Inicial:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.observaciones : undefined))(order.datos_motor) || "Ingreso regular a taller")}</div>
+          <div><strong>Observaciones del Cliente:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.observaciones : undefined))(order.datos_motor) || "Ingreso regular a taller")}</div>
         </div>
       </div>
 
