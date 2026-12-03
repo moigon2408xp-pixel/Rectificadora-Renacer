@@ -7544,6 +7544,12 @@ html[data-theme="light"] .worker-inline-photo-chip {
   color: #0369a1;
 }
 [data-theme="dark"] .sics-cell--J { color: #38bdf8; }
+.sics-cell--D {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(168, 85, 247, 0.55);
+  color: #7e22ce;
+}
+[data-theme="dark"] .sics-cell--D { color: #c084fc; }
 .sics-cell--L {
   background: rgba(100, 116, 139, 0.14);
   border-color: rgba(100, 116, 139, 0.4);
@@ -7749,6 +7755,45 @@ html[data-theme="light"] .worker-inline-photo-chip {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
+}
+.profit-stage-filter-bar {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.profit-stage-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.profit-stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 99px;
+  border: 1.5px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.profit-stage-chip:hover {
+  border-color: var(--renacer-gold);
+  color: var(--text-main);
+}
+.profit-stage-chip.is-selected {
+  background: rgba(245, 223, 0, 0.16);
+  border-color: var(--renacer-gold);
+  color: var(--gold-readable);
 }
 .profit-selector-card {
   background: var(--bg-card);
