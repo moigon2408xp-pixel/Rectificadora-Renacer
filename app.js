@@ -237,7 +237,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.03.v52.7";
+const CURRENT_APP_VERSION = "2026.12.03.v52.8";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -633,7 +633,7 @@ function extractComparableRecordTimestampMs(item) {
     "";
   if (!raw) return Number(item.updated_at) || 0;
   if (typeof raw === "number") return raw;
-  const s = String(raw).trim();
+  const s = String(raw).trim().replace(/^["']+|["']+$/g, "").trim();
   if (!s) return Number(item.updated_at) || 0;
   // Normalizar YYYY-MM-DD H:mm -> YYYY-MM-DDTHH:mm:00
   const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[\sT](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
@@ -1152,7 +1152,7 @@ function getLocalIsoDateTime(d = new Date()) {
 /* ---------- Formateadores de Fecha y Hora Legibles (Sin formato GMT/ISO T04:00:00.000Z) ---------- */
 function cleanDateISO(raw, includeTime = false) {
   if (!raw) return "";
-  const str = String(raw).trim();
+  const str = String(raw).trim().replace(/^["']+|["']+$/g, "").trim();
   if (!str) return "";
   // Si viene en formato ISO con T (ej. 2026-11-09T04:00:00.000Z de Google Sheets)
   if (str.includes("T")) {
@@ -6317,7 +6317,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v52.7 · Motor listo";
+      st.textContent = "v52.8 · Motor listo";
     }
   } catch (e) {}
 })();
