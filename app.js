@@ -31,6 +31,8 @@ function safeLocalStorageSet(key, val) {
 
 const STORAGE_KEY = "RECTIFICADORA_RENACER_DB_V8";
 const SESSION_KEY = "RECTIFICADORA_RENACER_SESSION_V6";
+const SESSION_TOKEN_KEY = "RECTIFICADORA_RENACER_SESS_TOKEN_V1";
+const DEVICE_ID_KEY = "RECTIFICADORA_RENACER_DEVICE_ID_V1";
 const DIRTY_FLAG_KEY = "RECTIFICADORA_RENACER_DIRTY_V8";
 const CLOUD_REV_KEY = "RECTIFICADORA_RENACER_CLOUD_REV_V8";
 const SYNC_BASE_DIGESTS_KEY = "RECTIFICADORA_RENACER_SYNC_BASE_V1";
@@ -38,6 +40,145 @@ const DELETE_TOMBSTONES_KEY = "RECTIFICADORA_RENACER_DEL_TOMBSTONES_V1";
 const LOCAL_BACKUPS_KEY = "RECTIFICADORA_RENACER_LOCAL_BACKUPS_V8";
 const CATALOGS_VAULT_KEY = "RECTIFICADORA_RENACER_CATALOGS_VAULT_V1";
 const BITACORA_READS_KEY = "RECTIFICADORA_RENACER_BITACORA_READS_V1";
+
+function getOrCreateDeviceId() {
+  let id = safeLocalStorageGet(DEVICE_ID_KEY);
+  if (!id) {
+    const navHint = (typeof navigator !== "undefined" && navigator.platform) ? String(navigator.platform).replace(/[^A-Za-z0-9]/g, "").slice(0, 8) : "WEB";
+    id = `${navHint || "DEV"}-${Date.now().toString(36).slice(-4)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    safeLocalStorageSet(DEVICE_ID_KEY, id);
+  }
+  return id;
+}
+
+function getSessionTokensMap() {
+  try {
+    const raw = safeLocalStorageGet(SESSION_TOKEN_KEY);
+    return raw ? JSON.parse(raw) || {} : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function getActiveSessionTokenForUser(userId) {
+  const uid = String(userId || "").trim();
+  if (!uid) return "";
+  const map = getSessionTokensMap();
+  return String(map[uid] || "");
+}
+
+function setActiveSessionTokenForUser(userId, token) {
+  const uid = String(userId || "").trim();
+  if (!uid) return "";
+  const map = getSessionTokensMap();
+  if (token) map[uid] = String(token);
+  else delete map[uid];
+  safeLocalStorageSet(SESSION_TOKEN_KEY, JSON.stringify(map));
+  return String(token || "");
+}
+
+function ensureLocalSessionTokenForUser(userId) {
+  const uid = String(userId || "").trim();
+  if (!uid) return "";
+  let tok = getActiveSessionTokenForUser(uid);
+  if (!tok) {
+    tok = `SES-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    setActiveSessionTokenForUser(uid, tok);
+  }
+  return tok;
+}
+
+function buildFreshSessionToken(userId) {
+  const uid = String(userId || "").trim();
+  const tok = `SES-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  if (uid) setActiveSessionTokenForUser(uid, tok);
+  return tok;
+}
+
+let sessionKickInProgress = false;
+async function claimCloudUserSession(user, explicitToken = "") {
+  if (!user || !user.id_usuario || !GAS_API_URL) return false;
+  const token = explicitToken || getActiveSessionTokenForUser(user.id_usuario) || buildFreshSessionToken(user.id_usuario);
+  try {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "claim_user_session",
+          userId: user.id_usuario,
+          sessionToken: token,
+          deviceId: getOrCreateDeviceId(),
+          userName: user.nombre || "",
+          userRol: user.rol || ""
+        })
+      },
+      9000
+    );
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function releaseCloudUserSession(userId, token) {
+  if (!userId || !token || !GAS_API_URL) return;
+  try {
+    fetch(GAS_API_URL, {
+      method: "POST",
+      keepalive: true,
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "release_user_session",
+        userId: userId,
+        sessionToken: token
+      })
+    }).catch(() => {});
+  } catch (e) {}
+}
+
+function handleSessionKicked(info = {}) {
+  if (sessionKickInProgress) return;
+  const prevUser = currentUser;
+  if (!prevUser) return;
+  sessionKickInProgress = true;
+  try {
+    if (cloudPushDebounceTimer) {
+      clearTimeout(cloudPushDebounceTimer);
+      cloudPushDebounceTimer = null;
+    }
+    cloudPushPending = false;
+    cloudPushInFlight = false;
+    setActiveSessionTokenForUser(prevUser.id_usuario, "");
+    currentUser = null;
+    try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+    try { closeModal(); } catch (e) {}
+    const ws = document.getElementById("workspace");
+    const lv = document.getElementById("login-view");
+    if (ws) ws.classList.add("hidden");
+    if (lv) lv.classList.remove("hidden");
+    const pinInp = document.getElementById("login-pin-input");
+    if (pinInp) pinInp.value = "";
+    try { populateLoginSelect(); } catch (e) {}
+
+    const devInfo = info.kickedByDevice ? ` (${escapeHtml(info.kickedByDevice)})` : "";
+    const timeInfo = info.kickedAt ? ` el ${escapeHtml(info.kickedAt)}` : "";
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+      Swal.fire({
+        icon: "warning",
+        title: "Sesión Cerrada por Seguridad",
+        html: `Se inició sesión con la cuenta <strong>${escapeHtml(prevUser.nombre || prevUser.id_usuario)}</strong> en otro dispositivo${devInfo}${timeInfo}.<br/><br/>Por control de integridad, solo puede haber <strong>1 sesión activa por cuenta</strong> a la vez.`,
+        confirmButtonColor: "#182254"
+      });
+    } else {
+      showToast(`Sesión de ${prevUser.nombre} cerrada porque se abrió en otro equipo.`, "warning");
+    }
+  } finally {
+    setTimeout(() => { sessionKickInProgress = false; }, 1200);
+  }
+}
 const DEFAULT_GAS_API_URL = "https://script.google.com/macros/s/AKfycbxyK00PgiP58wNO8bWhsmnfq_V424dcUh3_bcktKeeepTXEWWJmA4QuPN9k_aLB6mrWCA/exec";
 let GAS_API_URL = safeLocalStorageGet("RENACER_GAS_API_URL") || DEFAULT_GAS_API_URL;
 if (!GAS_API_URL || !GAS_API_URL.includes("AKfycbxyK00PgiP58wNO8bWhsmnfq_V424dcUh3_bcktKeeepTXEWWJmA4QuPN9k_aLB6mrWCA")) {
@@ -96,8 +237,15 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.01.v52.6";
+const CURRENT_APP_VERSION = "2026.12.03.v52.7";
 const WARRANTY_DAYS_RENACER = 30;
+
+function formatInputDecimal(val, maxDecimals = 3) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const factor = Math.pow(10, maxDecimals);
+  return Math.round(n * factor) / factor;
+}
 
 function addDaysToIsoDate(baseDateOrIso, days = WARRANTY_DAYS_RENACER) {
   const iso =
@@ -473,13 +621,61 @@ function clearExplicitDeletionTombstone(colKey, id) {
   }
 }
 
-function isRecordExplicitlyDeleted(colKey, id, serverDb, localDb) {
+function extractComparableRecordTimestampMs(item) {
+  if (!item || typeof item !== "object") return 0;
+  const raw =
+    item.fecha_ingreso ||
+    item.fecha_registro ||
+    item.fecha_liquidacion ||
+    item.fecha_hora ||
+    item.fecha ||
+    item.ultima_actualizacion ||
+    "";
+  if (!raw) return Number(item.updated_at) || 0;
+  if (typeof raw === "number") return raw;
+  const s = String(raw).trim();
+  if (!s) return Number(item.updated_at) || 0;
+  // Normalizar YYYY-MM-DD H:mm -> YYYY-MM-DDTHH:mm:00
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[\sT](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (m) {
+    const d = m[1];
+    const hh = m[2] ? m[2].padStart(2, "0") : "00";
+    const mm = m[3] || "00";
+    const ss = m[4] || "00";
+    const parsed = Date.parse(`${d}T${hh}:${mm}:${ss}`);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const direct = Date.parse(s);
+  return Number.isFinite(direct) ? direct : (Number(item.updated_at) || 0);
+}
+
+function getExplicitDeletionTombstoneIdsPayload() {
+  const map = getExplicitDeletionTombstones();
+  const out = {};
+  Object.keys(map || {}).forEach((colKey) => {
+    const inner = map[colKey];
+    if (inner && typeof inner === "object") {
+      const targetKey = colKey === "finanzas_movimientos" ? "finanzas" : colKey;
+      out[targetKey] = Object.keys(inner).filter(Boolean);
+    }
+  });
+  return out;
+}
+
+function isRecordExplicitlyDeleted(colKey, id, serverDb, localDb, targetItem = null) {
   const c = String(colKey || "").trim();
   const k = String(id || "").trim();
   if (!c || !k) return false;
+  const createdMs = extractComparableRecordTimestampMs(targetItem);
+  // 2 minutos de margen ante diferencias de reloj entre PCs
+  const clockGraceMs = 120000;
+
   const map = getExplicitDeletionTombstones();
   if (map[c] && Object.prototype.hasOwnProperty.call(map[c], k)) {
-    return true;
+    const delTsMs = Number(map[c][k]) || 0;
+    if (!createdMs || !delTsMs || delTsMs >= createdMs - clockGraceMs) {
+      return true;
+    }
   }
   const pools = [];
   if (localDb && Array.isArray(localDb.papelera_respaldo)) pools.push(localDb.papelera_respaldo);
@@ -489,6 +685,9 @@ function isRecordExplicitlyDeleted(colKey, id, serverDb, localDb) {
     for (let i = 0; i < pap.length; i++) {
       const entry = pap[i];
       if (!entry) continue;
+      const entryDelMs = extractComparableRecordTimestampMs({ fecha_hora: entry.fecha_eliminacion || entry.fecha });
+      const timeValid = !createdMs || !entryDelMs || entryDelMs >= createdMs - clockGraceMs;
+      if (!timeValid) continue;
       if (String(entry.id_entidad || "") === k) return true;
       const d = entry.datos;
       if (d && typeof d === "object") {
@@ -1061,9 +1260,9 @@ function scoreAttendanceRecordPriority(rec) {
   if (isRealAttendanceEntryTime(rec.hora_entrada || rec.hora_registro, rec.estado)) sc += 20;
   if (met.includes("qr")) sc += 10;
   else if (met.includes("kiosco") || met.includes("pin") || met.includes("matriz")) sc += 8;
-  if (rec.codigo_sics && ["P", "T", "F", "J", "L"].includes(String(rec.codigo_sics).toUpperCase().trim())) sc += 4;
+  if (rec.codigo_sics && ["P", "T", "F", "J", "D", "L"].includes(String(rec.codigo_sics).toUpperCase().trim())) sc += 4;
   if (rec.hora_salida_almuerzo || rec.hora_regreso_almuerzo || (rec.hora_salida && rec.hora_salida !== "Por Pieza")) sc += 2;
-  if (est === "inasistencia" || est === "permiso justificado" || est === "libre / descanso") sc += 12;
+  if (est === "inasistencia" || est === "permiso justificado" || est === "libre / descanso" || est.includes("diligenc")) sc += 12;
   return sc;
 }
 
@@ -2002,7 +2201,8 @@ function prepareSheetsPayload(sourceDb) {
       items_repuestos: Array.isArray(o.items_repuestos) ? o.items_repuestos : [],
       monto_repuestos: Number(o.monto_repuestos) || 0,
       servicios_cliente: Array.isArray(o.servicios_cliente) ? o.servicios_cliente : undefined,
-      notas_tecnicas: String(o.notas_tecnicas || "")
+      notas_tecnicas: String(o.notas_tecnicas || ""),
+      pdf_drive_url: o.pdf_drive_url || ""
     };
     return {
       id_orden: o.id_orden || "",
@@ -2040,7 +2240,8 @@ function prepareSheetsPayload(sourceDb) {
         photos_updated_at: Number(o.photos_updated_at) || 0
       }),
       foto_entrega_final: sanitizeSheetsCellStr(o.foto_entrega_final || "", 44000),
-      ultima_actualizacion: nowStr
+      ultima_actualizacion: nowStr,
+      pdf_drive_url: sanitizeSheetsCellStr(o.pdf_drive_url || "", 2000)
     };
   });
 
@@ -2125,12 +2326,19 @@ function prepareSheetsPayload(sourceDb) {
     }
   });
 
+  const safeSecondaryMediaRef = (val, maxInlineChars = 16000) => {
+    const s = String(val || "").trim();
+    if (!s) return "";
+    if (!s.startsWith("data:")) return s;
+    return s.length <= maxInlineChars ? s : "";
+  };
+
   const finanzasExtras = {};
   (d.finanzas_movimientos || []).forEach((m) => {
     const mid = m.id_mov || m.id_movimiento;
     if (!mid) return;
     const rawPhoto2 = m.comprobante_foto_2 || (Array.isArray(m.comprobantes_fotos) && m.comprobantes_fotos[1]) || "";
-    const safePhoto2 = rawPhoto2 && !String(rawPhoto2).startsWith("data:") ? String(rawPhoto2) : "";
+    const safePhoto2 = safeSecondaryMediaRef(rawPhoto2, 16000);
     const entry = {
       cuenta: m.cuenta || "",
       hora: m.hora || "",
@@ -2173,7 +2381,7 @@ function prepareSheetsPayload(sourceDb) {
         historial_abonos: Array.isArray(cxp.historial_abonos)
           ? cxp.historial_abonos.map((ab) => ({
               ...ab,
-              comprobante_foto: (ab.comprobante_foto && String(ab.comprobante_foto).startsWith("data:")) ? "" : (ab.comprobante_foto || "")
+              comprobante_foto: safeSecondaryMediaRef(ab.comprobante_foto, 16000)
             }))
           : []
       }))
@@ -2185,7 +2393,7 @@ function prepareSheetsPayload(sourceDb) {
         historial_abonos: Array.isArray(cxc.historial_abonos)
           ? cxc.historial_abonos.map((ab) => ({
               ...ab,
-              comprobante_foto: (ab.comprobante_foto && String(ab.comprobante_foto).startsWith("data:")) ? "" : (ab.comprobante_foto || "")
+              comprobante_foto: safeSecondaryMediaRef(ab.comprobante_foto, 16000)
             }))
           : []
       }))
@@ -2225,7 +2433,7 @@ function prepareSheetsPayload(sourceDb) {
     cuentas_por_pagar: safeCxp,
     cuentas_por_cobrar_manuales: safeCxcManual,
     inventario_repuestos: Array.isArray(d.inventario_repuestos)
-      ? d.inventario_repuestos.map((r) => ({ ...r, foto: (r.foto && String(r.foto).startsWith("data:")) ? "" : (r.foto || "") }))
+      ? d.inventario_repuestos.map((r) => ({ ...r, foto: safeSecondaryMediaRef(r.foto, 16000) }))
       : [],
     movimientos_inventario: Array.isArray(d.movimientos_inventario) ? d.movimientos_inventario.slice(-150) : [],
     usuarios_extras: usuariosExtras,
@@ -2234,12 +2442,11 @@ function prepareSheetsPayload(sourceDb) {
     vouchers_nomina: Array.isArray(d.vouchers_nomina)
       ? d.vouchers_nomina.slice(0, 120).map((v) => ({
           ...v,
-          // Las fotos pesadas ya se respaldan en cada fila de finanzas_movimientos (enlazadas por movimiento_id)
-          comprobante_foto: (v.comprobante_foto && String(v.comprobante_foto).startsWith("data:")) ? "" : (v.comprobante_foto || ""),
+          comprobante_foto: safeSecondaryMediaRef(v.comprobante_foto, 16000),
           pagos_detalle: Array.isArray(v.pagos_detalle)
             ? v.pagos_detalle.map((pd) => ({
                 ...pd,
-                comprobante_foto: (pd && pd.comprobante_foto && String(pd.comprobante_foto).startsWith("data:")) ? "" : ((pd && pd.comprobante_foto) || "")
+                comprobante_foto: safeSecondaryMediaRef(pd && pd.comprobante_foto, 16000)
               }))
             : undefined
         }))
@@ -2658,6 +2865,7 @@ function hydrateDatabaseFromSheets(cloudData) {
       fecha_garantia_hasta: cleanDateISO(motorObj.fecha_garantia_hasta || "", false),
       fecha_archivado: cleanDateISO(motorObj.fecha_archivado || "", true),
       foto_entrega_final: String(o.foto_entrega_final || ""),
+      pdf_drive_url: String(o.pdf_drive_url || motorObj.pdf_drive_url || ""),
       tiempo_neto_minutos: Number(o.tiempo_neto_minutos) || 0,
       qc_aprobado: o.qc_aprobado === true || String(o.qc_aprobado).toLowerCase() === "true" || isEntregado || isArchivado,
       cuenta_pago: String(qcMeta.cuenta_pago || o.cuenta_pago || ""),
@@ -3246,6 +3454,16 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
     tempFinishSubtaskPhoto = newDriveUrl;
   }
 
+  if (typeof tempEditFinancePhoto !== "undefined" && tempEditFinancePhoto === oldDataUrl) {
+    tempEditFinancePhoto = newDriveUrl;
+  }
+  if (typeof tempMovementPhoto !== "undefined" && tempMovementPhoto === oldDataUrl) {
+    tempMovementPhoto = newDriveUrl;
+  }
+  if (typeof tempSparePhotoUrl !== "undefined" && tempSparePhotoUrl === oldDataUrl) {
+    tempSparePhotoUrl = newDriveUrl;
+  }
+
   // 2. Registros ya guardados en db (si el usuario pulsó Guardar antes de terminar Drive en segundo plano)
   (db.ordenes || []).forEach((o) => {
     if (!o) return;
@@ -3278,6 +3496,37 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
     if (!m) return;
     if (m.comprobante_foto === oldDataUrl) { m.comprobante_foto = newDriveUrl; changedDb = true; }
     if (m.comprobante_foto_2 === oldDataUrl) { m.comprobante_foto_2 = newDriveUrl; changedDb = true; }
+    if (Array.isArray(m.comprobantes_fotos)) {
+      m.comprobantes_fotos.forEach((u, idx) => {
+        if (u === oldDataUrl) { m.comprobantes_fotos[idx] = newDriveUrl; changedDb = true; }
+      });
+    }
+  });
+  (db.inventario_repuestos || []).forEach((r) => {
+    if (r && r.foto === oldDataUrl) { r.foto = newDriveUrl; changedDb = true; }
+  });
+  (db.cuentas_por_pagar || []).forEach((cxp) => {
+    if (cxp && Array.isArray(cxp.historial_abonos)) {
+      cxp.historial_abonos.forEach((ab) => {
+        if (ab && ab.comprobante_foto === oldDataUrl) { ab.comprobante_foto = newDriveUrl; changedDb = true; }
+      });
+    }
+  });
+  (db.cuentas_por_cobrar_manuales || []).forEach((cxc) => {
+    if (cxc && Array.isArray(cxc.historial_abonos)) {
+      cxc.historial_abonos.forEach((ab) => {
+        if (ab && ab.comprobante_foto === oldDataUrl) { ab.comprobante_foto = newDriveUrl; changedDb = true; }
+      });
+    }
+  });
+  (db.vouchers_nomina || []).forEach((v) => {
+    if (!v) return;
+    if (v.comprobante_foto === oldDataUrl) { v.comprobante_foto = newDriveUrl; changedDb = true; }
+    if (Array.isArray(v.pagos_detalle)) {
+      v.pagos_detalle.forEach((pd) => {
+        if (pd && pd.comprobante_foto === oldDataUrl) { pd.comprobante_foto = newDriveUrl; changedDb = true; }
+      });
+    }
   });
 
   if (changedDb) {
@@ -3691,6 +3940,8 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     }
     out.tiempo_neto_minutos = Math.max(Number(s.tiempo_neto_minutos) || 0, Number(l.tiempo_neto_minutos) || 0);
     out.fecha_inicio_produccion = s.fecha_inicio_produccion || l.fecha_inicio_produccion || "";
+    out.fecha_fin_produccion = s.fecha_fin_produccion || l.fecha_fin_produccion || "";
+    out.pdf_drive_url = s.pdf_drive_url || l.pdf_drive_url || "";
     out.notas_tecnicas = String(s.notas_tecnicas || "");
     out.galeria_fotos_pieza = mergedPhotos.galeria_fotos_pieza;
     out.galeria_fotos_repuestos = mergedPhotos.galeria_fotos_repuestos;
@@ -3733,9 +3984,11 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     devuelto_calidad: stageWinner.devuelto_calidad,
     motivo_rechazo_qc: stageWinner.motivo_rechazo_qc || "",
     fecha_entrega: stageWinner.fecha_entrega || s.fecha_entrega || l.fecha_entrega || "",
+    fecha_fin_produccion: stageWinner.fecha_fin_produccion || s.fecha_fin_produccion || l.fecha_fin_produccion || "",
     fecha_archivado: stageWinner.fecha_archivado || s.fecha_archivado || l.fecha_archivado || "",
     fecha_garantia_hasta: stageWinner.fecha_garantia_hasta || s.fecha_garantia_hasta || l.fecha_garantia_hasta || "",
     foto_entrega_final: stageWinner.foto_entrega_final || s.foto_entrega_final || l.foto_entrega_final || "",
+    pdf_drive_url: metaWinner.pdf_drive_url || stageWinner.pdf_drive_url || s.pdf_drive_url || l.pdf_drive_url || "",
     factura_bloqueada: Boolean(stageWinner.factura_bloqueada || stageWinner.estado_actual === "archivado"),
     stage_updated_at: Math.max(sStageTs, lStageTs),
     // Acumulativos y dominio multimedia (respeta eliminaciones/reemplazos explícitos más recientes vía photos_updated_at)
@@ -3989,7 +4242,7 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
 
   const baseDigests = lastSyncedRecordDigests || {};
 
-  const delChecker = (col) => (k) => isRecordExplicitlyDeleted(col, k, s, l);
+  const delChecker = (col) => (k, sItem) => isRecordExplicitlyDeleted(col, k, s, l, sItem);
 
   const mergedOrdenes = mergeCollection3Way(
     s.ordenes,
@@ -4222,6 +4475,8 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         isPartial = true;
       }
 
+      const activeUid = currentUser ? currentUser.id_usuario : "";
+      const activeTok = activeUid ? getActiveSessionTokenForUser(activeUid) : "";
       const requestBody = {
         action: "push_state",
         payload: payloadToSend,
@@ -4230,6 +4485,10 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         baseRevision: opts.force ? undefined : Number(lastKnownCloudRevision || 0),
         force: Boolean(opts.force),
         forceBackup: Boolean(opts.forceBackup),
+        isAutoRecovery: Boolean(opts.isAutoRecovery),
+        sessionUserId: activeUid,
+        sessionToken: activeTok,
+        explicitDeletedIds: getExplicitDeletionTombstoneIdsPayload(),
         reason: opts.reason || "Actualización del taller",
         actor: opts.actor || (currentUser ? currentUser.nombre : "Sistema")
       };
@@ -4263,6 +4522,13 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         if (data.dedicatedTabsSupported) cloudDedicatedTabsSupported = true;
         if (data.turboSyncSupported) cloudTurboSyncSupported = true;
 
+        // Control de sesión única: si el usuario inició sesión en otro equipo, abortar push y cerrar esta sesión
+        if (data.sessionKicked) {
+          lastOk = false;
+          handleSessionKicked(data);
+          break;
+        }
+
         // Si el servidor activó protección anti-borrado masivo, restaurar de inmediato el estado real del servidor sin pisar nada
         if (data.blockedWipe && data.serverState) {
           const serverHydrated = hydrateDatabaseFromSheets(data.serverState);
@@ -4281,6 +4547,31 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
           updateCloudSyncBadge("online", data.savedAt || lastCloudSyncTime);
           lastOk = true;
           break;
+        }
+
+        // Protección anti-borrado silencioso (v53): nunca permitir caídas de registros sin tombstone post-creación
+        if (data.blockedSilentDelete && data.serverState) {
+          const serverHydrated = hydrateDatabaseFromSheets(data.serverState);
+          lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(serverHydrated));
+          db = mergeDatabasesNonDestructive(serverHydrated, db, opts.actorRole || null);
+          captureSyncedRecordDigests(serverHydrated);
+          saveLocalOnly();
+          if (typeof data.revision === "number") {
+            lastKnownCloudRevision = data.revision;
+            try { localStorage.setItem(CLOUD_REV_KEY, String(lastKnownCloudRevision)); } catch (e) {}
+          }
+          if (currentUser && !isAnyModalOpen()) {
+            try { renderApp(); } catch (e) {}
+          }
+          if (opts.isAutoRecovery || conflictRetries >= 2) {
+            clearLocalChangesDirtyIfUpToDate(Date.now());
+            updateCloudSyncBadge("online", data.savedAt || lastCloudSyncTime);
+            lastOk = true;
+            break;
+          }
+          conflictRetries++;
+          cloudPushPending = true;
+          continue;
         }
 
         // Si otro teléfono estaba terminando de escribir justo en este segundo, esperar brevemente y reintentar sin alarmar
@@ -4508,12 +4799,14 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
   if (!silent) updateCloudSyncBadge("syncing");
   const pullPromise = (async () => {
   try {
-    // ZERO-COST POLL v44: si ya sincronizamos antes y es lectura silenciosa, enviar sinceRev para que
-    // Apps Script responda en <1s sin abrir Sheets cuando nadie modificó nada.
+    // ZERO-COST POLL v44 + Verificación de sesión única v53:
     const useSinceRev = silent && !forceFull && hasSyncedFromCloudOnce && lastKnownCloudRevision > 0;
+    const pollUid = currentUser ? encodeURIComponent(String(currentUser.id_usuario || "")) : "";
+    const pollTok = currentUser ? encodeURIComponent(getActiveSessionTokenForUser(currentUser.id_usuario)) : "";
+    const sessQs = pollUid && pollTok ? `&sessionUserId=${pollUid}&sessionToken=${pollTok}` : "";
     const syncUrl = useSinceRev
-      ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}&t=${Date.now()}`
-      : `${GAS_API_URL}?action=sync_all&t=${Date.now()}`;
+      ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${sessQs}&t=${Date.now()}`
+      : `${GAS_API_URL}?action=sync_all${sessQs}&t=${Date.now()}`;
 
     const res = await fetchWithTimeout(syncUrl, {}, 28000);
     const json = await res.json();
@@ -4525,6 +4818,11 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       if (json.data.turboSyncSupported) cloudTurboSyncSupported = true;
       if (json.data.backupsSupported) cloudBackupsSupported = true;
       if (json.data.dedicatedTabsSupported) cloudDedicatedTabsSupported = true;
+
+      if (json.data.sessionKicked) {
+        handleSessionKicked(json.data);
+        return false;
+      }
 
       // Si otro teléfono está guardando justo en este instante, no mostrar error ni bloquear
       if (json.data.busy) {
@@ -4777,9 +5075,15 @@ async function openCloudBackupsModal() {
                 </div>
                 ${
                   b.recuperable
-                    ? `<button type="button" class="btn btn--gold btn--xs" onclick="restoreCloudBackupById('${escapeHtml(b.id_respaldo)}')">
-                         <i class="fas fa-rotate-left"></i> Restaurar
-                       </button>`
+                    ? `<div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                         ${b.archivo_drive_url ? `<a href="${escapeHtml(b.archivo_drive_url)}" target="_blank" rel="noopener" class="btn btn--ghost btn--xs" title="Abrir archivo JSON del respaldo en Google Drive"><i class="fab fa-google-drive"></i> Drive</a>` : ""}
+                         <button type="button" class="btn btn--primary btn--xs" onclick="openSelectiveRescueBackupModal('${escapeHtml(b.id_respaldo)}')" title="Comparar contra la base actual y rescatar SOLO órdenes/datos faltantes sin sobrescribir nada de hoy">
+                           <i class="fas fa-magnifying-glass-plus"></i> Rescatar Faltantes
+                         </button>
+                         <button type="button" class="btn btn--gold btn--xs" onclick="restoreCloudBackupById('${escapeHtml(b.id_respaldo)}')">
+                           <i class="fas fa-rotate-left"></i> Restaurar
+                         </button>
+                       </div>`
                     : `<span style="font-size:11px; color:var(--text-muted);">Solo índice</span>`
                 }
               </div>
@@ -4844,6 +5148,222 @@ async function restoreCloudBackupById(backupId) {
     }
   } catch (err) {
     Swal.fire({ title: "Error al restaurar", text: String(err.message || err), icon: "error" });
+  }
+}
+
+async function openSelectiveRescueBackupModal(backupId) {
+  openModal({
+    title: `Rescate Selectivo de Faltantes — ${escapeHtml(backupId)}`,
+    icon: "fa-magnifying-glass-plus",
+    wide: true,
+    body: `
+      <div id="selective-rescue-body" style="min-height:140px;">
+        <div style="text-align:center; padding:26px; color:var(--text-muted);">
+          <i class="fas fa-spinner fa-spin" style="font-size:22px; color:var(--renacer-gold);"></i>
+          <div style="margin-top:8px;">Comparando respaldo <strong>${escapeHtml(backupId)}</strong> con Google Sheets en vivo...</div>
+        </div>
+      </div>
+    `,
+    footer: `
+      <button type="button" class="btn btn--ghost" onclick="openCloudBackupsModal()">← Volver a Respaldos</button>
+      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cerrar</button>
+    `
+  });
+
+  try {
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action: "get_backup_diff", backupId })
+      },
+      28000
+    );
+    const json = await res.json();
+    const box = document.getElementById("selective-rescue-body");
+    if (!box) return;
+    if (!json || !json.success || !json.data) {
+      throw new Error((json && json.error) || "Actualiza Code.gs a v53 para usar Rescate Selectivo en la nube.");
+    }
+    const d = json.data;
+    const mOrd = Array.isArray(d.missingOrders) ? d.missingOrders : [];
+    const mCli = Array.isArray(d.missingClientes) ? d.missingClientes : [];
+    const mFin = Array.isArray(d.missingFinanzas) ? d.missingFinanzas : [];
+    const mCxp = Array.isArray(d.missingCxP) ? d.missingCxP : [];
+    const mVou = Array.isArray(d.missingVouchers) ? d.missingVouchers : [];
+    const totalDiff = mOrd.length + mCli.length + mFin.length + mCxp.length + mVou.length;
+
+    box.innerHTML = `
+      <div style="background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.4); border-radius:12px; padding:10px 14px; margin-bottom:12px; font-size:12px; line-height:1.45;">
+        <strong>Rescate NO Destructivo (v53):</strong> Comparando <code>${escapeHtml(d.backupId)}</code>
+        (${escapeHtml((d.backupInfo && d.backupInfo.fecha_hora) || "")} · Rev #${(d.backupInfo && d.backupInfo.revision) || 0}) contra tu base actual en vivo
+        (<strong>${(d.liveCounts && d.liveCounts.ordenes) || 0}</strong> órdenes en vivo vs <strong>${(d.backupCounts && d.backupCounts.ordenes) || 0}</strong> en respaldo).
+        <strong>Ningún dato actual de hoy se borra ni se sobrescribe.</strong>
+      </div>
+
+      ${totalDiff === 0 ? `
+        <div style="text-align:center; padding:24px; background:rgba(34,197,94,0.08); border:1px dashed rgba(34,197,94,0.45); border-radius:12px; color:#22c55e; font-weight:800;">
+          <i class="fas fa-check-circle" style="font-size:24px; margin-bottom:6px; display:block;"></i>
+          ¡No faltan órdenes ni registros de este respaldo! Tu base en vivo ya contiene todo lo guardado en ${escapeHtml(d.backupId)}.
+        </div>
+      ` : `
+        ${mOrd.length ? `
+          <div style="margin-bottom:14px;">
+            <div style="font-size:12px; font-weight:900; color:var(--renacer-gold); margin-bottom:6px; text-transform:uppercase;">
+              <i class="fas fa-clipboard-list"></i> Órdenes Faltantes en Vivo (${mOrd.length})
+            </div>
+            <div style="max-height:220px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:10px; padding:6px;">
+              ${mOrd.map((o) => `
+                <label style="display:flex; align-items:flex-start; gap:9px; padding:8px; border-bottom:1px solid var(--border-subtle); cursor:pointer; font-size:12px;">
+                  <input type="checkbox" class="rescue-chk" data-kind="order" value="${escapeHtml(o.id_orden)}" ${o.sameTroquelLive ? "" : "checked"} style="width:17px; height:17px; margin-top:2px; accent-color:#eab308;" />
+                  <div style="flex:1;">
+                    <div style="font-weight:900;">
+                      Troquel #${escapeHtml(o.codigo_troquel)} — ${escapeHtml(o.nombre_cliente || "Cliente")}
+                      <span style="font-weight:700; color:#22c55e; margin-left:6px;">$${Number(o.monto_total || 0).toFixed(2)}</span>
+                      <span style="font-size:10.5px; color:var(--text-muted); margin-left:6px;">(${escapeHtml(o.estado_actual)} · ${escapeHtml(o.fecha_ingreso || "")})</span>
+                    </div>
+                    <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                      ID: <code>${escapeHtml(o.id_orden)}</code> · Incluye ${o.linkedSubtareas} subtarea(s), ${o.linkedBitacora} nota(s) bitácora y ${o.linkedFinanzas} pago(s).
+                    </div>
+                    ${o.sameTroquelLive ? `
+                      <div style="font-size:11px; color:#f59e0b; font-weight:800; margin-top:3px;">
+                        ⚠️ Ya existe otra orden activa con Troquel #${escapeHtml(o.codigo_troquel)} (${escapeHtml(o.liveTroquelOrderId)}). Desmarcada por seguridad para no duplicar.
+                      </div>
+                    ` : ""}
+                  </div>
+                </label>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+
+        ${mCli.length ? `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:11.5px; font-weight:900; color:#38bdf8; margin-bottom:4px; text-transform:uppercase;">
+              <i class="fas fa-users"></i> Clientes Faltantes (${mCli.length})
+            </div>
+            <div style="max-height:130px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:10px; padding:6px;">
+              ${mCli.map((c) => `
+                <label style="display:flex; align-items:center; gap:8px; padding:5px 8px; font-size:11.5px; cursor:pointer;">
+                  <input type="checkbox" class="rescue-chk" data-kind="cliente" value="${escapeHtml(c.id_cliente)}" checked />
+                  <strong>${escapeHtml(c.nombre_completo)}</strong>
+                  <span style="color:var(--text-muted);">(${escapeHtml(c.documento_identidad || "S/D")} · ${escapeHtml(c.telefono || "")})</span>
+                </label>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+
+        ${mFin.length ? `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:11.5px; font-weight:900; color:#4ade80; margin-bottom:4px; text-transform:uppercase;">
+              <i class="fas fa-money-bill-transfer"></i> Movimientos de Finanzas Faltantes (${mFin.length})
+            </div>
+            <div style="max-height:130px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:10px; padding:6px;">
+              ${mFin.map((f) => `
+                <label style="display:flex; align-items:center; gap:8px; padding:5px 8px; font-size:11.5px; cursor:pointer;">
+                  <input type="checkbox" class="rescue-chk" data-kind="finanza" value="${escapeHtml(f.id_movimiento)}" checked />
+                  <span><strong>${escapeHtml(f.tipo_movimiento.toUpperCase())}</strong> $${Number(f.monto_usd || 0).toFixed(2)} — ${escapeHtml(f.concepto || "")}</span>
+                  <span style="color:var(--text-muted); margin-left:auto;">${escapeHtml(f.fecha_hora || "")}</span>
+                </label>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+
+        ${(mCxp.length || mVou.length) ? `
+          <div style="margin-bottom:12px;">
+            <div style="font-size:11.5px; font-weight:900; color:#c084fc; margin-bottom:4px; text-transform:uppercase;">
+              <i class="fas fa-file-invoice"></i> CxP / Vouchers Faltantes (${mCxp.length + mVou.length})
+            </div>
+            <div style="max-height:110px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:10px; padding:6px;">
+              ${mCxp.map((c) => `
+                <label style="display:flex; align-items:center; gap:8px; padding:4px 8px; font-size:11.5px; cursor:pointer;">
+                  <input type="checkbox" class="rescue-chk" data-kind="cxp" value="${escapeHtml(c.id_cxp)}" checked />
+                  <span>CxP: <strong>${escapeHtml(c.acreedor)}</strong> — ${escapeHtml(c.concepto)} ($${Number(c.monto_total || 0).toFixed(2)})</span>
+                </label>
+              `).join("")}
+              ${mVou.map((v) => `
+                <label style="display:flex; align-items:center; gap:8px; padding:4px 8px; font-size:11.5px; cursor:pointer;">
+                  <input type="checkbox" class="rescue-chk" data-kind="voucher" value="${escapeHtml(v.id_voucher)}" checked />
+                  <span>Voucher: <strong>${escapeHtml(v.nombre_usuario)}</strong> ($${Number(v.monto_pagado || 0).toFixed(2)} · ${escapeHtml(v.fecha_liquidacion || "")})</span>
+                </label>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
+          <button type="button" class="btn btn--gold btn--lg" onclick="confirmSelectiveBackupRescue('${escapeHtml(d.backupId)}')">
+            <i class="fas fa-life-ring"></i> Rescatar Faltantes Seleccionados (Sin Sobrescribir Hoy)
+          </button>
+        </div>
+      `}
+    `;
+  } catch (err) {
+    const box = document.getElementById("selective-rescue-body");
+    if (box) {
+      box.innerHTML = `<div style="color:#f87171; padding:14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.4); border-radius:10px; font-size:12.5px;">${escapeHtml((err && err.message) || err)}</div>`;
+    }
+  }
+}
+
+async function confirmSelectiveBackupRescue(backupId) {
+  const checked = Array.from(document.querySelectorAll(".rescue-chk:checked"));
+  if (!checked.length) {
+    showToast("Selecciona al menos 1 registro faltante para rescatar.", "warning");
+    return;
+  }
+  const orderIds = checked.filter((el) => el.dataset.kind === "order").map((el) => el.value);
+  const clienteIds = checked.filter((el) => el.dataset.kind === "cliente").map((el) => el.value);
+  const finanzaIds = checked.filter((el) => el.dataset.kind === "finanza").map((el) => el.value);
+  const cxpIds = checked.filter((el) => el.dataset.kind === "cxp").map((el) => el.value);
+  const voucherIds = checked.filter((el) => el.dataset.kind === "voucher").map((el) => el.value);
+
+  showToast("Rescatando registros faltantes sin sobrescribir la base actual...", "info");
+  try {
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "rescue_missing_from_backup",
+          backupId,
+          orderIds,
+          clienteIds,
+          finanzaIds,
+          cxpIds,
+          voucherIds,
+          actor: currentUser ? currentUser.nombre : "Administrador"
+        })
+      },
+      32000
+    );
+    const json = await res.json();
+    if (!json || !json.success || !json.data) {
+      throw new Error((json && json.error) || "Error al ejecutar el rescate selectivo.");
+    }
+    const d = json.data;
+    if (d.serverState) {
+      const hydrated = hydrateDatabaseFromSheets(d.serverState);
+      db = hydrated;
+      lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(hydrated));
+      captureSyncedRecordDigests(hydrated);
+      saveLocalOnly();
+    }
+    if (typeof d.revision === "number") {
+      lastKnownCloudRevision = d.revision;
+      try { localStorage.setItem(CLOUD_REV_KEY, String(lastKnownCloudRevision)); } catch (e) {}
+    }
+    clearLocalChangesDirtyIfUpToDate(Date.now());
+    closeModal();
+    renderApp();
+    const rc = d.rescuedCounts || {};
+    showToast(`Rescate exitoso: +${rc.ordenes || 0} orden(es), +${rc.subtareas || 0} subtarea(s), +${rc.finanzas || 0} mov., +${rc.clientes || 0} cliente(s).`, "success");
+  } catch (err) {
+    showToast("Error en rescate selectivo: " + ((err && err.message) || err), "error");
   }
 }
 
@@ -5336,6 +5856,12 @@ function deleteOrder(orderId) {
         },
         `Eliminación de orden #${ord.codigo_troquel}`
       );
+      (db.finanzas_movimientos || []).forEach((f) => {
+        if (f && f.orden_id === orderId) {
+          const mid = f.id_mov || f.id_movimiento;
+          if (mid) recordExplicitDeletionTombstone("finanzas_movimientos", mid);
+        }
+      });
       db.ordenes = db.ordenes.filter((o) => o.id_orden !== orderId);
       db.subtareas = db.subtareas.filter((s) => s.orden_id !== orderId);
       db.bitacora = db.bitacora.filter((b) => b.orden_id !== orderId);
@@ -5791,7 +6317,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v52.6 · Motor listo";
+      st.textContent = "v52.7 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -6722,8 +7248,17 @@ async function enrollBiometrics(userId) {
 
 function loginSuccess(user) {
   try {
+    const prevUserId = currentUser ? currentUser.id_usuario : "";
+    const prevToken = prevUserId ? getActiveSessionTokenForUser(prevUserId) : "";
+    if (prevUserId && prevUserId !== user.id_usuario && prevToken) {
+      releaseCloudUserSession(prevUserId, prevToken);
+      setActiveSessionTokenForUser(prevUserId, "");
+    }
+    const newSessionToken = buildFreshSessionToken(user.id_usuario);
     currentUser = user;
     localStorage.setItem(SESSION_KEY, user.id_usuario);
+    // Reclamar sesión única en la nube para invalidar cualquier otro dispositivo abierto con este usuario
+    claimCloudUserSession(user, newSessionToken);
 
     // Asistencia presencial: El inicio de sesión NO registra asistencia automática.
     // La asistencia se registra exclusivamente mediante escaneo de QR en el Kiosco del taller o marcado presencial.
@@ -6777,11 +7312,17 @@ function loginSuccess(user) {
 
 function logout() {
   // Asegurar que cualquier cambio pendiente del perfil saliente se despache antes de cerrar sesión
+  const outgoingUser = currentUser;
+  const outgoingToken = outgoingUser ? getActiveSessionTokenForUser(outgoingUser.id_usuario) : "";
   if (hasUnsyncedLocalChanges || cloudPushDebounceTimer) {
     flushCloudPush(true, {
-      actor: currentUser ? currentUser.nombre : "Sistema",
-      actorRole: currentUser ? currentUser.rol : null
+      actor: outgoingUser ? outgoingUser.nombre : "Sistema",
+      actorRole: outgoingUser ? outgoingUser.rol : null
     });
+  }
+  if (outgoingUser && outgoingToken) {
+    setTimeout(() => releaseCloudUserSession(outgoingUser.id_usuario, outgoingToken), 350);
+    setActiveSessionTokenForUser(outgoingUser.id_usuario, "");
   }
   currentUser = null;
   localStorage.removeItem(SESSION_KEY);
@@ -7769,16 +8310,33 @@ function openAddInventorySpareModal() {
           </div>
           <div class="form-field">
             <label>Costo ($) *</label>
-            <input type="number" id="spare-cost" step="0.1" value="2.0" min="0" required />
+            <input type="number" id="spare-cost" step="0.001" value="2.0" min="0" required />
           </div>
           <div class="form-field">
             <label>Precio Venta ($) *</label>
-            <input type="number" id="spare-price" step="0.1" value="4.5" min="0" required />
+            <input type="number" id="spare-price" step="0.001" value="4.5" min="0" required />
           </div>
         </div>
-        <div class="form-field" style="margin-top:10px;">
-          <label>Unidad de Medida</label>
-          <input type="text" id="spare-unit" value="Pieza" placeholder="Pieza, Juego, Galón..." />
+        <div class="form-grid-2" style="margin-top:10px;">
+          <div class="form-field">
+            <label>Unidad de Medida</label>
+            <input type="text" id="spare-unit" value="Pieza" placeholder="Pieza, Juego, Galón..." />
+          </div>
+          <div class="form-field">
+            <label>Ubicación en Almacén (Estante / Gaveta)</label>
+            <input type="text" id="spare-location" placeholder="Ej: Estante B-3" />
+          </div>
+        </div>
+        <div class="form-grid-2" style="margin-top:10px;">
+          <div class="form-field">
+            <label>Foto del Repuesto (opcional · Drive)</label>
+            <input type="file" accept="image/*" onchange="handleSparePhotoUpload(this, 'spare-photo-preview')" />
+            <div id="spare-photo-preview" style="margin-top:6px;"></div>
+          </div>
+          <div class="form-field">
+            <label>Notas / Equivalencias</label>
+            <input type="text" id="spare-notes" placeholder="Medidas, compatibilidad, proveedor..." />
+          </div>
         </div>
       </form>
     `,
@@ -7787,6 +8345,42 @@ function openAddInventorySpareModal() {
       <button type="button" class="btn btn--gold" onclick="saveNewInventorySpare()">Guardar Repuesto</button>
     `
   });
+}
+
+let tempSparePhotoUrl = "";
+async function handleSparePhotoUpload(input, previewId) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  let previewUrl = "";
+  let drivePayload = "";
+  if (typeof compressImageFastLocal === "function") {
+    const local = await compressImageFastLocal(file, 900, 160000);
+    if (local && local.driveDataUrl) {
+      previewUrl = local.getFallback();
+      drivePayload = local.driveDataUrl;
+    }
+  }
+  if (!previewUrl) {
+    previewUrl = await compressImageForSheets(file, 700, 15000, false);
+    drivePayload = previewUrl;
+  }
+  tempSparePhotoUrl = previewUrl;
+  const prev = document.getElementById(previewId || "spare-photo-preview");
+  if (prev) {
+    prev.innerHTML = `<img src="${tempSparePhotoUrl}" style="max-height:70px; border-radius:6px; border:1px solid var(--renacer-gold);" />`;
+  }
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    const localRef = previewUrl;
+    uploadImageDataUrlToDrive(drivePayload, "repuesto_inv", 15000, {
+      orderFolder: "General_Inventario",
+      category: "inventario"
+    }).then((driveUrl) => {
+      if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
+        if (tempSparePhotoUrl === localRef) tempSparePhotoUrl = driveUrl;
+        replacePhotoDataUrlEverywhere(localRef, driveUrl);
+      }
+    }).catch(() => {});
+  }
 }
 
 function saveNewInventorySpare() {
@@ -7798,6 +8392,8 @@ function saveNewInventorySpare() {
   const cost = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-cost"))) || 0;
   const price = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-price"))) || 0;
   const unit = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-unit")) || "").trim() || "Pieza";
+  const ubicacion = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-location")) || "").trim();
+  const notas = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("spare-notes")) || "").trim();
 
   if (!code || !name) {
     showToast("Completa el código y nombre del repuesto.", "error");
@@ -7814,8 +8410,12 @@ function saveNewInventorySpare() {
     stock_minimo: min,
     precio_costo: cost,
     precio_venta: price,
-    unidad: unit
+    unidad: unit,
+    ubicacion: ubicacion,
+    foto: tempSparePhotoUrl || "",
+    notas: notas
   });
+  tempSparePhotoUrl = "";
 
   saveDatabase();
   closeModal();
@@ -7931,11 +8531,28 @@ function openEditSpareModal(spareId) {
         </div>
         <div class="form-field">
           <label>Costo ($)</label>
-          <input type="number" id="edit-spare-cost" step="0.1" value="${spare.precio_costo}" min="0" required />
+          <input type="number" id="edit-spare-cost" step="0.001" value="${spare.precio_costo}" min="0" required />
         </div>
         <div class="form-field">
           <label>Precio Venta ($)</label>
-          <input type="number" id="edit-spare-price" step="0.1" value="${spare.precio_venta}" min="0" required />
+          <input type="number" id="edit-spare-price" step="0.001" value="${spare.precio_venta}" min="0" required />
+        </div>
+      </div>
+      <div class="form-grid-2" style="margin-top:10px;">
+        <div class="form-field">
+          <label>Ubicación en Almacén</label>
+          <input type="text" id="edit-spare-location" value="${escapeHtml(spare.ubicacion || "")}" placeholder="Ej: Estante B-3" />
+        </div>
+        <div class="form-field">
+          <label>Notas / Equivalencias</label>
+          <input type="text" id="edit-spare-notes" value="${escapeHtml(spare.notas || "")}" placeholder="Medidas, proveedor..." />
+        </div>
+      </div>
+      <div class="form-field" style="margin-top:10px;">
+        <label>Foto del Repuesto (Drive)</label>
+        <input type="file" accept="image/*" onchange="handleSparePhotoUpload(this, 'edit-spare-photo-preview')" />
+        <div id="edit-spare-photo-preview" style="margin-top:6px;">
+          ${spare.foto ? `<img src="${escapeHtml(spare.foto)}" style="max-height:70px; border-radius:6px; border:1px solid var(--renacer-gold);" />` : ""}
         </div>
       </div>
     `,
@@ -7956,6 +8573,12 @@ function saveEditSpare(spareId) {
   spare.stock_minimo = parseInt(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-min")), 10) || 0;
   spare.precio_costo = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-cost"))) || 0;
   spare.precio_venta = parseFloat(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-price"))) || 0;
+  spare.ubicacion = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-location")) || "").trim();
+  spare.notas = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-spare-notes")) || "").trim();
+  if (tempSparePhotoUrl) {
+    spare.foto = tempSparePhotoUrl;
+    tempSparePhotoUrl = "";
+  }
 
   saveDatabase();
   closeModal();
@@ -9150,11 +9773,11 @@ function openNewAccountPayableModal() {
           </div>
           <div class="form-field">
             <label><i class="fas fa-dollar-sign"></i> Monto Total de la Deuda ($ USD) *</label>
-            <input type="number" step="10" min="1" id="cxp-total" placeholder="Ej: 500" required />
+            <input type="number" step="0.001" min="0.01" id="cxp-total" placeholder="Ej: 500" required />
           </div>
           <div class="form-field">
             <label><i class="fas fa-hand-holding-usd"></i> Abono Inicial Realizado ($ USD)</label>
-            <input type="number" step="5" min="0" id="cxp-initial-pay" value="0" />
+            <input type="number" step="0.001" min="0" id="cxp-initial-pay" value="0" />
           </div>
         </div>
 
@@ -10098,7 +10721,7 @@ function openManageBankAccountsModal() {
           </div>
           <div class="form-field">
             <label>Saldo Inicial ($ USD opcional)</label>
-            <input type="number" step="0.5" min="0" id="new-bank-initial" value="0" />
+            <input type="number" step="0.001" min="0" id="new-bank-initial" value="0" />
           </div>
         </div>
         <div style="display:flex; justify-content:flex-end; margin-top:10px;">
@@ -10173,7 +10796,7 @@ async function adjustBankAccountBalancePrompt(accountId, tipo) {
     html: `
       <div style="text-align:left; display:flex; flex-direction:column; gap:10px;">
         <label style="font-size:12px; font-weight:800;">Monto en USD ($) *</label>
-        <input id="swal-bank-amt" type="number" step="0.5" min="0.1" class="swal2-input" style="margin:0; width:100%;" placeholder="Ej: 50" />
+        <input id="swal-bank-amt" type="number" step="0.001" min="0.01" class="swal2-input" style="margin:0; width:100%;" placeholder="Ej: 50" />
         ${isSum ? `
           <label style="display:flex; align-items:flex-start; gap:8px; padding:9px 11px; border-radius:10px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.4); cursor:pointer; font-size:12px; line-height:1.35;">
             <input id="swal-bank-initial" type="checkbox" checked style="width:17px; height:17px; margin-top:2px; accent-color:#0284c7;" onchange="const c=document.getElementById('swal-bank-concept'); if(c) c.value=this.checked?'Saldo inicial / arranque de cuenta (${escapeHtml(acc.nombre)})':'Aporte / Ingreso directo a ${escapeHtml(acc.nombre)}';" />
@@ -10587,10 +11210,11 @@ function renderPipelineScreen(forcedState) {
     ? db.ordenes.filter((o) => matchesPipelineDateFilter(o))
     : db.ordenes.slice();
 
-  const countArchivados = dateBaseOrders.filter((o) => o.estado_actual === "archivado" || o.estado_actual === "anulado").length;
+  const countArchivados = dateBaseOrders.filter((o) => o.estado_actual === "archivado").length;
+  const countAnuladas = dateBaseOrders.filter((o) => o.estado_actual === "anulado").length;
   const countGarantias = dateBaseOrders.filter((o) => Boolean(o.garantia_activa)).length;
 
-  const showAllUnfiltered = activeFilter === "all" && Boolean(pipelineIncludeAllHistory) && !hasDateFilter;
+  const showAllUnfiltered = activeFilter === "all" && Boolean(pipelineIncludeAllHistory);
 
   const counts = {
     all: hasDateFilter
@@ -10604,15 +11228,18 @@ function renderPipelineScreen(forcedState) {
     calidad: dateBaseOrders.filter((o) => o.estado_actual === "calidad" || o.estado_actual === "control_calidad").length,
     entrega: dateBaseOrders.filter((o) => (o.estado_actual === "entrega" || o.estado_actual === "entregado") && o.estado_actual !== "archivado").length,
     archivados: countArchivados,
+    anuladas: countAnuladas,
     garantias: countGarantias
   };
 
   let filteredOrders = dateBaseOrders.slice();
   if (activeFilter === "archivado") {
-    filteredOrders = filteredOrders.filter((o) => o.estado_actual === "archivado" || o.estado_actual === "anulado");
+    filteredOrders = filteredOrders.filter((o) => o.estado_actual === "archivado");
     if (pipelineWarrantySubfilter === "active_warranty") {
       filteredOrders = filteredOrders.filter((o) => Boolean(o.garantia_activa));
     }
+  } else if (activeFilter === "anulado") {
+    filteredOrders = filteredOrders.filter((o) => o.estado_actual === "anulado");
   } else if (activeFilter === "recepcion" || activeFilter === "diagnostico_presupuesto") {
     filteredOrders = filteredOrders.filter((o) => o.estado_actual === "recepcion" || o.estado_actual === "diagnostico_presupuesto");
   } else if (activeFilter === "diagnostico") {
@@ -10740,6 +11367,9 @@ function renderPipelineScreen(forcedState) {
       </button>
       <button type="button" class="stage-pill-btn ${activeFilter === "archivado" ? "active" : ""}" onclick="setPhaseFilter('archivado')" style="border-color:rgba(148, 163, 184, 0.4);" title="Órdenes Archivadas y Garantías">
         <i class="fas fa-archive"></i> Archivados &amp; Garantía <span class="count-badge" style="background:rgba(255,255,255,0.15); color:#fff;">${counts.archivados}</span>
+      </button>
+      <button type="button" class="stage-pill-btn ${activeFilter === "anulado" ? "active" : ""}" onclick="setPhaseFilter('anulado')" style="border-color:rgba(239, 68, 68, 0.45); ${activeFilter === "anulado" ? "background:#dc2626; color:#fff;" : "color:#f87171;"}" title="Órdenes Anuladas del taller">
+        <i class="fas fa-ban"></i> Anuladas <span class="count-badge" style="background:rgba(239,68,68,0.2); color:#fca5a5;">${counts.anuladas}</span>
       </button>
       <button type="button" id="btn-pipeline-clear-all-filters" class="stage-pill-reset ${showAllUnfiltered ? "active" : ""}" onclick="clearAllPipelineFilters()" title="Quitar todos los filtros y mostrar TODAS las órdenes (Etapas 1-6 + Entregados + Archivados + Anulados)">
         <i class="fas fa-filter-circle-xmark"></i> Quitar Filtros (${counts.totalGlobal})
@@ -11874,7 +12504,7 @@ function openAssignSubtaskModal(subtaskId, orderId) {
       </div>
       <div class="form-field" style="margin-top:10px;">
         <label><i class="fas fa-dollar-sign"></i> Comisión al Técnico o Costo Tercerizado ($) *</label>
-        <input type="number" step="0.5" id="assign-sub-comm" value="${Number(sub.comision_base_tecnico) || 0}" style="font-family:'JetBrains Mono',monospace; font-weight:900;" />
+        <input type="number" step="0.001" id="assign-sub-comm" value="${formatInputDecimal(sub.comision_base_tecnico, 3)}" style="font-family:'JetBrains Mono',monospace; font-weight:900;" />
       </div>
     `,
     footer: `
@@ -12638,6 +13268,7 @@ function confirmDeliverAndArchiveOrder(orderId) {
   order.estado_actual = "archivado";
   order.subestado_ejecucion = "terminado";
   order.factura_bloqueada = true;
+  if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowStr;
   order.fecha_entrega = todayIso;
   order.fecha_archivado = now.toISOString();
   order.fecha_garantia_hasta = warrantyEndIso;
@@ -12675,6 +13306,9 @@ function confirmDeliverAndArchiveOrder(orderId) {
   closeModal();
   renderApp();
   showToast(`Orden #${order.codigo_troquel} entregada con foto del producto final y archivada. Garantía activa hasta ${formatDateHuman(warrantyEndIso, false)}.`, "success");
+  setTimeout(() => {
+    try { archiveOrderPdfToDrive(order.id_orden, true); } catch (e) {}
+  }, 450);
 }
 
 function archiveOrder(orderId) {
@@ -15085,9 +15719,9 @@ function renderTempBudgetItems() {
           <label style="font-size:10px; display:block; color:var(--renacer-gold); font-weight:800; margin-bottom:2px;">${item.por_unidad || qty > 1 ? "P. UNIT ($)" : "PRECIO ($)"}</label>
           <input
             type="number"
-            step="0.5"
+            step="0.001"
             min="0"
-            value="${unitPrice}"
+            value="${formatInputDecimal(unitPrice, 3)}"
             oninput="updateTempBudgetItem(${idx}, 'precio_unitario', this.value)"
             style="width:100%; padding:8px 8px; border-radius:8px; border:1px solid var(--border-color); font-weight:900; font-size:13.5px; text-align:right;"
           />
@@ -15244,8 +15878,11 @@ function saveNewOrder(targetMode = false) {
   }
 
   const baseOrderId = `ORD-${cleanTroquel}`;
-  const newOrderId = db.ordenes.some((o) => o.id_orden === baseOrderId)
-    ? `${baseOrderId}-${db.ordenes.length + 1}`
+  const idCollision =
+    (db.ordenes || []).some((o) => o && o.id_orden === baseOrderId) ||
+    (db.papelera_respaldo || []).some((p) => p && String(p.id_entidad || "") === baseOrderId);
+  const newOrderId = idCollision
+    ? `${baseOrderId}-${Date.now().toString(36).slice(-4).toUpperCase()}`
     : baseOrderId;
   const montoTotal = tempNewOrderState.itemsPresupuesto.reduce((acc, it) => acc + (Number(it.monto) || 0), 0);
   const prevPaidFull = isGenericMigration && Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("new-ord-prev-paid-full")));
@@ -15535,7 +16172,7 @@ function selectFinCondition(optionKey, montoTotal) {
       <div class="form-grid-2">
         <div class="form-field">
           <label>Abono Acumulado / Cobro Recibido ($)</label>
-          <input type="number" id="fin-input-abono" value="${curAbono}" min="0" max="${montoTotal}" step="0.5" oninput="recalcPendingBalance(${montoTotal})" style="font-weight:900; font-size:16px;" />
+          <input type="number" id="fin-input-abono" value="${formatInputDecimal(curAbono, 3)}" min="0" max="${montoTotal}" step="0.001" oninput="recalcPendingBalance(${montoTotal})" style="font-weight:900; font-size:16px;" />
         </div>
         <div class="form-field">
           <label>Resto Pendiente en Cuenta por Cobrar ($)</label>
@@ -15884,10 +16521,10 @@ function renderAssignmentModalRows(orderId) {
             <span style="font-size:11px; color:var(--text-muted); font-weight:800;">×</span>
             <input
               type="number"
-              step="0.25"
+              step="0.001"
               min="0"
               id="assign-unit-${s.id_subtarea}"
-              value="${Number(unitPay.toFixed(2))}"
+              value="${formatInputDecimal(unitPay, 3)}"
               title="${isSpare ? "Costo unitario del repuesto ($)" : "Pago destajo por unidad ($)"}"
               oninput="recalcSubtaskRowUnitTotal('${s.id_subtarea}', '${targetOrderId}')"
               style="width:68px; padding:6px 5px; border-radius:8px; border:1px solid var(--border-color); font-weight:800; font-family:'JetBrains Mono',monospace;"
@@ -15897,10 +16534,10 @@ function renderAssignmentModalRows(orderId) {
         <td style="width:92px;">
           <input
             type="number"
-            step="0.25"
+            step="0.001"
             min="0"
             id="assign-comm-${s.id_subtarea}"
-            value="${Number(totalComm.toFixed(2))}"
+            value="${formatInputDecimal(totalComm, 3)}"
             oninput="syncSingleDraftSubtaskField('${s.id_subtarea}', 'comision_base_tecnico', this.value); updateLiveAssignmentTotals('${targetOrderId}')"
             style="width:82px; padding:6px 7px; border-radius:8px; border:1.5px solid ${isExtRow ? "rgba(56,189,248,0.65)" : "rgba(22,163,74,0.5)"}; font-weight:900; color:${isExtRow ? "#38bdf8" : "#16a34a"}; font-family:'JetBrains Mono',monospace;"
           />
@@ -16184,10 +16821,10 @@ function unassignAllSubtasksInModal(targetOrderId) {
 function recalcSubtaskRowUnitTotal(subtaskId, orderId) {
   const qty = Math.max(1, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`assign-qty-${subtaskId}`))) || 1);
   const unitPay = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`assign-unit-${subtaskId}`))) || 0);
-  const totalCalc = Number((qty * unitPay).toFixed(2));
+  const totalCalc = Number((qty * unitPay).toFixed(3));
   const commInp = document.getElementById(`assign-comm-${subtaskId}`);
   if (commInp) {
-    commInp.value = totalCalc;
+    commInp.value = formatInputDecimal(totalCalc, 3);
   }
   const sub = (tempAssignmentState.subtasks || []).find((s) => s.id_subtarea === subtaskId);
   if (sub) {
@@ -17181,11 +17818,11 @@ function openQuickExtraItemModal(orderId) {
       <div class="form-grid-3">
         <div class="form-field">
           <label>Monto Adicional al Cliente ($) *</label>
-          <input type="number" id="quick-extra-price" value="25" min="1" step="0.5" style="font-weight:900; font-size:16px;" />
+          <input type="number" id="quick-extra-price" value="25" min="0.001" step="0.001" style="font-weight:900; font-size:16px;" />
         </div>
         <div class="form-field">
           <label>Comisión para el Técnico ($)</label>
-          <input type="number" id="quick-extra-comm" value="8" min="0" step="0.5" style="font-weight:900; color:#15803d;" />
+          <input type="number" id="quick-extra-comm" value="8" min="0" step="0.001" style="font-weight:900; color:#15803d;" />
         </div>
         <div class="form-field">
           <label>Asignar Técnico (Opcional)</label>
@@ -17334,9 +17971,9 @@ function openEditBudgetModal(orderId) {
         return `
       <div style="display:grid; grid-template-columns: 1fr 72px 110px 100px 40px; gap:8px; align-items:center; margin-bottom:8px;">
         <input type="text" id="edit-srv-desc-${s.id_item}" value="${escapeHtml(s.descripcion)}" style="padding:8px; border-radius:8px; border:1px solid var(--border-color); font-weight:700;" />
-        <input type="number" step="1" min="1" id="edit-srv-qty-${s.id_item}" value="${qty}" oninput="const q=Math.max(1,Number(this.value)||1); const uEl=document.getElementById('edit-srv-unit-${s.id_item}'); const u=Math.max(0,Number(uEl?uEl.value:0)||0); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(q*u).toFixed(2);" style="padding:8px 6px; border-radius:8px; border:1px solid ${s.por_unidad || qty > 1 ? "#38bdf8" : "var(--border-color)"}; font-weight:900; text-align:center;" />
-        <input type="number" step="0.5" min="0" id="edit-srv-unit-${s.id_item}" value="${Number(unitPrice.toFixed(2))}" oninput="const u=Math.max(0,Number(this.value)||0); const qEl=document.getElementById('edit-srv-qty-${s.id_item}'); const q=Math.max(1,Number(qEl?qEl.value:1)||1); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(q*u).toFixed(2);" style="padding:8px; border-radius:8px; border:1px solid var(--border-color); font-weight:800;" />
-        <input type="number" step="0.5" min="0" id="edit-srv-price-${s.id_item}" value="${Number(s.monto || 0)}" style="padding:8px; border-radius:8px; border:1px solid var(--renacer-gold); font-weight:900; color:var(--renacer-gold);" />
+        <input type="number" step="1" min="1" id="edit-srv-qty-${s.id_item}" value="${qty}" oninput="const q=Math.max(1,Number(this.value)||1); const uEl=document.getElementById('edit-srv-unit-${s.id_item}'); const u=Math.max(0,Number(uEl?uEl.value:0)||0); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(Math.round(q*u*1000)/1000);" style="padding:8px 6px; border-radius:8px; border:1px solid ${s.por_unidad || qty > 1 ? "#38bdf8" : "var(--border-color)"}; font-weight:900; text-align:center;" />
+        <input type="number" step="0.001" min="0" id="edit-srv-unit-${s.id_item}" value="${formatInputDecimal(unitPrice, 3)}" oninput="const u=Math.max(0,Number(this.value)||0); const qEl=document.getElementById('edit-srv-qty-${s.id_item}'); const q=Math.max(1,Number(qEl?qEl.value:1)||1); const p=document.getElementById('edit-srv-price-${s.id_item}'); if(p) p.value=(Math.round(q*u*1000)/1000);" style="padding:8px; border-radius:8px; border:1px solid var(--border-color); font-weight:800;" />
+        <input type="number" step="0.001" min="0" id="edit-srv-price-${s.id_item}" value="${formatInputDecimal(s.monto || 0, 3)}" style="padding:8px; border-radius:8px; border:1px solid var(--renacer-gold); font-weight:900; color:var(--renacer-gold);" />
         <button type="button" class="btn btn--danger" style="padding:8px; border-radius:8px; justify-content:center;" onclick="removeClientServiceFromOrder('${s.id_item}', '${order.id_orden}')" title="Eliminar este servicio del presupuesto al cliente">
           <i class="fas fa-trash-alt"></i>
         </button>
@@ -17371,7 +18008,7 @@ function openEditBudgetModal(orderId) {
         <div class="form-grid-2">
           <div class="form-field">
             <label>Monto Total Abonado por el Cliente ($)</label>
-            <input type="number" step="0.5" id="edit-order-abonado" value="${order.monto_abonado}" style="font-weight:900; font-size:16px; color:#16a34a;" />
+            <input type="number" step="0.001" id="edit-order-abonado" value="${formatInputDecimal(order.monto_abonado, 3)}" style="font-weight:900; font-size:16px; color:#16a34a;" />
           </div>
           <div class="form-field">
             <label>Observaciones de la Pieza / Motor</label>
@@ -17485,6 +18122,7 @@ function moveOrderToTerminado(orderId) {
   order.devuelto_calidad = false;
 
   const nowStr = getLocalIsoDateTime();
+  if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowStr;
   db.bitacora.push({
     id_mensaje: "MSG-" + Date.now(),
     orden_id: order.id_orden,
@@ -17508,12 +18146,12 @@ function moveOrderToQualityControl(orderId) {
   if (!order) return;
 
   const nowTs = Date.now();
+  const nowStr = getLocalIsoDateTime();
   order.estado_actual = "control_calidad";
   order.subestado_ejecucion = "terminado";
+  if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowStr;
   order.stage_updated_at = nowTs;
   order.updated_at = nowTs;
-
-  const nowStr = getLocalIsoDateTime();
   db.bitacora.push({
     id_mensaje: "MSG-" + Date.now(),
     orden_id: order.id_orden,
@@ -17812,6 +18450,7 @@ function approveAndDeliverOrder(orderId) {
   // Pasar a estación 6. En Entrega SIN crear asientos automáticos en Finanzas, SIN alterar saldo ni activar garantía todavía
   order.estado_actual = "entregado";
   order.subestado_ejecucion = "terminado";
+  if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowStr;
   order.qc_aprobado = true;
   order.factura_bloqueada = false;
   order.devuelto_calidad = false;
@@ -17846,6 +18485,9 @@ function approveAndDeliverOrder(orderId) {
   closeModal();
   renderApp();
   showToast(`Troquel #${order.codigo_troquel} aprobado en Calidad y ubicado en 6. En Entrega (Resto: $${Number(order.saldo_pendiente || 0).toFixed(2)}).`, "success");
+  setTimeout(() => {
+    try { archiveOrderPdfToDrive(order.id_orden, true); } catch (e) {}
+  }, 450);
 
   // v50: Ofrecer envío inmediato de aviso WhatsApp "Trabajo Listo para Entrega" con datos de pago Mercantil (si hay saldo)
   if (typeof Swal !== "undefined" && typeof Swal.fire === "function") {
@@ -19210,12 +19852,37 @@ function applyPaymentChangeAccounting({ prefix, order, netAmount, receiveAccount
 async function handleArCollectPhotoUpload(event) {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
-  tempArCollectPhoto = await compressImageForSheets(file, 700, 34000);
+  let previewUrl = "";
+  let drivePayload = "";
+  if (typeof compressImageFastLocal === "function") {
+    const local = await compressImageFastLocal(file, 960, 180000);
+    if (local && local.driveDataUrl) {
+      previewUrl = local.getFallback();
+      drivePayload = local.driveDataUrl;
+    }
+  }
+  if (!previewUrl) {
+    previewUrl = await compressImageForSheets(file, 700, 34000, false);
+    drivePayload = previewUrl;
+  }
+  tempArCollectPhoto = previewUrl;
   const prev = document.getElementById("ar-collect-photo-preview");
   if (prev) {
     prev.innerHTML = `<img src="${tempArCollectPhoto}" style="max-height:84px; border-radius:8px; border:1.5px solid var(--renacer-gold);" />`;
   }
   showToast("Foto de comprobante de cobro cargada.");
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    const localRef = previewUrl;
+    uploadImageDataUrlToDrive(drivePayload, "cobro_cxc", 15000, {
+      orderFolder: "General_Finanzas_y_Vouchers",
+      category: "cobranza"
+    }).then((driveUrl) => {
+      if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
+        if (tempArCollectPhoto === localRef) tempArCollectPhoto = driveUrl;
+        replacePhotoDataUrlEverywhere(localRef, driveUrl);
+      }
+    }).catch(() => {});
+  }
 }
 
 function openCollectReceivableModal(orderId) {
@@ -20422,6 +21089,7 @@ function confirmSubtaskCompletion(subtaskId) {
     const alreadyBeyondQc = ["calidad", "control_calidad", "entrega", "entregado", "archivado", "anulado"].includes(ord.estado_actual);
     if (allDone && !alreadyBeyondQc) {
       ord.subestado_ejecucion = "terminado";
+      if (!ord.fecha_fin_produccion) ord.fecha_fin_produccion = getLocalIsoDateTime();
       // Fase 3 Punto 5: Transfiere la orden al estado de Control de Calidad (jamás retrocede 6. Entrega ni Archivada)
       ord.estado_actual = "control_calidad";
       ord.devuelto_calidad = false;
@@ -20758,6 +21426,7 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
     const alreadyBeyondQc = ["calidad", "control_calidad", "entrega", "entregado", "archivado", "anulado"].includes(ord.estado_actual);
     if (allDone && !alreadyBeyondQc) {
       ord.subestado_ejecucion = "terminado";
+      if (!ord.fecha_fin_produccion) ord.fecha_fin_produccion = getLocalIsoDateTime();
       ord.estado_actual = "control_calidad";
       ord.devuelto_calidad = false;
       ord.motivo_rechazo_qc = "";
@@ -23512,10 +24181,10 @@ function openLiquidateExternalWorkshopModal(workshopId, totalDue) {
           <label><i class="fas fa-dollar-sign"></i> Neto a Pagar Hoy (USD $) *</label>
           <input
             type="number"
-            step="0.5"
+            step="0.001"
             min="0"
             id="liq-ext-amount"
-            value="${computedNet.toFixed(2)}"
+            value="${formatInputDecimal(computedNet, 3)}"
             oninput="const v=Math.max(0,Number(this.value)||0); const b=document.getElementById('liq-ext-amount-bs'); if(b) b.textContent='Bs. '+(v*${tasaBcv}).toLocaleString('es-VE',{minimumFractionDigits:2,maximumFractionDigits:2}); updateMultiPaymentTarget(v);"
             style="font-family:'JetBrains Mono',monospace; font-size:18px; font-weight:900; color:#38bdf8;"
           />
@@ -23716,8 +24385,8 @@ function openWorkerProfileModal(techId) {
                     <input
                       type="number"
                       min="0"
-                      step="0.5"
-                      value="${Number(s.comision_base_tecnico) || 0}"
+                      step="0.001"
+                      value="${formatInputDecimal(s.comision_base_tecnico, 3)}"
                       style="width:88px; padding:5px 7px; border-radius:8px; border:1.5px solid #16a34a; background:var(--bg-input); color:#16a34a; font-family:'JetBrains Mono',monospace; font-weight:900;"
                       onchange="updateSubtaskCommissionFromFicha('${s.id_subtarea}', this.value, '${tech.id_usuario}')"
                     />
@@ -23761,8 +24430,8 @@ function openWorkerProfileModal(techId) {
                   <input
                     type="number"
                     min="0"
-                    step="0.5"
-                    value="${Number(s.comision_base_tecnico) || 0}"
+                    step="0.001"
+                    value="${formatInputDecimal(s.comision_base_tecnico, 3)}"
                     style="width:82px; padding:5px 7px; border-radius:8px; border:1.5px solid #16a34a; background:var(--bg-input); color:#16a34a; font-family:'JetBrains Mono',monospace; font-weight:900;"
                     onchange="updateSubtaskCommissionFromFicha('${s.id_subtarea}', this.value, '${tech.id_usuario}')"
                   />
@@ -24079,8 +24748,8 @@ function openLiquidateWorkerModal(techId, suggestedAmount) {
           <input
             type="number"
             id="liq-worker-amount-usd"
-            value="${amountUsd.toFixed(2)}"
-            step="0.5"
+            value="${formatInputDecimal(amountUsd, 3)}"
+            step="0.001"
             min="0"
             style="font-family:'JetBrains Mono',monospace; font-size:18px; font-weight:900; color:#16a34a;"
             oninput="const v=Math.max(0, Number(this.value)||0); const b=document.getElementById('liq-worker-amount-bs'); if(b) b.textContent = 'Bs. ' + (v * ${tasaBcv}).toLocaleString('es-VE', {minimumFractionDigits:2, maximumFractionDigits:2}); updateMultiPaymentTarget(v);"
@@ -25160,14 +25829,15 @@ function renderSicsWeeklyAttendanceMatrix() {
     T: { label: "T", title: "Tardanza", cls: "sics-cell--T" },
     F: { label: "F", title: "Inasistencia / Falta", cls: "sics-cell--F" },
     J: { label: "J", title: "Permiso Justificado", cls: "sics-cell--J" },
+    D: { label: "D", title: "Diligencia / Actividad Especial", cls: "sics-cell--D" },
     L: { label: "L", title: "Libre / Descanso", cls: "sics-cell--L" }
   };
 
-  let totP = 0, totT = 0, totF = 0, totJ = 0;
+  let totP = 0, totT = 0, totF = 0, totJ = 0, totD = 0;
 
   const rowsHtml = staff.length
     ? staff.map((u) => {
-        let uP = 0, uT = 0, uF = 0, uJ = 0;
+        let uP = 0, uT = 0, uF = 0, uJ = 0, uD = 0;
         const cellsHtml = days.map((d) => {
           const rec = findBestAttendanceRecordForUserDay(u, d.iso);
           if (!rec) {
@@ -25185,9 +25855,10 @@ function renderSicsWeeklyAttendanceMatrix() {
           else if (code === "T") { uT++; totT++; }
           else if (code === "F") { uF++; totF++; }
           else if (code === "J") { uJ++; totJ++; }
+          else if (code === "D") { uD++; totD++; }
           const subTxt = code === "P" || code === "T"
             ? formatAttendanceSicsSubtext(rec, meta.title)
-            : (rec.motivo_ausencia ? String(rec.motivo_ausencia).slice(0, 9) : meta.title.slice(0, 7));
+            : (rec.motivo_ausencia ? String(rec.motivo_ausencia).slice(0, 9) : meta.title.slice(0, 9));
           const methodTag = String(rec.metodo_registro || rec.metodo || "").trim();
 
           return `
@@ -25211,7 +25882,7 @@ function renderSicsWeeklyAttendanceMatrix() {
               <span style="color:#16a34a; font-weight:900;">${uP}P</span> ·
               <span style="color:#d97706; font-weight:900;">${uT}T</span> ·
               <span style="color:#dc2626; font-weight:900;">${uF}F</span> ·
-              <span style="color:#0284c7; font-weight:900;">${uJ}J</span>
+              <span style="color:#0284c7; font-weight:900;">${uJ}J</span>${uD > 0 ? ` · <span style="color:#a855f7; font-weight:900;">${uD}D</span>` : ""}
             </td>
           </tr>
         `;
@@ -25227,7 +25898,7 @@ function renderSicsWeeklyAttendanceMatrix() {
           </span>
           <h2 style="font-size:20px; font-weight:900; margin-top:2px;">Control Semanal de Puntualidad, Tardanzas e Inasistencias</h2>
           <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">
-            Toca cualquier casilla de día para registrar o corregir estatus (<strong>P</strong> Puntual, <strong>T</strong> Tardanza, <strong>F</strong> Falta, <strong>J</strong> Permiso, <strong>L</strong> Libre). Se sincroniza con el Kiosco QR y el Informe de Nómina.
+            Toca cualquier casilla de día para registrar o corregir estatus (<strong>P</strong> Puntual, <strong>T</strong> Tardanza, <strong>F</strong> Falta, <strong>J</strong> Permiso, <strong>D</strong> Diligencia, <strong>L</strong> Libre). Se sincroniza con el Kiosco QR y el Informe de Nómina.
           </p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -25287,6 +25958,7 @@ function renderSicsWeeklyAttendanceMatrix() {
         <span class="sics-cell-btn sics-cell--T" style="min-width:auto; padding:3px 9px; cursor:default;">T · Tardanza (${totT})</span>
         <span class="sics-cell-btn sics-cell--F" style="min-width:auto; padding:3px 9px; cursor:default;">F · Falta / Inasistencia (${totF})</span>
         <span class="sics-cell-btn sics-cell--J" style="min-width:auto; padding:3px 9px; cursor:default;">J · Permiso Justificado (${totJ})</span>
+        <span class="sics-cell-btn sics-cell--D" style="min-width:auto; padding:3px 9px; cursor:default;">D · Diligencia / Act. Especial (${totD})</span>
         <span class="sics-cell-btn sics-cell--L" style="min-width:auto; padding:3px 9px; cursor:default;">L · Libre / Descanso</span>
       </div>
     </div>
@@ -25335,6 +26007,7 @@ function openWeeklyAttendanceCellModal(userId, dateIso) {
             <option value="T" ${curCode === "T" ? "selected" : ""}>T — Tardanza (Llegó después de 9:15 AM)</option>
             <option value="F" ${curCode === "F" ? "selected" : ""}>F — Inasistencia / Falta</option>
             <option value="J" ${curCode === "J" ? "selected" : ""}>J — Permiso Justificado / Reposo</option>
+            <option value="D" ${curCode === "D" ? "selected" : ""}>D — Diligencia / Actividad Especial</option>
             <option value="L" ${curCode === "L" ? "selected" : ""}>L — Día Libre / Descanso</option>
           </select>
         </div>
@@ -25377,6 +26050,7 @@ function saveWeeklyAttendanceCell(userId, dateIso) {
     T: "Tardanza",
     F: "Inasistencia",
     J: "Permiso Justificado",
+    D: "Diligencia / Actividad Especial",
     L: "Libre / Descanso"
   };
 
@@ -25402,9 +26076,11 @@ function saveWeeklyAttendanceCell(userId, dateIso) {
   rec.codigo_sics = code;
   rec.estado = labelMap[code] || "Puntual";
   rec.es_tardanza = code === "T";
-  rec.hora_entrada = (code === "P" || code === "T") ? (normalizedIn || "09:00 AM") : "--";
+  rec.hora_entrada = (code === "P" || code === "T")
+    ? (normalizedIn || "09:00 AM")
+    : (code === "D" && inTime ? normalizedIn : "--");
   rec.hora_registro = rec.hora_entrada;
-  rec.hora_salida = (code === "P" || code === "T") ? normalizedOut : "";
+  rec.hora_salida = (code === "P" || code === "T" || code === "D") ? normalizedOut : "";
   rec.motivo_ausencia = reason;
   rec.observacion = reason || labelMap[code];
   rec.metodo_registro = rec.metodo_registro || "Matriz Semanal";
@@ -27172,12 +27848,41 @@ function quickAddAndSelectFinanceCat(tipo, catName) {
 async function handleMovementPhotoUpload(input) {
   const file = input.files && input.files[0];
   if (!file) return;
-  tempMovementPhoto = await compressImageForSheets(file, 700, 34000);
+  let previewUrl = "";
+  let drivePayload = "";
+  if (typeof compressImageFastLocal === "function") {
+    const local = await compressImageFastLocal(file, 960, 180000);
+    if (local && local.driveDataUrl) {
+      previewUrl = local.getFallback();
+      drivePayload = local.driveDataUrl;
+    }
+  }
+  if (!previewUrl) {
+    previewUrl = await compressImageForSheets(file, 700, 34000, false);
+    drivePayload = previewUrl;
+  }
+  tempMovementPhoto = previewUrl;
   const nameEl = document.getElementById("mov-photo-name");
   const prevEl = document.getElementById("mov-photo-preview");
-  if (nameEl) nameEl.textContent = `✅ ${file.name} (optimizada para la nube)`;
+  if (nameEl) nameEl.textContent = `✅ ${file.name} (lista · subiendo a Drive)`;
   if (prevEl) {
     prevEl.innerHTML = `<img src="${tempMovementPhoto}" style="max-height:100px; border-radius:8px; border:1.5px solid var(--renacer-gold);" />`;
+  }
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    const localRef = previewUrl;
+    const ordSel = document.getElementById("mov-order-id");
+    const ord = ordSel && ordSel.value ? (db.ordenes || []).find((o) => o.id_orden === ordSel.value) : null;
+    const targetFolder = ord ? getOrderDriveFolderNameForOrder(ord) : "General_Finanzas_y_Vouchers";
+    uploadImageDataUrlToDrive(drivePayload, "movimiento_finanzas", 15000, {
+      orderFolder: targetFolder,
+      category: "finanzas"
+    }).then((driveUrl) => {
+      if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
+        if (tempMovementPhoto === localRef) tempMovementPhoto = driveUrl;
+        replacePhotoDataUrlEverywhere(localRef, driveUrl);
+        if (nameEl) nameEl.textContent = `☁️ ${file.name} respaldada en Drive`;
+      }
+    }).catch(() => {});
   }
 }
 
@@ -27347,12 +28052,33 @@ function openNewFinanceMovementModal(tipo) {
   const bankOptions = getConfiguredBankAccounts()
     .map((b) => `<option value="${b.id}">${escapeHtml(b.nombre)} (${b.moneda})</option>`)
     .join("");
+  const recentOrdersForMov = isIngreso
+    ? (db.ordenes || [])
+        .filter((o) => o && o.estado_actual !== "anulado")
+        .slice()
+        .sort((a, b) => getOrderNumericCode(b) - getOrderNumericCode(a))
+        .slice(0, 120)
+    : [];
+  const orderLinkSelectorHtml = isIngreso
+    ? `
+      <div class="form-field" style="margin-top:10px;">
+        <label><i class="fas fa-hashtag"></i> Vincular a #Troquel / Orden (Opcional)</label>
+        <select id="mov-order-id" style="font-weight:700;">
+          <option value="">— Sin vincular (Movimiento general de caja) —</option>
+          ${recentOrdersForMov.map((o) => `<option value="${escapeHtml(o.id_orden)}">#${escapeHtml(o.codigo_troquel)} — ${escapeHtml(o.nombre_cliente || "Cliente")} (${escapeHtml(formatStageName(o.estado_actual))})</option>`).join("")}
+        </select>
+        <small style="display:block; font-size:11px; color:var(--text-muted); margin-top:3px;">
+          Si eliges una orden, este ingreso extra queda referenciado con su Troquel y su comprobante se guarda en su carpeta de Drive sin alterar abonos de factura.
+        </small>
+      </div>
+    `
+    : "";
 
   const extraIngresoBanner = isIngreso
     ? `
       <div style="background:rgba(34,197,94,0.09); border:1px solid rgba(34,197,94,0.35); border-radius:10px; padding:9px 12px; margin-bottom:12px; font-size:12px; color:var(--text-main); line-height:1.4;">
         <i class="fas fa-circle-info" style="color:#22c55e;"></i>
-        <strong>Solo Ingresos Extra</strong> (venta de mercancía, cobro de préstamos u otros). Los abonos y liquidaciones de clientes se registran en <strong>Seguimiento de Órdenes</strong> o <strong>Facturas por Cobrar</strong> para descontar la deuda automáticamente.
+        <strong>Solo Ingresos Extra</strong> (venta de mercancía, venta de repuesto adicional, cobro de préstamos u otros). Los abonos y liquidaciones de clientes se registran en <strong>Seguimiento de Órdenes</strong> o <strong>Facturas por Cobrar</strong> para descontar la deuda automáticamente.
       </div>
     `
     : "";
@@ -27392,7 +28118,7 @@ function openNewFinanceMovementModal(tipo) {
               <i class="fas fa-calculator"></i> Calc. Bs → $
             </button>
           </label>
-          <input type="number" step="0.01" min="0.01" id="mov-amount" placeholder="Ej: 25.00" style="font-family:'JetBrains Mono',monospace; font-weight:900;" required />
+          <input type="number" step="0.001" min="0.001" id="mov-amount" placeholder="Ej: 25.00" style="font-family:'JetBrains Mono',monospace; font-weight:900;" required />
         </div>
       </div>
 
@@ -27404,6 +28130,8 @@ function openNewFinanceMovementModal(tipo) {
           ${bankOptions}
         </select>
       </div>
+
+      ${orderLinkSelectorHtml}
 
       <div class="form-field" style="margin-top:10px;">
         <label>Concepto / Descripción Detallada *</label>
@@ -27461,6 +28189,10 @@ function saveNewFinanceMovement(tipo) {
     return;
   }
 
+  const linkedOrderSel = document.getElementById("mov-order-id");
+  const linkedOrderId = linkedOrderSel ? String(linkedOrderSel.value || "").trim() : "";
+  const linkedOrd = linkedOrderId ? (db.ordenes || []).find((o) => o.id_orden === linkedOrderId) : null;
+
   const now = new Date();
   db.finanzas_movimientos.unshift({
     id_mov: "MOV-" + Date.now(),
@@ -27473,8 +28205,8 @@ function saveNewFinanceMovement(tipo) {
     metodo: method,
     cuenta: cuenta,
     comprobante_foto: tempMovementPhoto,
-    orden_id: "-",
-    codigo_troquel: "-",
+    orden_id: linkedOrd ? linkedOrd.id_orden : "-",
+    codigo_troquel: linkedOrd ? String(linkedOrd.codigo_troquel || "-") : "-",
     registrado_por: currentUser ? currentUser.nombre : "Sistema"
   });
 
@@ -28371,6 +29103,10 @@ function openAddClientModal() {
         <input type="checkbox" id="new-cli-allied" style="width:18px; height:18px;" />
         <i class="fas fa-handshake"></i> Clasificar como Mecánico / Taller Aliado (Habilita Crédito Flexible)
       </label>
+      <div class="form-field" style="margin-top:10px;">
+        <label>Notas / Observaciones del Cliente (se guarda en Hoja Clientes)</label>
+        <textarea id="new-cli-notes" rows="2" placeholder="Preferencias, condiciones de crédito, contactos adicionales..."></textarea>
+      </div>
     `,
     footer: `
       <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
@@ -28385,6 +29121,7 @@ function saveNewClientDirect() {
   const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-phone")) || "").trim();
   const addr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-addr")) || "").trim();
   const allied = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("new-cli-allied")));
+  const notes = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-notes")) || "").trim();
 
   if (!doc || !name) {
     showToast("Ingresa la Cédula/RIF y el nombre del cliente.", "error");
@@ -28397,7 +29134,8 @@ function saveNewClientDirect() {
     nombre_completo: name,
     telefono: phone || "0414-0000000",
     direccion: addr || "Sin dirección",
-    es_taller_aliado: allied
+    es_taller_aliado: allied,
+    notas: notes
   });
 
   saveDatabase();
@@ -28436,6 +29174,10 @@ function openEditClientModal(clientId) {
         <input type="checkbox" id="edit-cli-allied" ${c.es_taller_aliado ? "checked" : ""} style="width:18px; height:18px;" />
         <i class="fas fa-handshake"></i> Clasificar como Mecánico / Taller Aliado
       </label>
+      <div class="form-field" style="margin-top:10px;">
+        <label>Notas / Observaciones del Cliente (se guarda en Hoja Clientes)</label>
+        <textarea id="edit-cli-notes" rows="2" placeholder="Preferencias, condiciones de crédito, contactos adicionales...">${escapeHtml(c.notas || "")}</textarea>
+      </div>
     `,
     footer: `
       <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
@@ -28453,6 +29195,7 @@ function saveEditedClient(clientId) {
   const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-phone")) || "").trim();
   const addr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-addr")) || "").trim();
   const allied = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("edit-cli-allied")));
+  const notes = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-notes")) || "").trim();
 
   if (!doc || !name) {
     showToast("Cédula/RIF y nombre son obligatorios.", "error");
@@ -28464,6 +29207,7 @@ function saveEditedClient(clientId) {
   c.telefono = phone;
   c.direccion = addr;
   c.es_taller_aliado = allied;
+  c.notas = notes;
 
   // Sincronizar datos en órdenes asociadas a este cliente
   db.ordenes.forEach((o) => {
@@ -28532,7 +29276,7 @@ function openAddCatalogServiceModal() {
         </div>
         <div class="form-field">
           <label>Precio Sugerido al Cliente ($) *</label>
-          <input type="number" step="0.5" min="0" id="cat-srv-price" value="40" required />
+          <input type="number" step="0.001" min="0" id="cat-srv-price" value="40" required />
         </div>
       </div>
       <div class="form-grid-2">
@@ -28612,7 +29356,7 @@ function openEditCatalogServiceModal(catId) {
         </div>
         <div class="form-field">
           <label>Precio Sugerido al Cliente ($) *</label>
-          <input type="number" step="0.5" min="0" id="edit-cat-price" value="${Number(s.precio_sugerido) || 0}" required />
+          <input type="number" step="0.001" min="0" id="edit-cat-price" value="${formatInputDecimal(s.precio_sugerido, 3)}" required />
         </div>
       </div>
       <div class="form-grid-2">
@@ -28722,7 +29466,7 @@ function openAddDestajoWorkModal() {
       <div class="form-grid-2" style="margin-bottom:10px;">
         <div class="form-field">
           <label>Pago Destajo / Costo Tercero ($) *</label>
-          <input type="number" step="0.25" min="0" id="des-work-pay" value="5" required />
+          <input type="number" step="0.001" min="0" id="des-work-pay" value="5" required />
         </div>
         <div class="form-field">
           <label>Forma de Cálculo *</label>
@@ -28812,7 +29556,7 @@ function openEditDestajoWorkModal(destajoId) {
       <div class="form-grid-2" style="margin-bottom:10px;">
         <div class="form-field">
           <label>Pago Destajo / Costo Tercero ($) *</label>
-          <input type="number" step="0.25" min="0" id="edit-des-pay" value="${Number(w.pago_destajo) || 0}" required />
+          <input type="number" step="0.001" min="0" id="edit-des-pay" value="${formatInputDecimal(w.pago_destajo, 3)}" required />
         </div>
         <div class="form-field">
           <label>Forma de Cálculo *</label>
@@ -29224,7 +29968,7 @@ function renderEditServicesTable() {
           <input type="number" step="1" min="1" value="${qty}" oninput="updateEditServiceField(${idx}, 'cantidad', this.value)" style="width:100%; padding:6px 4px; border-radius:6px; font-weight:900; text-align:center; border:1px solid ${s.por_unidad || qty > 1 ? "#38bdf8" : "var(--border-color)"};" />
         </td>
         <td style="padding:6px 6px; width:18%;">
-          <input type="number" step="0.5" min="0" value="${Number(uPrice.toFixed(2))}" oninput="updateEditServiceField(${idx}, 'precio_unitario', this.value)" style="width:100%; padding:6px 6px; border-radius:6px; font-weight:800;" placeholder="P. Unit" />
+          <input type="number" step="0.001" min="0" value="${formatInputDecimal(uPrice, 3)}" oninput="updateEditServiceField(${idx}, 'precio_unitario', this.value)" style="width:100%; padding:6px 6px; border-radius:6px; font-weight:800;" placeholder="P. Unit" />
         </td>
         <td style="padding:6px 6px; width:15%; text-align:right; font-family:'JetBrains Mono',monospace; font-weight:900; color:var(--renacer-gold);" id="edit-srv-sub-${idx}">
           $${sub.toFixed(2)}
@@ -31000,6 +31744,11 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
       <script>
         var APPROVAL_MSG = ${JSON.stringify(waApprovalMsg)};
         var ORDER_ID_FOR_DRIVE = ${JSON.stringify(order.id_orden)};
+        var DRIVE_GAS_URL = ${JSON.stringify(GAS_API_URL)};
+        var DRIVE_TROQUEL = ${JSON.stringify(String(order.codigo_troquel || ""))};
+        var DRIVE_ORDER_DATE = ${JSON.stringify(cleanDateISO(order.fecha_ingreso, false) || new Date().toISOString().slice(0, 10))};
+        var DRIVE_CLIENT_NAME = ${JSON.stringify(String(order.nombre_cliente || "CLIENTE"))};
+        var DRIVE_VEH = ${JSON.stringify([order.datos_motor && order.datos_motor.marca, order.datos_motor && order.datos_motor.modelo].filter(Boolean).join(" ").trim())};
         function copyApprovalMsg() {
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(APPROVAL_MSG).then(function() {
@@ -31019,6 +31768,35 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
                 b.disabled = false;
                 b.textContent = res && res.ok ? '✅ PDF Guardado en Drive' : '⚠️ Reintentar Drive';
               }
+            });
+          } else if (DRIVE_GAS_URL) {
+            if (b) { b.textContent = '⏳ Guardando PDF en Google Drive...'; b.disabled = true; }
+            var cloneDoc = document.documentElement.cloneNode(true);
+            var bars = cloneDoc.querySelectorAll('.action-bar, script');
+            for (var i = 0; i < bars.length; i++) { if (bars[i].parentNode) bars[i].parentNode.removeChild(bars[i]); }
+            var cleanHtml = '<!DOCTYPE html>' + cloneDoc.outerHTML;
+            var safeCli = DRIVE_CLIENT_NAME.toUpperCase().replace(/[^A-Z0-9]+/gi, '_').slice(0, 28);
+            var fname = DRIVE_ORDER_DATE + '_Orden_' + DRIVE_TROQUEL + '_' + safeCli + '.pdf';
+            fetch(DRIVE_GAS_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'save_order_pdf',
+                orderId: ORDER_ID_FOR_DRIVE,
+                troquel: DRIVE_TROQUEL,
+                orderDate: DRIVE_ORDER_DATE,
+                clienteNombre: DRIVE_CLIENT_NAME,
+                vehiculo: DRIVE_VEH,
+                fileName: fname,
+                html: cleanHtml
+              })
+            }).then(function(r) { return r.json(); }).then(function(j) {
+              if (b) {
+                b.disabled = false;
+                b.textContent = (j && j.success) ? '✅ PDF Guardado en Drive' : '⚠️ Reintentar Drive';
+              }
+            }).catch(function() {
+              if (b) { b.disabled = false; b.textContent = '⚠️ Reintentar Drive'; }
             });
           } else {
             alert('Usa el botón "Archivo PDF / Exportar por Fecha" desde la ventana principal de la app.');
@@ -31053,16 +31831,25 @@ function printOrderExcelSheet(orderId) {
 
   printWindow.document.write(buildOrderPrintableDocumentHtml(order, { includeActionBar: true }));
   printWindow.document.close();
+
+  // Auto-archivar copia PDF silenciosa en Drive (carpeta mensual + carpeta Pedido_#Troquel)
+  setTimeout(() => {
+    try { archiveOrderPdfToDrive(order.id_orden, true); } catch (e) {}
+  }, 500);
 }
 
 async function archiveOrderPdfToDrive(orderId, silent = false) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return { ok: false, error: "Orden no encontrada" };
+  if (silent && typeof navigator !== "undefined" && navigator.onLine === false) {
+    return { ok: false, error: "Offline" };
+  }
 
   const orderDate = cleanDateISO(order.fecha_ingreso, false) || new Date().toISOString().slice(0, 10);
   const safeClient = String(order.nombre_cliente || "CLIENTE").toUpperCase().replace(/[^A-Z0-9]+/gi, "_").slice(0, 28);
   const fileName = `${orderDate}_Orden_${order.codigo_troquel}_${safeClient}.pdf`;
   const cleanHtml = buildOrderPrintableDocumentHtml(order, { includeActionBar: false });
+  const vehLabel = [order.datos_motor && order.datos_motor.marca, order.datos_motor && order.datos_motor.modelo].filter(Boolean).join(" ").trim();
 
   if (!silent) showToast(`Generando y archivando PDF de Orden #${order.codigo_troquel} en Google Drive...`, "info");
   try {
@@ -31074,23 +31861,32 @@ async function archiveOrderPdfToDrive(orderId, silent = false) {
         orderId: order.id_orden,
         troquel: order.codigo_troquel,
         orderDate,
+        clienteNombre: order.nombre_cliente || "",
+        vehiculo: vehLabel,
         fileName,
         html: cleanHtml
       })
     });
     const json = await res.json();
     if (json && json.success && json.data && json.data.url) {
+      const prevUrl = String(order.pdf_drive_url || "");
+      order.pdf_drive_url = json.data.url;
+      if (prevUrl !== json.data.url) {
+        saveLocalOnly();
+        markLocalChangesDirty();
+        scheduleCloudPush();
+      }
       if (!silent) {
         Swal.fire({
           icon: "success",
           title: `PDF Archivado en Google Drive`,
-          html: `Orden <strong>#${escapeHtml(order.codigo_troquel)}</strong> guardada en carpeta <code>Rectificadora_Renacer_Facturas_PDF/${escapeHtml(json.data.monthFolder || "")}</code>.<br/><br/><a href="${json.data.url}" target="_blank" rel="noopener" style="color:#0284c7; font-weight:800;">📄 Abrir PDF en Google Drive</a>`,
+          html: `Orden <strong>#${escapeHtml(order.codigo_troquel)}</strong> guardada en:<br/>• <code>Rectificadora_Renacer_Facturas_PDF/${escapeHtml(json.data.monthFolder || "")}</code>${json.data.orderFolderName ? `<br/>• Carpeta del pedido: <code>${escapeHtml(json.data.orderFolderName)}</code>` : ""}<br/><br/><a href="${json.data.url}" target="_blank" rel="noopener" style="color:#0284c7; font-weight:800;">📄 Abrir PDF en Google Drive</a>`,
           confirmButtonColor: "#182254"
         });
       }
       return { ok: true, data: json.data };
     }
-    throw new Error((json && json.error) || "Actualiza Code.gs a v40 para habilitar el archivado de PDFs en Drive.");
+    throw new Error((json && json.error) || "Actualiza Code.gs a v53 para habilitar el archivado de PDFs en Drive.");
   } catch (err) {
     if (!silent) {
       showToast(`No se pudo archivar el PDF en Drive: ${err.message || err}`, "error");
@@ -31445,6 +32241,14 @@ window.addEventListener("DOMContentLoaded", () => {
   // Jamás adelantar lastKnownCloudRevision ni lastSyncedRecordDigests si db en esta pestaña no se actualizó con el mismo snapshot!
   window.addEventListener("storage", (ev) => {
     try {
+      if (ev.key === SESSION_KEY && !ev.newValue && currentUser) {
+        currentUser = null;
+        const ws = document.getElementById("workspace");
+        const lv = document.getElementById("login-view");
+        if (ws) ws.classList.add("hidden");
+        if (lv) lv.classList.remove("hidden");
+        populateLoginSelect();
+      }
       if (ev.key === STORAGE_KEY && ev.newValue && !hasUnsyncedLocalChanges && !cloudPushInFlight && !cloudPushPending && !isAnyModalOpen()) {
         const parsedDb = safeJsonParse(ev.newValue, null);
         if (parsedDb && Array.isArray(parsedDb.usuarios)) {
@@ -31468,13 +32272,16 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   // Secuencia segura de arranque:
-  // - Si había cambios locales sin subir de una sesión anterior, subirlos/fusionarlos PRIMERO para jamás perder trabajo.
+  // - Si había cambios locales sin subir de una sesión anterior, subirlos/fusionarlos PRIMERO sin poder borrar registros del servidor.
   // - Si todo estaba al día, leer primero Google Sheets y DESPUÉS consultar tasas BCV/Paralelo.
   const startInitialSync = async () => {
     if (hasUnsyncedLocalChanges) {
       updateCloudSyncBadge("pending");
       scheduleCloudRetry();
-      await flushCloudPush(true, { reason: "Recuperación automática de cambios locales pendientes" });
+      await flushCloudPush(true, {
+        isAutoRecovery: true,
+        reason: "Recuperación automática de cambios locales pendientes"
+      });
     }
     await syncFromGoogleSheets(true);
     fetchLiveExchangeRates(true);
@@ -31486,6 +32293,7 @@ window.addEventListener("DOMContentLoaded", () => {
   if (savedUserId) {
     const user = (db.usuarios || []).find((u) => u.id_usuario === savedUserId);
     if (user && user.activo !== false && !isExternalUser(user)) {
+      ensureLocalSessionTokenForUser(user.id_usuario);
       currentUser = user;
       if (isJavierRestrictedUser(user)) currentTab = "inventario";
       else if (isEnriqueAdminUser(user)) currentTab = "worker_panel";
@@ -31522,6 +32330,96 @@ let reportItemSearchQuery = "";
 let reportItemCatFilter = "todas";
 let reportItemPickerOpen = true;
 let reportShowItemOccurrences = true;
+const PROFIT_STAGE_DEFS = [
+  { key: "recepcion", label: "1. Recepción" },
+  { key: "diagnostico", label: "2. Diagnóstico" },
+  { key: "aprobacion", label: "3. Aprobación" },
+  { key: "servicio", label: "4. Servicio" },
+  { key: "calidad", label: "5. Calidad" },
+  { key: "entrega", label: "6. Entrega" },
+  { key: "archivado", label: "Archivado" }
+];
+let reportProfitStages = PROFIT_STAGE_DEFS.map((s) => s.key);
+
+function getOrderProfitStageKey(order) {
+  const est = String((order && order.estado_actual) || "").toLowerCase().trim();
+  if (est === "diagnostico") return "diagnostico";
+  if (est === "aprobacion" || est === "esperando_aprobacion_abono") return "aprobacion";
+  if (est === "servicio" || est === "asignacion_ejecucion" || est === "terminado") return "servicio";
+  if (est === "calidad" || est === "control_calidad") return "calidad";
+  if (est === "entrega" || est === "entregado") return "entrega";
+  if (est === "archivado") return "archivado";
+  return "recepcion";
+}
+
+function toggleReportProfitStage(stageKey) {
+  const k = String(stageKey || "").trim();
+  if (!k) return;
+  const idx = reportProfitStages.indexOf(k);
+  if (idx >= 0) reportProfitStages.splice(idx, 1);
+  else reportProfitStages.push(k);
+  renderScreen();
+}
+
+function setReportProfitStagePreset(preset) {
+  if (preset === "confirmados") {
+    reportProfitStages = ["servicio", "calidad", "entrega", "archivado"];
+  } else if (preset === "terminados") {
+    reportProfitStages = ["calidad", "entrega", "archivado"];
+  } else if (preset === "archivado") {
+    reportProfitStages = ["archivado"];
+  } else {
+    reportProfitStages = PROFIT_STAGE_DEFS.map((s) => s.key);
+  }
+  renderScreen();
+}
+
+function getReportProfitStageSummaryLabel() {
+  if (reportProfitStages.length === PROFIT_STAGE_DEFS.length) return "Todas las etapas (1–6 + Arch.)";
+  if (reportProfitStages.length === 0) return "Ninguna etapa marcada";
+  return PROFIT_STAGE_DEFS
+    .filter((s) => reportProfitStages.includes(s.key))
+    .map((s) => s.label)
+    .join(", ");
+}
+
+function renderProfitStageFilterBarHtml(baseOrdersForCounts) {
+  const countsMap = {};
+  PROFIT_STAGE_DEFS.forEach((s) => { countsMap[s.key] = 0; });
+  (Array.isArray(baseOrdersForCounts) ? baseOrdersForCounts : []).forEach((o) => {
+    const k = getOrderProfitStageKey(o);
+    if (countsMap[k] !== undefined) countsMap[k]++;
+  });
+  const isAll = reportProfitStages.length === PROFIT_STAGE_DEFS.length;
+  const isConf = reportProfitStages.length === 4 && ["servicio", "calidad", "entrega", "archivado"].every((k) => reportProfitStages.includes(k));
+  const isArchOnly = reportProfitStages.length === 1 && reportProfitStages[0] === "archivado";
+  return `
+    <div class="profit-stage-filter-bar no-print-in-report">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span style="font-size:11.5px; font-weight:900; color:var(--gold-readable); text-transform:uppercase;">
+          <i class="fas fa-filter"></i> Filtrar Rentabilidad por Etapa(s) del Taller:
+        </span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn ${isAll ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('todos')">Todas (${PROFIT_STAGE_DEFS.length})</button>
+          <button type="button" class="btn ${isConf ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('confirmados')">Confirmadas (4–Arch.)</button>
+          <button type="button" class="btn ${isArchOnly ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('archivado')">Solo Archivadas</button>
+        </div>
+      </div>
+      <div class="profit-stage-chips-row">
+        ${PROFIT_STAGE_DEFS.map((st) => {
+          const checked = reportProfitStages.includes(st.key);
+          return `
+            <button type="button" class="profit-stage-chip ${checked ? "is-selected" : ""}" onclick="toggleReportProfitStage('${st.key}')">
+              <i class="fas ${checked ? "fa-check-square" : "fa-square"}" style="font-size:12px;"></i>
+              <span>${st.label}</span>
+              <span style="opacity:0.75;">(${countsMap[st.key] || 0})</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
 
 function getProfitabilitySavedGroups() {
   return Array.isArray(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.rentabilidad_grupos : undefined))(_o0.config) : undefined))(db)) ? db.config.rentabilidad_grupos : [];
@@ -32133,9 +33031,10 @@ function isDateInReportRange(rawDate) {
 function getAttendanceSicsCode(rec) {
   if (!rec) return "";
   const explicit = String(rec.codigo_sics || "").toUpperCase().trim();
-  if (["P", "T", "F", "J", "L"].includes(explicit)) return explicit;
+  if (["P", "T", "F", "J", "D", "L"].includes(explicit)) return explicit;
   const st = normalizeTextPlain(rec.estado || "");
   const obs = normalizeTextPlain(rec.observacion || "");
+  if (st.includes("diligenc") || st.includes("actividad especial") || obs.includes("diligenc")) return "D";
   if (st.includes("inasist") || st.includes("falta") || st.includes("ausent")) return "F";
   if (st.includes("permiso") || st.includes("justif") || st.includes("reposo")) return "J";
   if (st.includes("libre") || st.includes("descanso")) return "L";
@@ -32169,6 +33068,9 @@ function buildExecutiveReportsModel() {
     .slice()
     .sort((a, b) => cleanDateISO(b.fecha_ingreso, false).localeCompare(cleanDateISO(a.fecha_ingreso, false)));
 
+  // Filtro multi-etapa exclusivo para Rentabilidad (Ítems / Grupos / Metas + Por Orden)
+  const profitPeriodOrders = periodOrders.filter((o) => reportProfitStages.includes(getOrderProfitStageKey(o)));
+
   // Mapa costo unitario de inventario para calcular costo real de repuestos usados en órdenes
   const invCostById = new Map();
   (db.inventario_repuestos || []).forEach((r) => {
@@ -32179,7 +33081,7 @@ function buildExecutiveReportsModel() {
   let sumFacturadoOrdenes = 0;
   let sumDestajoOrdenes = 0;
   let sumCostoRepOrdenes = 0;
-  const profitabilityOrders = periodOrders.map((o) => {
+  const profitabilityOrders = profitPeriodOrders.map((o) => {
     const facturado = Number(o.monto_total) || 0;
     const subs = (db.subtareas || []).filter((s) => s.orden_id === o.id_orden);
     const costoDestajo = subs.reduce((a, s) => a + (Number(s.comision_base_tecnico) || 0), 0);
@@ -32207,8 +33109,8 @@ function buildExecutiveReportsModel() {
   const margenBrutoPct = sumFacturadoOrdenes > 0 ? (gananciaBrutaOrdenes / sumFacturadoOrdenes) * 100 : 0;
   const margenNetoCajaPct = totalIngresosOp > 0 ? (flujoNetoOp / totalIngresosOp) * 100 : 0;
 
-  // 1B. Rentabilidad por Ítems y Grupos / Metas (v52: cruce Lista A vs Costos Directos Múltiples Lista B)
-  const itemProfitability = buildItemProfitabilityModel(periodOrders, invCostById);
+  // 1B. Rentabilidad por Ítems y Grupos / Metas (v52: cruce Lista A vs Costos Directos Múltiples Lista B + filtro multi-etapa)
+  const itemProfitability = buildItemProfitabilityModel(profitPeriodOrders, invCostById);
 
   // 2. Agrupación por Categoría (Financiero & Análisis de Costos)
   const groupByCat = (list) => {
@@ -32322,7 +33224,7 @@ function buildExecutiveReportsModel() {
         attBestByDay.set(dIso, a);
       }
     });
-    const attCounts = { P: 0, T: 0, F: 0, J: 0, L: 0 };
+    const attCounts = { P: 0, T: 0, F: 0, J: 0, D: 0, L: 0 };
     attBestByDay.forEach((a) => {
       const code = getAttendanceSicsCode(a);
       if (attCounts[code] !== undefined) attCounts[code]++;
@@ -32340,7 +33242,7 @@ function buildExecutiveReportsModel() {
       minutosPeriodo,
       attCounts
     };
-  }).filter((r) => r.trabajosCount > 0 || r.pagadoVouchers > 0 || r.adelantosPeriodo > 0 || r.netoPendiente > 0 || r.attCounts.P + r.attCounts.T + r.attCounts.F + r.attCounts.J > 0 || r.user.rol === "tecnico" || isExternalUser(r.user));
+  }).filter((r) => r.trabajosCount > 0 || r.pagadoVouchers > 0 || r.adelantosPeriodo > 0 || r.netoPendiente > 0 || r.attCounts.P + r.attCounts.T + r.attCounts.F + r.attCounts.J + r.attCounts.D > 0 || r.user.rol === "tecnico" || isExternalUser(r.user));
 
   return {
     tasaBcv,
@@ -32351,6 +33253,8 @@ function buildExecutiveReportsModel() {
     totalSaldosIniciales,
     trfCount: trfMovs.length,
     periodOrders,
+    profitPeriodOrders,
+    profitStageLabel: getReportProfitStageSummaryLabel(),
     profitabilityOrders,
     itemProfitability,
     sumFacturadoOrdenes,
@@ -32407,6 +33311,7 @@ function renderReportsCenterScreen() {
           <i class="fas fa-circle-info"></i> ${reportProfitSubView === "items" ? "Selecciona 1 o varios servicios para cruzar ventas vs destajos directos." : "Vista global de rentabilidad por cada orden emitida."}
         </span>
       </div>
+      ${renderProfitStageFilterBarHtml(m.periodOrders)}
     `;
 
     if (reportProfitSubView === "items") {
@@ -32491,6 +33396,7 @@ function renderReportsCenterScreen() {
           <div>
             <span style="font-size:10.5px; font-weight:900; color:var(--gold-readable); text-transform:uppercase;">ALCANCE ACTIVO DEL INFORME</span>
             <div style="font-size:14.5px; font-weight:900; color:var(--text-main);">${escapeHtml(scopeLabel)}</div>
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;"><i class="fas fa-layer-group"></i> ${escapeHtml(m.profitStageLabel || "Todas las etapas")} (${m.profitPeriodOrders.length} orden(es))</div>
           </div>
           ${metaTarget > 0 ? `
             <div style="min-width:230px; flex:0 1 320px;">
@@ -32655,7 +33561,7 @@ function renderReportsCenterScreen() {
         <div class="kpi-card">
           <span class="kpi-label">Facturado Órdenes (Período)</span>
           <div class="kpi-value" style="color:#0284c7;">$${m.sumFacturadoOrdenes.toFixed(2)}</div>
-          <span class="kpi-sub">${m.periodOrders.length} orden(es) emitida(s)</span>
+          <span class="kpi-sub">${m.profitPeriodOrders.length} orden(es) · ${escapeHtml(m.profitStageLabel || "Todas")}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Costo Destajo + Repuestos</span>
@@ -33063,7 +33969,7 @@ function renderReportsCenterScreen() {
               <th style="text-align:right;">Adelantos ($)</th>
               <th style="text-align:right;">Pagado ($)</th>
               <th style="text-align:right;">Neto Pendiente ($)</th>
-              <th style="text-align:center;">Asistencias (P / T / F / J)</th>
+              <th style="text-align:center;">Asistencias (P / T / F / J / D)</th>
             </tr>
           </thead>
           <tbody>
@@ -33083,7 +33989,7 @@ function renderReportsCenterScreen() {
                   <span style="color:#16a34a; font-weight:900;">${r.attCounts.P}P</span> ·
                   <span style="color:#d97706; font-weight:900;">${r.attCounts.T}T</span> ·
                   <span style="color:#dc2626; font-weight:900;">${r.attCounts.F}F</span> ·
-                  <span style="color:#0284c7; font-weight:900;">${r.attCounts.J}J</span>
+                  <span style="color:#0284c7; font-weight:900;">${r.attCounts.J}J</span>${r.attCounts.D > 0 ? ` · <span style="color:#a855f7; font-weight:900;">${r.attCounts.D}D</span>` : ""}
                 </td>
               </tr>
             `).join("") : `<tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text-muted);">Sin registros de nómina o asistencia en este período.</td></tr>`}
@@ -33197,7 +34103,7 @@ function printActiveExecutiveReport() {
     <div class="hdr">
       <div>
         <h1>RECTIFICADORA RENACER (JOB 8:7)</h1>
-        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}</small>
+        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}</small>
       </div>
       <div style="text-align:right;font-size:11px;">
         <div><strong>Emitido:</strong> ${new Date().toLocaleString("es-VE")}</div>
@@ -33346,7 +34252,7 @@ function exportActiveExecutiveReportCsv() {
       ]);
     });
   } else if (activeReportTab === "nomina") {
-    rows.push(["Personal", "Tipo", "Ordenes", "Trabajos", "Minutos_Taller", "Devengado_USD", "Adelantos_USD", "Pagado_Vouchers_USD", "Pendiente_Neto_USD", "Puntual_P", "Tardanza_T", "Faltas_F", "Permisos_J"]);
+    rows.push(["Personal", "Tipo", "Ordenes", "Trabajos", "Minutos_Taller", "Devengado_USD", "Adelantos_USD", "Pagado_Vouchers_USD", "Pendiente_Neto_USD", "Puntual_P", "Tardanza_T", "Faltas_F", "Permisos_J", "Diligencia_D"]);
     m.payrollRows.forEach((r) => {
       rows.push([
         r.user.nombre,
@@ -33361,7 +34267,8 @@ function exportActiveExecutiveReportCsv() {
         r.attCounts.P,
         r.attCounts.T,
         r.attCounts.F,
-        r.attCounts.J
+        r.attCounts.J,
+        r.attCounts.D || 0
       ]);
     });
   }
