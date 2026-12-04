@@ -62,7 +62,7 @@
           var st = document.getElementById('login-boot-status');
           if (st) {
             st.style.color = '#fca5a5';
-            st.textContent = 'v52.6 · Error de carga (toca Recargar)';
+            st.textContent = 'v52.9 · Error de carga (toca Recargar)';
           }
         } catch (e) {}
       };
@@ -82,7 +82,7 @@
         var finishReload = function () {
           try {
             var base = window.location.origin + window.location.pathname;
-            window.location.replace(base + '?v=528_' + new Date().getTime());
+            window.location.replace(base + '?v=529_' + new Date().getTime());
           } catch (e) {
             try { window.location.reload(true); } catch (e2) { window.location.reload(); }
           }
@@ -128,9 +128,9 @@
       };
     })();
   </script>
-  <script src="./qrcode.min.js?v=20261203_v52_8" defer></script>
-  <script src="./html5-qrcode.min.js?v=20261203_v52_8" defer></script>
-  <link rel="stylesheet" href="./styles.css?v=20261203_v52_8" />
+  <script src="./qrcode.min.js?v=20261203_v52_9" defer></script>
+  <script src="./html5-qrcode.min.js?v=20261203_v52_9" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=20261203_v52_9" />
   <title>Rectificadora Renacer — Sistema de Taller y Producción (Job 8:7)</title>
 </head>
 <body>
@@ -230,7 +230,7 @@
           </button>
 
           <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.12); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:#94a3b8;">
-            <span id="login-boot-status" style="font-weight:700;">v52.6 · Cargando motor...</span>
+            <span id="login-boot-status" style="font-weight:700;">v52.9 · Cargando motor...</span>
             <button type="button" onclick="window.__renacerHardReset()" style="background:none; border:1px solid rgba(148,163,184,0.35); color:#cbd5e1; border-radius:8px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">
               <i class="fas fa-sync-alt"></i> Recargar / Limpiar Caché
             </button>
@@ -289,6 +289,10 @@
           <button type="button" id="btn-sidebar-cloud-sync" class="sidebar-sync-pill" onclick="openCloudSyncModal(); toggleSidebarMenu(false);" title="Sincronización con Google Sheets">
             <i class="fas fa-cloud" id="cloud-sync-badge-icon"></i>
             <span id="cloud-sync-badge-label">Sheets Conectado</span>
+          </button>
+          <button type="button" id="btn-sidebar-backup-json" class="sidebar-backup-json-btn hidden" onclick="exportFullBackupJson(); toggleSidebarMenu(false);" title="Descargar copia de seguridad completa en archivo JSON">
+            <i class="fas fa-download"></i>
+            <span class="sidebar-text-hide">Respaldo JSON</span>
           </button>
         </div>
       </aside>
@@ -417,7 +421,7 @@
 
   </div>
 
-  <script src="./app.js?v=20261203_v52_8"></script>
+  <script src="./app.js?v=20261203_v52_9"></script>
   <script>
     if (typeof window.handleManualLogin !== 'function') {
       var errDetail = (window.__renacerBootErrors && window.__renacerBootErrors.length) ? (' [' + window.__renacerBootErrors[0] + ']') : '';
@@ -432,7 +436,7 @@
       var st = document.getElementById('login-boot-status');
       if (st) {
         st.style.color = '#fca5a5';
-        st.textContent = 'v52.6 · Motor no iniciado';
+        st.textContent = 'v52.9 · Motor no iniciado';
       }
     }
   </script>
