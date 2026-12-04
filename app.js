@@ -41,11 +41,36 @@ const LOCAL_BACKUPS_KEY = "RECTIFICADORA_RENACER_LOCAL_BACKUPS_V8";
 const CATALOGS_VAULT_KEY = "RECTIFICADORA_RENACER_CATALOGS_VAULT_V1";
 const BITACORA_READS_KEY = "RECTIFICADORA_RENACER_BITACORA_READS_V1";
 
+function detectFriendlyDevicePrefix() {
+  try {
+    const ua = (typeof navigator !== "undefined" && navigator.userAgent) ? String(navigator.userAgent) : "";
+    if (/Android/i.test(ua)) return "Android";
+    if (/iPhone/i.test(ua)) return "iPhone";
+    if (/iPad/i.test(ua)) return "iPad";
+    if (/Windows/i.test(ua)) return "Windows";
+    if (/Macintosh|Mac OS/i.test(ua)) return "Mac";
+    if (/Linux/i.test(ua)) return "Linux";
+  } catch (e) {}
+  const navHint = (typeof navigator !== "undefined" && navigator.platform) ? String(navigator.platform).replace(/[^A-Za-z0-9]/g, "").slice(0, 8) : "WEB";
+  return navHint || "DEV";
+}
+
+function formatFriendlyDeviceLabel(rawDeviceId) {
+  const s = String(rawDeviceId || "").trim();
+  if (!s) return "";
+  if (/^Linuxarm-/i.test(s) || /^Linuxaarch/i.test(s)) {
+    return `Teléfono Android (${s})`;
+  }
+  if (/^Android-/i.test(s)) return `Teléfono ${s}`;
+  if (/^Win32-/i.test(s) || /^Windows-/i.test(s)) return `PC ${s}`;
+  return s;
+}
+
 function getOrCreateDeviceId() {
   let id = safeLocalStorageGet(DEVICE_ID_KEY);
   if (!id) {
-    const navHint = (typeof navigator !== "undefined" && navigator.platform) ? String(navigator.platform).replace(/[^A-Za-z0-9]/g, "").slice(0, 8) : "WEB";
-    id = `${navHint || "DEV"}-${Date.now().toString(36).slice(-4)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const prefix = detectFriendlyDevicePrefix();
+    id = `${prefix}-${Date.now().toString(36).slice(-4)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     safeLocalStorageSet(DEVICE_ID_KEY, id);
   }
   return id;
@@ -96,30 +121,88 @@ function buildFreshSessionToken(userId) {
 }
 
 let sessionKickInProgress = false;
+let sessionClaimInFlight = false;
+let sessionClaimPromise = null;
+let lastSessionClaimStartedTs = 0;
+let lastSessionClaimCompletedTs = 0;
+
 async function claimCloudUserSession(user, explicitToken = "") {
   if (!user || !user.id_usuario || !GAS_API_URL) return false;
   const token = explicitToken || getActiveSessionTokenForUser(user.id_usuario) || buildFreshSessionToken(user.id_usuario);
-  try {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
-    await fetchWithTimeout(
-      GAS_API_URL,
-      {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({
-          action: "claim_user_session",
-          userId: user.id_usuario,
-          sessionToken: token,
-          deviceId: getOrCreateDeviceId(),
-          userName: user.nombre || "",
-          userRol: user.rol || ""
-        })
-      },
-      9000
-    );
-    return true;
-  } catch (e) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+
+  const deviceId = getOrCreateDeviceId();
+  const payload = {
+    action: "claim_user_session",
+    userId: user.id_usuario,
+    sessionToken: token,
+    deviceId: deviceId,
+    userName: user.nombre || "",
+    userRol: user.rol || ""
+  };
+
+  sessionClaimInFlight = true;
+  lastSessionClaimStartedTs = Date.now();
+
+  const runner = (async () => {
+    // Intento 1: POST estándar; Intento 2 y 3: GET fallback (inmune a bloqueadores/VPN de Opera que cortan POST cross-origin)
+    const tryPost = async () => {
+      const res = await fetchWithTimeout(
+        GAS_API_URL,
+        {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload)
+        },
+        15000
+      );
+      if (!res || !res.ok) return false;
+      const json = await res.json();
+      return Boolean(json && json.success && json.data && json.data.claimed);
+    };
+
+    const tryGetFallback = async () => {
+      const qs =
+        `?action=claim_user_session` +
+        `&userId=${encodeURIComponent(String(payload.userId || ""))}` +
+        `&sessionToken=${encodeURIComponent(String(payload.sessionToken || ""))}` +
+        `&deviceId=${encodeURIComponent(String(payload.deviceId || ""))}` +
+        `&userName=${encodeURIComponent(String(payload.userName || ""))}` +
+        `&userRol=${encodeURIComponent(String(payload.userRol || ""))}` +
+        `&t=${Date.now()}`;
+      const res = await fetchWithTimeout(GAS_API_URL + qs, {}, 15000);
+      if (!res || !res.ok) return false;
+      const json = await res.json();
+      return Boolean(json && json.success && json.data && json.data.claimed);
+    };
+
+    try {
+      if (await tryPost()) {
+        lastSessionClaimCompletedTs = Date.now();
+        return true;
+      }
+    } catch (e) {}
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 700));
+        if (await tryGetFallback()) {
+          lastSessionClaimCompletedTs = Date.now();
+          return true;
+        }
+      } catch (e) {}
+    }
     return false;
+  })();
+
+  sessionClaimPromise = runner;
+  try {
+    return await runner;
+  } finally {
+    if (sessionClaimPromise === runner) {
+      sessionClaimInFlight = false;
+      sessionClaimPromise = null;
+    }
   }
 }
 
@@ -163,7 +246,8 @@ function handleSessionKicked(info = {}) {
     if (pinInp) pinInp.value = "";
     try { populateLoginSelect(); } catch (e) {}
 
-    const devInfo = info.kickedByDevice ? ` (${escapeHtml(info.kickedByDevice)})` : "";
+    const friendlyDev = formatFriendlyDeviceLabel(info.kickedByDevice);
+    const devInfo = friendlyDev ? ` (${escapeHtml(friendlyDev)})` : "";
     const timeInfo = info.kickedAt ? ` el ${escapeHtml(info.kickedAt)}` : "";
     if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
       Swal.fire({
@@ -237,7 +321,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.03.v52.8";
+const CURRENT_APP_VERSION = "2026.12.03.v52.9";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -279,8 +363,19 @@ function isInitialBalanceMovement(m) {
   );
 }
 
+function isPayrollWarrantyDeductionMovement(m) {
+  if (!m) return false;
+  const cat = normalizeTextPlain(m.categoria || "");
+  const acc = String(m.cuenta || "").trim().toLowerCase();
+  return Boolean(
+    m.es_descuento_garantia === true ||
+    acc === "nomina_garantia" ||
+    cat.includes("descuento por garantia")
+  );
+}
+
 function isNonOperatingMovement(m) {
-  return isTransferMovement(m) || isInitialBalanceMovement(m);
+  return isTransferMovement(m) || isInitialBalanceMovement(m) || isPayrollWarrantyDeductionMovement(m);
 }
 
 function isAdvanceMovementForUser(m, userId) {
@@ -288,6 +383,7 @@ function isAdvanceMovementForUser(m, userId) {
   if (String(m.usuario_id || "") !== String(userId)) return false;
   if (String(m.tipo || "").toLowerCase() !== "egreso") return false;
   if (m.liquidado_en_nomina) return false;
+  if (isPayrollWarrantyDeductionMovement(m)) return true;
   const cat = normalizeTextPlain(m.categoria || "");
   const oid = String(m.orden_id || "").trim().toUpperCase();
   return (
@@ -892,6 +988,15 @@ function formatSubtaskDisplayLabel(sub) {
   return String(sub.descripcion_servicio || "");
 }
 
+function computeOrderPendingBalance(order) {
+  if (!order) return 0;
+  const total = Math.max(0, Number(order.monto_total) || 0);
+  const abonado = Math.max(0, Number(order.monto_abonado) || 0);
+  const ajusteGarantia = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
+  const rem = Number((total - abonado - ajusteGarantia).toFixed(2));
+  return rem <= 0.01 ? 0 : Math.max(0, rem);
+}
+
 function recalcOrderTotalsFromClientServices(order) {
   if (!order) return;
   const servs = getOrderClientServices(order);
@@ -903,7 +1008,7 @@ function recalcOrderTotalsFromClientServices(order) {
       )
     : 0;
   order.monto_total = servTotal + repTotal;
-  order.saldo_pendiente = Math.max(0, order.monto_total - (Number(order.monto_abonado) || 0));
+  order.saldo_pendiente = computeOrderPendingBalance(order);
 }
 
 function getUserWeeklySalary(u) {
@@ -1000,6 +1105,7 @@ function getBalancesPorCuenta() {
   const defaultUsdId = (accounts.find((b) => b.id === "efectivo") || accounts.find((b) => b.moneda === "USD") || accounts[0]).id;
 
   (((_o0) => (_o0 != null ? _o0.finanzas_movimientos : undefined))(db) || []).forEach((m) => {
+    if (isPayrollWarrantyDeductionMovement(m)) return;
     const monto = Number(m.monto) || 0;
     let c = m.cuenta;
     if (!c || balances[c] === undefined) {
@@ -1022,15 +1128,32 @@ function getBalancesPorCuenta() {
   return { balances, totalLiquido, totalNetoGlobal, accounts };
 }
 
+function getActiveWorkshopRate() {
+  const cfg = (typeof db !== "undefined" && db && (db.config || db.configuracion)) ? (db.config || db.configuracion) : {};
+  const manual = Number(cfg.tasaManual);
+  if (Number.isFinite(manual) && manual > 0) return manual;
+  const bcv = Number(cfg.tasaBcv);
+  if (Number.isFinite(bcv) && bcv > 0) return bcv;
+  return 45.80;
+}
+
+function isManualWorkshopRateActive() {
+  const cfg = (typeof db !== "undefined" && db && (db.config || db.configuracion)) ? (db.config || db.configuracion) : {};
+  const manual = Number(cfg.tasaManual);
+  return Number.isFinite(manual) && manual > 0;
+}
+
 async function fetchLiveExchangeRates(silent = false) {
   try {
-    // Consultar Euro Oficial BCV (fuente primaria + respaldo open.er-api) y Paralelo/Binance P2P en paralelo
-    const [euroRes, paraleloRes] = await Promise.allSettled([
+    // Consultar Euro Oficial BCV, Dólar Oficial BCV y Paralelo/Binance P2P en paralelo (SOLO referenciales: JAMÁS sobreescriben tasaManual)
+    const [euroRes, usdRes, paraleloRes] = await Promise.allSettled([
       fetch("https://ve.dolarapi.com/v1/euros/oficial", { cache: "no-cache" }),
+      fetch("https://ve.dolarapi.com/v1/dolares/oficial", { cache: "no-cache" }),
       fetch("https://ve.dolarapi.com/v1/dolares/paralelo", { cache: "no-cache" })
     ]);
 
     let euroBcvVal = 0;
+    let usdBcvVal = 0;
     let paraleloVal = 0;
 
     if (euroRes.status === "fulfilled" && euroRes.value && euroRes.value.ok) {
@@ -1053,6 +1176,25 @@ async function fetchLiveExchangeRates(silent = false) {
       } catch (e) {}
     }
 
+    if (usdRes.status === "fulfilled" && usdRes.value && usdRes.value.ok) {
+      try {
+        const usdData = await usdRes.value.json();
+        const avg = Number(((_o0) => (_o0 != null ? _o0.promedio : undefined))(usdData) || ((_o0) => (_o0 != null ? _o0.venta : undefined))(usdData) || ((_o0) => (_o0 != null ? _o0.compra : undefined))(usdData) || 0);
+        if (avg > 0) usdBcvVal = avg;
+      } catch (e) {}
+    }
+
+    if (usdBcvVal <= 0) {
+      try {
+        const fbUsdRes = await fetch("https://open.er-api.com/v6/latest/USD", { cache: "no-cache" });
+        if (fbUsdRes.ok) {
+          const fbUsdData = await fbUsdRes.json();
+          const vesUsdRate = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.VES : undefined))(_o0.rates) : undefined))(fbUsdData) || 0);
+          if (vesUsdRate > 0) usdBcvVal = vesUsdRate;
+        }
+      } catch (e) {}
+    }
+
     if (paraleloRes.status === "fulfilled" && paraleloRes.value && paraleloRes.value.ok) {
       try {
         const parData = await paraleloRes.value.json();
@@ -1069,6 +1211,10 @@ async function fetchLiveExchangeRates(silent = false) {
       db.config.tasaBcvMoneda = "EUR";
       changed = true;
     }
+    if (usdBcvVal > 0) {
+      db.config.tasaBcvUsd = Number(usdBcvVal.toFixed(4));
+      changed = true;
+    }
     if (paraleloVal > 0) {
       db.config.tasaBinance = Number(paraleloVal.toFixed(4));
       changed = true;
@@ -1080,13 +1226,15 @@ async function fetchLiveExchangeRates(silent = false) {
       db.config.tasaFechaActualizacion = `${getLocalIsoDate(now)} ${timeStr}`;
       // Solo guardar tasas en caché local en actualizaciones silenciosas para JAMÁS sobreescribir la nube antes de sincronizar
       if (!silent && hasSyncedFromCloudOnce) {
-        saveDatabase("Actualización tasa BCV Euro");
+        saveDatabase("Actualización tasas referenciales (BCV € / BCV $ / Binance)");
       } else {
         saveLocalOnly();
       }
       if (currentUser) renderApp();
       if (!silent) {
-        showToast(`Tasas actualizadas en vivo: BCV Euro Bs. ${db.config.tasaBcv.toFixed(2)} | Paralelo Bs. ${db.config.tasaBinance.toFixed(2)}`, "info");
+        const usdTxt = db.config.tasaBcvUsd ? ` | BCV $ Bs. ${Number(db.config.tasaBcvUsd).toFixed(2)}` : "";
+        const manTxt = isManualWorkshopRateActive() ? ` · Tasa Taller fija intacta (Bs. ${getActiveWorkshopRate().toFixed(2)})` : "";
+        showToast(`Referencias actualizadas: BCV € Bs. ${Number(db.config.tasaBcv || 0).toFixed(2)}${usdTxt} | Binance Bs. ${Number(db.config.tasaBinance || 0).toFixed(2)}${manTxt}`, "info");
       }
       return true;
     }
@@ -1580,7 +1728,13 @@ let tempNewOrder = {
 function normalizeDatabaseSchema(d) {
   if (!d.config) d.config = {};
   if (!d.config.tasaBcv) d.config.tasaBcv = 45.80;
+  if (!d.config.tasaBcvUsd) d.config.tasaBcvUsd = 0;
   if (!d.config.tasaBinance) d.config.tasaBinance = 52.40;
+  if (d.config.tasaManual === undefined || d.config.tasaManual === null || d.config.tasaManual === "") {
+    d.config.tasaManual = 0;
+  } else {
+    d.config.tasaManual = Math.max(0, Number(d.config.tasaManual) || 0);
+  }
   if (!d.text_customizations || typeof d.text_customizations !== "object") {
     d.text_customizations = d.config.text_customizations || {};
   }
@@ -1948,11 +2102,13 @@ function normalizeDatabaseSchema(d) {
     "Herramientas y Piedras de Rectificar",
     "Servicios Básicos e Internet",
     "Mantenimiento de Maquinaria",
+    "Garantías / Reposición",
     "Préstamos"
   ];
   if (!d.finanzas_categorias || typeof d.finanzas_categorias !== "object") {
     d.finanzas_categorias = {
       _v45_cats_init: true,
+      _v52_9_gar_cat: true,
       ingresos_extra: DEFAULT_FIN_INGRESOS_EXTRA.slice(),
       ingresos_automaticos: DEFAULT_FIN_INGRESOS_AUTO.slice(),
       ingresos: [...new Set([...DEFAULT_FIN_INGRESOS_AUTO, ...DEFAULT_FIN_INGRESOS_EXTRA])],
@@ -1963,9 +2119,17 @@ function normalizeDatabaseSchema(d) {
     const autoSet = new Set(DEFAULT_FIN_INGRESOS_AUTO.map((x) => x.toLowerCase()));
     if (!Array.isArray(fc.egresos)) {
       fc.egresos = DEFAULT_FIN_EGRESOS.slice();
-    } else if (!fc._v45_cats_init) {
-      if (!fc.egresos.some((c) => String(c || "").toLowerCase() === "préstamos" || String(c || "").toLowerCase() === "prestamos")) {
-        fc.egresos.push("Préstamos");
+    } else {
+      if (!fc._v45_cats_init) {
+        if (!fc.egresos.some((c) => String(c || "").toLowerCase() === "préstamos" || String(c || "").toLowerCase() === "prestamos")) {
+          fc.egresos.push("Préstamos");
+        }
+      }
+      if (!fc._v52_9_gar_cat) {
+        if (!fc.egresos.some((c) => normalizeTextPlain(c).includes("garantia"))) {
+          fc.egresos.push("Garantías / Reposición");
+        }
+        fc._v52_9_gar_cat = true;
       }
     }
     if (!Array.isArray(fc.ingresos_extra)) {
@@ -2197,6 +2361,15 @@ function prepareSheetsPayload(sourceDb) {
       direccion_cliente: o.direccion_cliente || "",
       fecha_garantia_hasta: o.fecha_garantia_hasta || "",
       fecha_archivado: o.fecha_archivado || "",
+      garantia_activa: Boolean(o.garantia_activa),
+      motivo_garantia: String(o.motivo_garantia || ""),
+      fecha_reingreso_garantia: String(o.fecha_reingreso_garantia || ""),
+      fecha_resolucion_garantia: String(o.fecha_resolucion_garantia || ""),
+      garantia_resolucion_notas: String(o.garantia_resolucion_notas || ""),
+      garantia_ajuste_cliente_usd: Math.max(0, Number(o.garantia_ajuste_cliente_usd) || 0),
+      garantia_gastos_taller_usd: Math.max(0, Number(o.garantia_gastos_taller_usd) || 0),
+      garantia_movimientos: Array.isArray(o.garantia_movimientos) ? o.garantia_movimientos.slice(-40) : [],
+      garantia_fotos: Array.isArray(o.garantia_fotos) ? o.garantia_fotos.map((u) => safeSecondaryMediaRef(u, 16000)).filter(Boolean).slice(-12) : [],
       repuestos_comprados_taller: Boolean(o.repuestos_comprados_taller),
       items_repuestos: Array.isArray(o.items_repuestos) ? o.items_repuestos : [],
       monto_repuestos: Number(o.monto_repuestos) || 0,
@@ -2404,7 +2577,9 @@ function prepareSheetsPayload(sourceDb) {
     config: {
       tasaBcv: Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(d.config)) || 45.80,
       tasaBcvMoneda: ((_o1) => (_o1 != null ? _o1.tasaBcvMoneda : undefined))(d.config) || "EUR",
+      tasaBcvUsd: Number(((_o1) => (_o1 != null ? _o1.tasaBcvUsd : undefined))(d.config)) || 0,
       tasaBinance: Number(((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(d.config)) || 52.40,
+      tasaManual: Math.max(0, Number(((_o1) => (_o1 != null ? _o1.tasaManual : undefined))(d.config)) || 0),
       tasaFechaActualizacion: ((_o1) => (_o1 != null ? _o1.tasaFechaActualizacion : undefined))(d.config) || "",
       qcStandbyMode: Boolean(((_o1) => (_o1 != null ? _o1.qcStandbyMode : undefined))(d.config)),
       candado_asistencia_obligatorio: ((_o1) => (_o1 != null ? _o1.candado_asistencia_obligatorio : undefined))(d.config) !== false,
@@ -2864,6 +3039,15 @@ function hydrateDatabaseFromSheets(cloudData) {
       fecha_entrega: cleanDateISO(o.fecha_entrega, true),
       fecha_garantia_hasta: cleanDateISO(motorObj.fecha_garantia_hasta || "", false),
       fecha_archivado: cleanDateISO(motorObj.fecha_archivado || "", true),
+      garantia_activa: Boolean(motorObj.garantia_activa),
+      motivo_garantia: String(motorObj.motivo_garantia || ""),
+      fecha_reingreso_garantia: String(motorObj.fecha_reingreso_garantia || ""),
+      fecha_resolucion_garantia: String(motorObj.fecha_resolucion_garantia || ""),
+      garantia_resolucion_notas: String(motorObj.garantia_resolucion_notas || ""),
+      garantia_ajuste_cliente_usd: Math.max(0, Number(motorObj.garantia_ajuste_cliente_usd) || 0),
+      garantia_gastos_taller_usd: Math.max(0, Number(motorObj.garantia_gastos_taller_usd) || 0),
+      garantia_movimientos: Array.isArray(motorObj.garantia_movimientos) ? motorObj.garantia_movimientos : [],
+      garantia_fotos: Array.isArray(motorObj.garantia_fotos) ? motorObj.garantia_fotos : [],
       foto_entrega_final: String(o.foto_entrega_final || ""),
       pdf_drive_url: String(o.pdf_drive_url || motorObj.pdf_drive_url || ""),
       tiempo_neto_minutos: Number(o.tiempo_neto_minutos) || 0,
@@ -3215,8 +3399,15 @@ function hydrateDatabaseFromSheets(cloudData) {
   ) {
     mergedConfig.tasaBcv = db.config.tasaBcv;
     mergedConfig.tasaBcvMoneda = db.config.tasaBcvMoneda || "EUR";
+    if (Number(db.config.tasaBcvUsd) > 0) mergedConfig.tasaBcvUsd = db.config.tasaBcvUsd;
     mergedConfig.tasaBinance = db.config.tasaBinance;
     mergedConfig.tasaFechaActualizacion = db.config.tasaFechaActualizacion;
+  }
+  // Conservar tasaManual fijada en nube o localmente (nunca borrada por actualización de referencias en vivo)
+  if (Number(cloudConfigSource && cloudConfigSource.tasaManual) > 0) {
+    mergedConfig.tasaManual = Number(cloudConfigSource.tasaManual);
+  } else if (Number(db && db.config && db.config.tasaManual) > 0) {
+    mergedConfig.tasaManual = Number(db.config.tasaManual);
   }
 
   const rawVouchers = dedicatedVouchers.length > 0
@@ -4164,7 +4355,7 @@ function reconcileOrderBalanceFromLedger(orderId) {
   const { sum, count } = getOrderLedgerPaymentsSummary(orderId);
   const total = Math.max(0, Number(order.monto_total) || 0);
   order.monto_abonado = sum;
-  order.saldo_pendiente = Math.max(0, Number((total - sum).toFixed(2)));
+  order.saldo_pendiente = computeOrderPendingBalance(order);
   if (total > 0 && order.saldo_pendiente <= 0.01) {
     order.saldo_pendiente = 0;
     order.tipo_condicion_pago = "pago_total";
@@ -4523,9 +4714,16 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         if (data.turboSyncSupported) cloudTurboSyncSupported = true;
 
         // Control de sesión única: si el usuario inició sesión en otro equipo, abortar push y cerrar esta sesión
+        // (Ignorar solo si un reclamo de sesión nuevo está en vuelo o cambió el token mientras este push viajaba)
         if (data.sessionKicked) {
+          const curTokNow = currentUser ? getActiveSessionTokenForUser(currentUser.id_usuario) : "";
+          const isStalePushKick = sessionClaimInFlight || (activeTok && curTokNow && curTokNow !== activeTok);
+          if (!isStalePushKick) {
+            lastOk = false;
+            handleSessionKicked(data);
+            break;
+          }
           lastOk = false;
-          handleSessionKicked(data);
           break;
         }
 
@@ -4795,14 +4993,22 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
     return false;
   }
 
+  // Si acabamos de iniciar sesión y el reclamo de sesión única aún viaja hacia Google Sheets, esperar
+  // a que termine ANTES de consultar sync_all para evitar falsos "Sesión Cerrada" por condición de carrera.
+  if (sessionClaimInFlight && sessionClaimPromise) {
+    try { await sessionClaimPromise; } catch (e) {}
+  }
+
   const pullStartTs = Date.now();
   if (!silent) updateCloudSyncBadge("syncing");
   const pullPromise = (async () => {
   try {
     // ZERO-COST POLL v44 + Verificación de sesión única v53:
     const useSinceRev = silent && !forceFull && hasSyncedFromCloudOnce && lastKnownCloudRevision > 0;
-    const pollUid = currentUser ? encodeURIComponent(String(currentUser.id_usuario || "")) : "";
-    const pollTok = currentUser ? encodeURIComponent(getActiveSessionTokenForUser(currentUser.id_usuario)) : "";
+    const reqUserId = currentUser ? String(currentUser.id_usuario || "") : "";
+    const reqSessionToken = currentUser ? getActiveSessionTokenForUser(currentUser.id_usuario) : "";
+    const pollUid = reqUserId ? encodeURIComponent(reqUserId) : "";
+    const pollTok = reqSessionToken ? encodeURIComponent(reqSessionToken) : "";
     const sessQs = pollUid && pollTok ? `&sessionUserId=${pollUid}&sessionToken=${pollTok}` : "";
     const syncUrl = useSinceRev
       ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${sessQs}&t=${Date.now()}`
@@ -4820,7 +5026,16 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       if (json.data.dedicatedTabsSupported) cloudDedicatedTabsSupported = true;
 
       if (json.data.sessionKicked) {
-        handleSessionKicked(json.data);
+        const activeUidNow = currentUser ? String(currentUser.id_usuario || "") : "";
+        const activeTokNow = currentUser ? getActiveSessionTokenForUser(currentUser.id_usuario) : "";
+        const isStalePreClaimKick =
+          sessionClaimInFlight ||
+          (lastSessionClaimStartedTs > pullStartTs) ||
+          (reqUserId && activeUidNow && reqUserId !== activeUidNow) ||
+          (reqSessionToken && activeTokNow && reqSessionToken !== activeTokNow);
+        if (!isStalePreClaimKick) {
+          handleSessionKicked(json.data);
+        }
         return false;
       }
 
@@ -6317,7 +6532,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v52.8 · Motor listo";
+      st.textContent = "v52.9 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -7112,6 +7327,20 @@ function openInteractiveProfileModal(userId) {
         ${
           (((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "admin" || ((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "jefe_taller")
             ? `
+            <div style="background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.4); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <strong style="font-size:13px; color:#38bdf8;"><i class="fas fa-cloud-arrow-down"></i> Respaldo JSON y Nube (PC y Teléfono)</strong>
+                <div style="font-size:11.5px; color:var(--text-muted);">Descarga una copia completa .JSON o abre el panel de respaldos en Google Sheets/Drive.</div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn--gold btn--xs" onclick="exportFullBackupJson()">
+                  <i class="fas fa-download"></i> Exportar JSON
+                </button>
+                <button type="button" class="btn btn--ghost btn--xs" onclick="closeModal(); openCloudSyncModal();">
+                  <i class="fas fa-cloud"></i> Panel Nube
+                </button>
+              </div>
+            </div>
             <div style="background:rgba(245,196,0,0.06); border:1px dashed var(--renacer-gold); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center;">
               <div>
                 <strong style="font-size:13px; color:var(--renacer-gold);"><i class="fas fa-font"></i> Textos y Avisos Oficiales</strong>
@@ -7257,8 +7486,9 @@ function loginSuccess(user) {
     const newSessionToken = buildFreshSessionToken(user.id_usuario);
     currentUser = user;
     localStorage.setItem(SESSION_KEY, user.id_usuario);
-    // Reclamar sesión única en la nube para invalidar cualquier otro dispositivo abierto con este usuario
-    claimCloudUserSession(user, newSessionToken);
+    // Reclamar sesión única en la nube PRIMERO y solo después bajar snapshot completo de Google Sheets
+    // (evita la condición de carrera donde sync_all llegaba antes de claim_user_session y cerraba la PC nueva)
+    const claimPromise = claimCloudUserSession(user, newSessionToken);
 
     // Asistencia presencial: El inicio de sesión NO registra asistencia automática.
     // La asistencia se registra exclusivamente mediante escaneo de QR en el Kiosco del taller o marcado presencial.
@@ -7296,9 +7526,15 @@ function loginSuccess(user) {
 
     renderApp();
     showToast(`Sesión iniciada: ${user.nombre} (${user.rol_label || user.rol})`, "success");
-    // Al iniciar o cambiar de perfil, traer estado fresco desde Sheets si no hay pendientes locales
+    // Al iniciar o cambiar de perfil, esperar a que termine claim_user_session y traer estado fresco completo desde Sheets
     if (!hasUnsyncedLocalChanges && !cloudPushInFlight) {
-      setTimeout(() => syncFromGoogleSheets(true), 250);
+      Promise.resolve(claimPromise)
+        .catch(() => false)
+        .then(() => {
+          if (currentUser && currentUser.id_usuario === user.id_usuario && !hasUnsyncedLocalChanges && !cloudPushInFlight) {
+            syncFromGoogleSheets(true, { forceFull: true, skipCooldown: true });
+          }
+        });
     }
   } catch (err) {
     console.error("Error al ingresar a la sesión:", err);
@@ -7692,6 +7928,11 @@ function renderApp() {
   if (sbUserName) sbUserName.textContent = currentUser.nombre;
   const sbUserRole = document.getElementById("sidebar-user-role");
   if (sbUserRole) sbUserRole.textContent = currentUser.rol_label || currentUser.rol;
+  const sbBackupBtn = document.getElementById("btn-sidebar-backup-json");
+  if (sbBackupBtn) {
+    const canBackup = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller");
+    sbBackupBtn.classList.toggle("hidden", !canBackup);
+  }
   updateThemeIcon(document.documentElement.getAttribute("data-theme") || "light");
 
   const roleSubtitle = document.getElementById("header-subtitle-role");
@@ -8067,7 +8308,7 @@ function renderInventoryScreen() {
   const totalGananciaUSD = totalValorUSD - totalCostoUSD;
   const margenSobreVenta = totalValorUSD > 0 ? (totalGananciaUSD / totalValorUSD) * 100 : 0;
   const retornoSobreCosto = totalCostoUSD > 0 ? (totalGananciaUSD / totalCostoUSD) * 100 : 0;
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   // Detectar salidas huérfanas de órdenes eliminadas/anuladas (ej. Orden #1584 de prueba)
   const orphanedExits = getOrphanedInventoryOrderExits();
@@ -8916,8 +9157,14 @@ function renderDashboardScreen() {
     return renderReceptionScreen();
   }
 
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
-  const tasaBinance = Number(((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(db.config)) || 52.40;
+  const tasaBcv = Number(db.config && db.config.tasaBcv) || 45.80;
+  const tasaBcvUsd = Number(db.config && db.config.tasaBcvUsd) || 0;
+  const tasaBinance = Number(db.config && db.config.tasaBinance) || 52.40;
+  const tasaManual = Number(db.config && db.config.tasaManual) || 0;
+  const tasaActiva = getActiveWorkshopRate();
+  const isManualActive = isManualWorkshopRateActive();
+  const diffRefBase = tasaBcv > 0 ? (((tasaActiva - tasaBcv) / tasaBcv) * 100) : 0;
+  const diffBinanceVsBcv = tasaBcv > 0 ? (((tasaBinance - tasaBcv) / tasaBcv) * 100) : 0;
   const balancesInfo = getBalancesPorCuenta();
   const balances = balancesInfo.balances;
   const cajaDisponible = balancesInfo.totalLiquido;
@@ -8970,37 +9217,48 @@ function renderDashboardScreen() {
   return `
     <div style="display:flex; flex-direction:column; gap:16px;">
       
-      <!-- BANNER COMPACTO DE TASAS DUALES (ESTILO FINANZAS v48) -->
+      <!-- BANNER COMPACTO DE TASAS (REFERENCIAS BCV $/€ + BINANCE + TASA MANUAL FIJA PRINCIPAL — v52.9) -->
       <div class="currency-rates-banner" style="padding:12px 16px; border-radius:16px;">
         <div class="currency-rates-info">
           <div style="display:flex; align-items:center; gap:8px;">
             <i class="fas fa-coins" style="font-size:18px; color:var(--renacer-gold);"></i>
             <div>
-              <div style="font-size:12.5px; font-weight:900; color:#fff;">CONTROL DE TIPO DE CAMBIO EN VIVO</div>
+              <div style="font-size:12.5px; font-weight:900; color:#fff;">CONTROL DE TIPO DE CAMBIO</div>
               <div style="font-size:11px; color:#94a3b8;">
-                Tasas oficiales para facturación y cobros
+                ${isManualActive ? "Tasa Manual fija activa para todo el sistema" : "Usando referencia BCV € (toca Fijar Tasa Manual para anclar)"}
                 ${((_o1) => (_o1 != null ? _o1.tasaFechaActualizacion : undefined))(db.config) ? `· <i class="fas fa-clock"></i> ${db.config.tasaFechaActualizacion}` : ""}
               </div>
             </div>
           </div>
-          <div class="currency-rate-box">
-            <span class="currency-rate-label"><i class="fas fa-euro-sign" style="color:var(--renacer-gold); margin-right:4px;"></i> BCV Euro (€):</span>
-            <span class="currency-rate-value">${tasaBcv.toFixed(2)} Bs/€</span>
+          <!-- BCV Dólar y BCV Euro apilados en una sola caja referencial compacta -->
+          <div class="currency-rate-box currency-rate-box--stacked" title="Tasas oficiales BCV solo como referencia (no alteran tu tasa manual)">
+            <div class="currency-rate-stack-row">
+              <span class="currency-rate-label"><i class="fas fa-dollar-sign" style="color:#4ade80; margin-right:3px;"></i> BCV $:</span>
+              <span class="currency-rate-value currency-rate-value--sm">${tasaBcvUsd > 0 ? `${tasaBcvUsd.toFixed(2)} Bs` : "—"}</span>
+            </div>
+            <div class="currency-rate-stack-row">
+              <span class="currency-rate-label"><i class="fas fa-euro-sign" style="color:var(--renacer-gold); margin-right:3px;"></i> BCV €:</span>
+              <span class="currency-rate-value currency-rate-value--sm">${tasaBcv.toFixed(2)} Bs</span>
+            </div>
           </div>
-          <div class="currency-rate-box">
-            <span class="currency-rate-label"><i class="fas fa-bolt" style="color:#38bdf8; margin-right:4px;"></i> Binance P2P:</span>
-            <span class="currency-rate-value">${tasaBinance.toFixed(2)} Bs/$</span>
+          <div class="currency-rate-box" title="Referencia Paralelo / Binance P2P">
+            <span class="currency-rate-label"><i class="fas fa-bolt" style="color:#38bdf8; margin-right:4px;"></i> Binance:</span>
+            <span class="currency-rate-value">${tasaBinance.toFixed(2)} Bs</span>
+          </div>
+          <div class="currency-rate-box currency-rate-box--manual" onclick="openEditExchangeRatesModal()" style="cursor:pointer;" title="Tasa Principal usada en todos los cálculos y mensajes en Bolívares. Toca para cambiar a mano.">
+            <span class="currency-rate-label" style="color:#fde047;"><i class="fas fa-thumbtack" style="color:var(--renacer-gold); margin-right:4px;"></i> ${isManualActive ? "Tasa Manual (Fija):" : "Tasa Activa:"}</span>
+            <span class="currency-rate-value" style="color:#ffffff;">${tasaActiva.toFixed(2)} Bs</span>
           </div>
           <div style="font-size:11px; color:#cbd5e1;">
-            Diferencial: <strong style="color:#fde047;">${(((tasaBinance - tasaBcv) / tasaBcv) * 100).toFixed(1)}%</strong>
+            Dif. vs BCV €: <strong style="color:#fde047;">${(isManualActive ? diffRefBase : diffBinanceVsBcv) >= 0 ? "+" : ""}${(isManualActive ? diffRefBase : diffBinanceVsBcv).toFixed(1)}%</strong>
           </div>
         </div>
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-          <button type="button" class="btn btn--ghost btn--xs" onclick="fetchLiveExchangeRates(false)" style="padding:6px 11px; font-weight:800; border-color:rgba(245,223,0,0.4); color:#fde047;" title="Consultar última tasa en línea">
-            <i class="fas fa-rotate"></i> Actualizar en Vivo
+          <button type="button" class="btn btn--ghost btn--xs" onclick="fetchLiveExchangeRates(false)" style="padding:6px 11px; font-weight:800; border-color:rgba(245,223,0,0.4); color:#fde047;" title="Actualizar solo referencias BCV $/€ y Binance (no toca tu tasa manual)">
+            <i class="fas fa-rotate"></i> Actualizar Refs
           </button>
           <button type="button" class="btn btn--gold btn--xs" onclick="openEditExchangeRatesModal()" style="padding:6px 12px; font-weight:900;">
-            <i class="fas fa-edit"></i> Ajustar Manual
+            <i class="fas fa-thumbtack"></i> Fijar Tasa Manual
           </button>
         </div>
       </div>
@@ -9010,14 +9268,14 @@ function renderDashboardScreen() {
         <div class="kpi-card">
           <span class="kpi-label"><i class="fas fa-arrow-circle-down" style="color:#16a34a;"></i> Ingresos Totales (Caja)</span>
           <div class="kpi-value" style="color:#16a34a;">$${totalIngresos.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fde047; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalIngresos * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
+          <div style="font-size:11.5px; color:#fde047; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalIngresos * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
           <span class="kpi-sub">Pagos 100%, abonos y cobros verificados</span>
         </div>
 
         <div class="kpi-card">
           <span class="kpi-label"><i class="fas fa-arrow-circle-up" style="color:#dc2626;"></i> Egresos Totales</span>
           <div class="kpi-value" style="color:#dc2626;">$${totalEgresos.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalEgresos * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
+          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalEgresos * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
           <span class="kpi-sub">Insumos, nómina destajo y servicios</span>
         </div>
 
@@ -9027,7 +9285,7 @@ function renderDashboardScreen() {
             <span style="font-size:10px; padding:1px 7px; border-radius:99px; background:rgba(245,158,11,0.2); color:#fde047; font-weight:800;">${countCuentasPorCobrar} Fact.</span>
           </span>
           <div class="kpi-value" style="color:#f59e0b;">$${totalCuentasPorCobrar.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fef08a; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCuentasPorCobrar * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
+          <div style="font-size:11.5px; color:#fef08a; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCuentasPorCobrar * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
           <span class="kpi-sub">Saldos en calle · Ver detalle <i class="fas fa-arrow-right"></i></span>
         </div>
 
@@ -9037,14 +9295,14 @@ function renderDashboardScreen() {
             <span style="font-size:10px; padding:1px 7px; border-radius:99px; background:rgba(239,68,68,0.18); color:#fca5a5; font-weight:800;">${cxpActivas.length} Act.</span>
           </span>
           <div class="kpi-value" style="color:#f87171;">$${totalCxpPendiente.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCxpPendiente * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
+          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCxpPendiente * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
           <span class="kpi-sub">Maquinaria, préstamos y proveedores</span>
         </div>
 
         <div class="kpi-card" style="border:1.5px solid rgba(245, 223, 0, 0.45);">
           <span class="kpi-label"><i class="fas fa-vault" style="color:var(--renacer-gold);"></i> Disponibilidad Líquida</span>
           <div class="kpi-value" style="color:var(--renacer-gold);">$${cajaDisponible.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#7dd3fc; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(cajaDisponible * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
+          <div style="font-size:11.5px; color:#7dd3fc; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(cajaDisponible * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
           <span class="kpi-sub"><i class="fas fa-gears" style="color:var(--renacer-gold);"></i> Motores en Taller: <strong style="color:var(--renacer-gold);">$${valorPiezasEnTaller.toFixed(2)}</strong></span>
         </div>
       </div>
@@ -9081,7 +9339,7 @@ function renderDashboardScreen() {
                   <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:16px; color:${val < 0 ? "#ef4444" : accColor}; margin-top:2px;">
                     $${val.toFixed(2)}
                   </div>
-                  ${acc.moneda === "VES" ? `<div style="font-size:10px; color:var(--text-muted); font-family:'JetBrains Mono',monospace;">≈ ${(val * tasaBcv).toLocaleString("es-VE", { maximumFractionDigits: 0 })} Bs.</div>` : ""}
+                  ${acc.moneda === "VES" ? `<div style="font-size:10px; color:var(--text-muted); font-family:'JetBrains Mono',monospace;">≈ ${(val * tasaActiva).toLocaleString("es-VE", { maximumFractionDigits: 0 })} Bs.</div>` : ""}
                 </div>
                 <span style="font-size:10px; font-weight:800; padding:2px 6px; border-radius:6px; background:rgba(255,255,255,0.06); color:var(--text-muted); flex-shrink:0;">${acc.moneda || "USD"}</span>
               </div>
@@ -9232,37 +9490,59 @@ function renderDashboardScreen() {
 /* ---------- Modales y Controladores Financieros de Dashboard y Socios ---------- */
 function openEditExchangeRatesModal() {
   const curBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const curBcvUsd = Number(((_o1) => (_o1 != null ? _o1.tasaBcvUsd : undefined))(db.config)) || 0;
   const curBinance = Number(((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(db.config)) || 52.40;
+  const curManual = Number(((_o1) => (_o1 != null ? _o1.tasaManual : undefined))(db.config)) || 0;
 
   openModal({
-    title: "Actualizar Tasas de Cambio del Día",
+    title: "Configurar Tasa Manual Principal y Referencias",
     icon: "fa-coins",
     body: `
       <div style="display:flex; flex-direction:column; gap:16px;">
-        <p style="font-size:13px; color:var(--text-muted);">
-          Actualiza las tasas oficiales y de mercado para calcular automáticamente los equivalentes en Bolívares (Bs.) y proteger el flujo de caja del taller contra la devaluación.
-        </p>
-
-        <div class="form-grid-2">
-          <div class="form-field">
-            <label><i class="fas fa-euro-sign"></i> Tasa Oficial BCV Euro (Bs. / €) *</label>
-            <input type="number" step="0.01" min="1" id="rate-bcv-input" value="${curBcv}" required />
+        <div style="background:rgba(245,223,0,0.08); border:1.5px solid rgba(245,223,0,0.45); border-radius:14px; padding:14px;">
+          <div style="font-size:12.5px; font-weight:900; color:var(--renacer-gold); margin-bottom:6px; display:flex; align-items:center; gap:6px;">
+            <i class="fas fa-thumbtack"></i> TASA PRINCIPAL DEL TALLER (MANUAL FIJA — MANDA EN TODO EL SISTEMA)
           </div>
-          <div class="form-field">
-            <label><i class="fas fa-bolt"></i> Tasa Paralelo / Binance P2P (Bs. / USD) *</label>
-            <input type="number" step="0.01" min="1" id="rate-binance-input" value="${curBinance}" required />
+          <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">
+            Escribe aquí la tasa exacta con la que trabaja el taller. Se quedará <strong>fija</strong> en todos los cálculos en Bolívares y mensajes de WhatsApp hasta que tú la cambies a mano (aunque BCV o Binance se actualicen en vivo).
+          </p>
+          <div class="form-field" style="margin-bottom:8px;">
+            <label style="font-weight:900; color:var(--text-main);">Tasa Manual del Taller (Bs. por $) — deja en 0 para seguir BCV €</label>
+            <input type="number" step="0.01" min="0" id="rate-manual-input" value="${curManual > 0 ? curManual : ""}" placeholder="Ej: ${curBinance.toFixed(2)} (0 = usar BCV €)" style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900;" />
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            <span style="font-size:11px; color:var(--text-muted); font-weight:700;">Copiar referencia:</span>
+            ${curBcvUsd > 0 ? `<button type="button" class="btn btn--ghost btn--xs" onclick="document.getElementById('rate-manual-input').value='${curBcvUsd.toFixed(2)}'">BCV $ (${curBcvUsd.toFixed(2)})</button>` : ""}
+            <button type="button" class="btn btn--ghost btn--xs" onclick="document.getElementById('rate-manual-input').value='${curBcv.toFixed(2)}'">BCV € (${curBcv.toFixed(2)})</button>
+            <button type="button" class="btn btn--ghost btn--xs" onclick="document.getElementById('rate-manual-input').value='${curBinance.toFixed(2)}'">Binance (${curBinance.toFixed(2)})</button>
+            <button type="button" class="btn btn--ghost btn--xs" style="color:#f87171;" onclick="document.getElementById('rate-manual-input').value=''">Sin fija (BCV €)</button>
           </div>
         </div>
 
-        <div style="background:rgba(245,223,0,0.06); border:1px solid rgba(245,223,0,0.25); border-radius:12px; padding:12px; font-size:12.5px;">
-          <div style="font-weight:800; color:var(--renacer-gold); margin-bottom:4px;">Nota de Liquidación y Referencial en Bolívares:</div>
-          <div>Todos los montos referenciales en Bolívares (Bs.) del taller se calculan automáticamente con la <strong>Tasa Oficial Euro BCV del día</strong> (conservando el símbolo $ en el resto del sistema).</div>
+        <div>
+          <div style="font-size:11.5px; font-weight:800; color:var(--text-muted); text-transform:uppercase; margin-bottom:8px;">
+            Tasas Referenciales (se actualizan en vivo, solo informativas)
+          </div>
+          <div class="form-grid-3">
+            <div class="form-field">
+              <label><i class="fas fa-dollar-sign"></i> BCV Dólar ($)</label>
+              <input type="number" step="0.01" min="0" id="rate-bcv-usd-input" value="${curBcvUsd > 0 ? curBcvUsd : ""}" placeholder="Auto" />
+            </div>
+            <div class="form-field">
+              <label><i class="fas fa-euro-sign"></i> BCV Euro (€) *</label>
+              <input type="number" step="0.01" min="1" id="rate-bcv-input" value="${curBcv}" required />
+            </div>
+            <div class="form-field">
+              <label><i class="fas fa-bolt"></i> Binance P2P *</label>
+              <input type="number" step="0.01" min="1" id="rate-binance-input" value="${curBinance}" required />
+            </div>
+          </div>
         </div>
 
-        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
           <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
           <button type="button" class="btn btn--gold" onclick="saveExchangeRates()">
-            <i class="fas fa-save"></i> Guardar Tasas
+            <i class="fas fa-save"></i> Guardar Tasa Fija
           </button>
         </div>
       </div>
@@ -9271,23 +9551,34 @@ function openEditExchangeRatesModal() {
 }
 
 function saveExchangeRates() {
+  const manualRaw = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("rate-manual-input")) || "").trim();
+  const manual = manualRaw ? Number(manualRaw) : 0;
+  const bcvUsdRaw = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("rate-bcv-usd-input")) || "").trim();
+  const bcvUsd = bcvUsdRaw ? Number(bcvUsdRaw) : 0;
   const bcv = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("rate-bcv-input"))) || 45.80;
   const binance = Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("rate-binance-input"))) || 52.40;
 
-  if (bcv <= 0 || binance <= 0) {
-    showToast("Ingresa valores de tasa válidos mayores a cero.", "error");
+  if (bcv <= 0 || binance <= 0 || manual < 0 || bcvUsd < 0) {
+    showToast("Ingresa valores de tasa válidos.", "error");
     return;
   }
 
   if (!db.config) db.config = {};
+  db.config.tasaManual = manual > 0 ? Number(manual.toFixed(4)) : 0;
   db.config.tasaBcv = bcv;
   db.config.tasaBcvMoneda = "EUR";
+  if (bcvUsd > 0) db.config.tasaBcvUsd = Number(bcvUsd.toFixed(4));
   db.config.tasaBinance = binance;
 
-  saveDatabase("Tasa BCV Euro ajustada");
+  saveDatabase(manual > 0 ? `Tasa Manual fijada en Bs. ${manual.toFixed(2)}` : "Tasas referenciales ajustadas");
   closeModal();
   renderApp();
-  showToast(`Tasas actualizadas: BCV Euro ${bcv.toFixed(2)} Bs/€ | Paralelo ${binance.toFixed(2)} Bs/$.`, "success");
+  showToast(
+    manual > 0
+      ? `Tasa Manual fija guardada: Bs. ${manual.toFixed(2)} (activa en todo el sistema).`
+      : `Tasa manual liberada · Usando BCV € ${bcv.toFixed(2)} Bs.`,
+    "success"
+  );
 }
 
 function openEditPartnerSalaryModal(userId) {
@@ -9295,7 +9586,7 @@ function openEditPartnerSalaryModal(userId) {
   if (!p) return;
   const curSal = getUserWeeklySalary(p);
   const activePay = isPartnerPayrollActive(p);
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   openModal({
     title: `Configurar Sueldo y Pagos — ${p.nombre}`,
@@ -9366,7 +9657,7 @@ function togglePartnerPayrollStatus(userId) {
 function openRegisterPartnerAdvanceModal(preselectedUserId) {
   const partners = db.usuarios.filter((u) => isPartnerInManagementPayroll(u) || u.rol === "jefe_taller" || u.id_usuario === "USR-MOISES");
   const defaultUser = preselectedUserId || (partners[0] ? partners[0].id_usuario : "USR-JESUS");
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   openModal({
     title: "Registrar Adelanto / Retiro de Socio o Jefe",
@@ -9451,7 +9742,7 @@ function previewPartnerBsConversion(val) {
   const el = document.getElementById("adv-bs-preview");
   if (!el) return;
   const num = Number(val) || 0;
-  const tasa = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasa = getActiveWorkshopRate();
   el.textContent = num > 0 ? `≈ ${(num * tasa).toFixed(2)} Bs (Tasa BCV: ${tasa.toFixed(2)})` : "";
 }
 
@@ -9546,7 +9837,7 @@ function openLiquidatePartnerWeeklyModal(userId) {
   const adelantosMovs = advInfoPartner.list;
   const totalAdelantos = advInfoPartner.total;
   const netoSemanal = Math.max(0, Number((salarioFijo + totalExtras - totalAdelantos).toFixed(2)));
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   initMultiPaymentState({
     containerId: "liq-partner-multi-pay-container",
@@ -9647,7 +9938,7 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
   }
 
   const payments = payCheck.payments || [];
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const now = new Date();
   const nowStr = now.toISOString().slice(0, 10);
   const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -10263,7 +10554,7 @@ function openCollectManualReceivableModal(cxcId) {
   const cxc = (db.cuentas_por_cobrar_manuales || []).find((c) => c.id_cxc === cxcId);
   if (!cxc) return;
   tempManualCxcPhoto = "";
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const bankOptions = getConfiguredBankAccounts()
     .map((b) => `<option value="${b.id}">${escapeHtml(b.nombre)} (${b.moneda})</option>`)
     .join("");
@@ -10511,9 +10802,9 @@ function deleteManualReceivable(cxcId) {
 function sendManualReceivableWhatsApp(cxcId) {
   const cxc = (db.cuentas_por_cobrar_manuales || []).find((c) => c.id_cxc === cxcId);
   if (!cxc) return;
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const saldoBs = (Number(cxc.saldo_pendiente) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const msg = `Saludos ${cxc.deudor}, le escribimos de Rectificadora Renacer. Recordatorio de saldo pendiente por "${cxc.concepto}": $${Number(cxc.saldo_pendiente).toFixed(2)} (ref. Bs. ${saldoBs} a tasa BCV € ${tasaBcv.toFixed(2)}). Quedamos atentos.`;
+  const msg = `Saludos ${cxc.deudor}, le escribimos de Rectificadora Renacer. Recordatorio de saldo pendiente por "${cxc.concepto}": $${Number(cxc.saldo_pendiente).toFixed(2)} (Bs. ${saldoBs}). Quedamos atentos.`;
   const cleanPhone = String(cxc.telefono || "").replace(/\D/g, "");
   const phonePrefix = cleanPhone ? (cleanPhone.startsWith("58") ? cleanPhone : "58" + cleanPhone.replace(/^0/, "")) : "";
   const url = phonePrefix
@@ -10646,7 +10937,7 @@ function renderManualReceivablesSectionHtml(tasaBcv, filterMode = "all") {
 function openManageBankAccountsModal() {
   const accounts = getConfiguredBankAccounts();
   const { balances, totalLiquido } = getBalancesPorCuenta();
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   const rowsHtml = accounts
     .map((acc) => {
@@ -11152,9 +11443,21 @@ function clearPipelineDateFilter() {
   renderScreen();
 }
 
+let pipelineOnlyActiveWarranties = false;
+
+function togglePipelineActiveWarrantiesFilter() {
+  pipelineOnlyActiveWarranties = !pipelineOnlyActiveWarranties;
+  if (pipelineOnlyActiveWarranties) {
+    pipelineIncludeAllHistory = false;
+  }
+  currentTab = "pipeline";
+  renderApp();
+}
+
 function clearAllPipelineFilters() {
   currentPhaseFilter = "all";
   pipelineWarrantySubfilter = "all";
+  pipelineOnlyActiveWarranties = false;
   pipelineDateFrom = "";
   pipelineDateTo = "";
   pipelineDatePreset = "";
@@ -11212,9 +11515,10 @@ function renderPipelineScreen(forcedState) {
 
   const countArchivados = dateBaseOrders.filter((o) => o.estado_actual === "archivado").length;
   const countAnuladas = dateBaseOrders.filter((o) => o.estado_actual === "anulado").length;
-  const countGarantias = dateBaseOrders.filter((o) => Boolean(o.garantia_activa)).length;
+  const countGarantias = dateBaseOrders.filter((o) => Boolean(o.garantia_activa) && o.estado_actual !== "anulado").length;
+  const globalActiveWarrantiesCount = (db.ordenes || []).filter((o) => Boolean(o.garantia_activa) && o.estado_actual !== "anulado").length;
 
-  const showAllUnfiltered = activeFilter === "all" && Boolean(pipelineIncludeAllHistory);
+  const showAllUnfiltered = activeFilter === "all" && Boolean(pipelineIncludeAllHistory) && !pipelineOnlyActiveWarranties;
 
   const counts = {
     all: hasDateFilter
@@ -11233,7 +11537,9 @@ function renderPipelineScreen(forcedState) {
   };
 
   let filteredOrders = dateBaseOrders.slice();
-  if (activeFilter === "archivado") {
+  if (pipelineOnlyActiveWarranties) {
+    filteredOrders = (db.ordenes || []).filter((o) => Boolean(o.garantia_activa) && o.estado_actual !== "anulado");
+  } else if (activeFilter === "archivado") {
     filteredOrders = filteredOrders.filter((o) => o.estado_actual === "archivado");
     if (pipelineWarrantySubfilter === "active_warranty") {
       filteredOrders = filteredOrders.filter((o) => Boolean(o.garantia_activa));
@@ -11398,6 +11704,17 @@ function renderPipelineScreen(forcedState) {
         <button type="button" id="btn-pipeline-date-salida" class="pipeline-date-mode-btn ${pipelineDateMode === "salida" ? "active" : ""}" onclick="setPipelineDateMode('salida')">
           <i class="fas fa-calendar-check"></i> Fecha de Salida
         </button>
+        <button
+          type="button"
+          id="btn-pipeline-active-warranties"
+          class="pipeline-warranty-alert-btn ${globalActiveWarrantiesCount > 0 ? "is-hot" : "is-idle"} ${pipelineOnlyActiveWarranties ? "is-active" : ""}"
+          onclick="togglePipelineActiveWarrantiesFilter()"
+          title="${globalActiveWarrantiesCount > 0 ? `Hay ${globalActiveWarrantiesCount} orden(es) con Garantía Activa (Prioridad Máxima). Clic para filtrar.` : "Sin garantías activas en este momento"}"
+        >
+          <i class="fas fa-shield-halved"></i>
+          <span>Garantía Activa</span>
+          <span class="warranty-alert-count">${globalActiveWarrantiesCount}</span>
+        </button>
       </div>
 
       <div class="pipeline-date-inputs-group">
@@ -11432,8 +11749,20 @@ function renderPipelineScreen(forcedState) {
       ` : ""}
     </div>
 
+    ${pipelineOnlyActiveWarranties ? `
+      <div class="pipeline-warranty-active-strip">
+        <span>
+          <i class="fas fa-triangle-exclamation"></i>
+          <strong>PRIORIDAD MÁXIMA — GARANTÍAS ACTIVAS (${filteredOrders.length}):</strong> Mostrando todas las piezas con protocolo de garantía abierto.
+        </span>
+        <button type="button" class="btn btn--ghost btn--xs" onclick="togglePipelineActiveWarrantiesFilter()" style="border-color:rgba(255,255,255,0.45); color:#fff;">
+          <i class="fas fa-times"></i> Quitar Filtro Garantías
+        </button>
+      </div>
+    ` : ""}
+
     ${
-      activeFilter === "archivado"
+      activeFilter === "archivado" && !pipelineOnlyActiveWarranties
         ? `
         <!-- Sub-filtro para Archivados vs Garantías Activas -->
         <div style="display:flex; align-items:center; gap:8px; margin-bottom:14px; background:var(--bg-card); padding:8px 14px; border-radius:12px; border:1px solid var(--border-subtle); flex-wrap:wrap;">
@@ -11459,6 +11788,7 @@ function renderPipelineScreen(forcedState) {
 
 function setPhaseFilter(filter) {
   pipelineIncludeAllHistory = false;
+  pipelineOnlyActiveWarranties = false;
   currentPhaseFilter = filter;
   currentTab = "pipeline";
   renderApp();
@@ -11672,6 +12002,7 @@ async function cancelOrderWithReason(orderId) {
 
 function setPhaseFilter(filter) {
   pipelineIncludeAllHistory = false;
+  pipelineOnlyActiveWarranties = false;
   currentPhaseFilter = filter;
   currentTab = "pipeline";
   renderApp();
@@ -11929,8 +12260,11 @@ function renderOrderCardTelegramStyle(order) {
   } else if (order.estado_actual === "archivado") {
     if (order.garantia_activa) {
       primaryActionBtn = `
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <span class="state-badge" style="background:#ef4444; color:#fff; font-size:11px;"><i class="fas fa-shield-alt"></i> Garantía Activa</span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <span class="warranty-active-pill"><i class="fas fa-shield-halved"></i> Garantía Activa</span>
+          <button type="button" class="btn btn--warning" onclick="openWarrantyManageModal('${order.id_orden}')" title="Registrar gastos, ajuste al cliente, descuento al trabajador o fotos de la garantía">
+            <i class="fas fa-sliders"></i> Gestionar Garantía
+          </button>
           <button type="button" class="btn btn--success" onclick="resolveWarranty('${order.id_orden}')">
             <i class="fas fa-check-circle"></i> Resolver Garantía
           </button>
@@ -11950,8 +12284,21 @@ function renderOrderCardTelegramStyle(order) {
     primaryActionBtn = `<span class="state-badge" style="background:rgba(239,68,68,0.18); color:#f87171; border:1px solid #ef4444;"><i class="fas fa-ban"></i> Anulada</span>`;
   }
 
+  const cardHighlightCls = order.garantia_activa
+    ? "warranty-active-card"
+    : order.devuelto_calidad
+      ? "qc-returned-card"
+      : order.prioridad_alta
+        ? "priority-green"
+        : "";
+  const warrantyAjusteUsd = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
+  const warrantyGastoTallerUsd = Math.max(0, Number(order.garantia_gastos_taller_usd) || 0);
+  const warrantyStaffDedUsd = (Array.isArray(order.garantia_movimientos) ? order.garantia_movimientos : [])
+    .filter((gm) => gm && gm.tipo === "descuento_personal")
+    .reduce((acc, gm) => acc + (Number(gm.monto) || 0), 0);
+
   return `
-    <article id="order-card-${order.id_orden}" data-order-id="${order.id_orden}" class="renacer-order-card order-clean-card ${order.prioridad_alta || order.devuelto_calidad ? "priority-high" : ""}">
+    <article id="order-card-${order.id_orden}" data-order-id="${order.id_orden}" class="renacer-order-card order-clean-card ${cardHighlightCls}">
       <!-- 1. CABECERA LIMPIA: NÚMERO DE ORDEN Y ESTADO EN ALTO CONTRASTE (DISEÑO IMAGEN 6) -->
       <div class="order-clean-header">
         <div class="order-clean-header-num">
@@ -11959,7 +12306,8 @@ function renderOrderCardTelegramStyle(order) {
             <i class="fas fa-barcode"></i> TROQUEL #${order.codigo_troquel}
           </button>
         </div>
-        <div style="display:flex; align-items:center; gap:6px;">
+        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+          ${order.garantia_activa ? `<span class="warranty-active-pill" title="Pieza en Garantía Activa — Prioridad Máxima"><i class="fas fa-shield-halved"></i> Garantía Activa</span>` : ""}
           ${order.prioridad_alta ? `<span class="priority-fire-badge" title="Prioridad Alta"><i class="fas fa-bolt"></i> Prioridad</span>` : ""}
           <span class="state-badge ${st.cls}">
             <i class="fas ${st.icon}"></i> ${st.label}
@@ -12026,6 +12374,25 @@ function renderOrderCardTelegramStyle(order) {
           : ""
       }
       ${
+        order.garantia_activa
+          ? `<div class="warranty-card-alert-box">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:12px;"><i class="fas fa-shield-halved"></i> PROTOCOLO DE GARANTÍA ACTIVO</strong>
+                ${canManage ? `<button type="button" class="btn btn--gold btn--xs" style="padding:3px 8px; font-size:10.5px;" onclick="openWarrantyManageModal('${order.id_orden}')"><i class="fas fa-sliders"></i> Gastos / Descuentos / Fotos</button>` : ""}
+              </div>
+              <div style="font-size:11.5px; margin-top:4px; line-height:1.35;">${escapeHtml(order.motivo_garantia || "Reingreso bajo garantía en proceso")}</div>
+              ${(warrantyAjusteUsd > 0 || warrantyGastoTallerUsd > 0 || warrantyStaffDedUsd > 0 || (Array.isArray(order.garantia_fotos) && order.garantia_fotos.length > 0)) ? `
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; font-size:10.5px; font-weight:800; font-family:'JetBrains Mono',monospace;">
+                  ${warrantyAjusteUsd > 0 ? `<span style="background:rgba(245,158,11,0.2); padding:2px 6px; border-radius:6px;">Ajuste Cliente: -$${warrantyAjusteUsd.toFixed(2)}</span>` : ""}
+                  ${warrantyGastoTallerUsd > 0 ? `<span style="background:rgba(239,68,68,0.22); padding:2px 6px; border-radius:6px;">Gasto Taller: $${warrantyGastoTallerUsd.toFixed(2)}</span>` : ""}
+                  ${warrantyStaffDedUsd > 0 ? `<span style="background:rgba(56,189,248,0.2); padding:2px 6px; border-radius:6px;">Desc. Personal: $${warrantyStaffDedUsd.toFixed(2)}</span>` : ""}
+                  ${(Array.isArray(order.garantia_fotos) && order.garantia_fotos.length > 0) ? `<span style="background:rgba(255,255,255,0.14); padding:2px 6px; border-radius:6px;"><i class="fas fa-camera"></i> ${order.garantia_fotos.length} foto(s)</span>` : ""}
+                </div>
+              ` : ""}
+            </div>`
+          : ""
+      }
+      ${
         order.devuelto_calidad && order.motivo_rechazo_qc
           ? `<div style="background:rgba(220,38,38,0.12); border:1px solid #dc2626; color:#f87171; padding:8px 10px; border-radius:10px; font-size:12px; font-weight:700;">
               <i class="fas fa-times-circle"></i> <strong>Devuelto por Calidad:</strong> ${order.motivo_rechazo_qc}
@@ -12069,6 +12436,12 @@ function renderOrderCardTelegramStyle(order) {
                 <strong class="val val--resto" style="color:${Number(order.saldo_pendiente || 0) > 0 ? '#ef4444' : '#22c55e'};">$${Number(order.saldo_pendiente || 0).toFixed(2)}</strong>
               </div>
             </div>
+            ${warrantyAjusteUsd > 0 ? `
+              <div style="margin-top:6px; padding:5px 9px; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); font-size:11px; font-weight:800; color:#fbbf24; display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span><i class="fas fa-shield-halved"></i> Ajuste por Garantía al Cliente: <strong>-$${warrantyAjusteUsd.toFixed(2)}</strong></span>
+                <span style="font-size:10px; opacity:0.85;">Descontado del saldo sin alterar abonos</span>
+              </div>
+            ` : ""}
             ${(function () {
               if (!canManage) return "";
               const lSum = getOrderLedgerPaymentsSummary(order.id_orden);
@@ -12377,7 +12750,7 @@ function deleteSubtaskDirect(subtaskId, orderId) {
           const remaining = db.subtareas.filter((s) => s.orden_id === orderId);
           const newTotal = remaining.reduce((sum, s) => sum + (Number(s.monto_servicio) || 0), 0);
           order.monto_total = newTotal;
-          order.saldo_pendiente = Math.max(0, newTotal - (Number(order.monto_abonado) || 0));
+          order.saldo_pendiente = computeOrderPendingBalance(order);
         }
         const nowStr = cleanDateISO(new Date().toISOString(), true);
         db.bitacora.push({
@@ -12607,7 +12980,7 @@ function initMultiPaymentState({
     containerId,
     context,
     totalTarget: targetVal,
-    tasaBcv: Number(tasaBcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80,
+    tasaBcv: Number(tasaBcv) || getActiveWorkshopRate(),
     requirePhoto: Boolean(requirePhoto),
     rows: [
       {
@@ -12931,7 +13304,7 @@ function updateMultiPaymentTarget(newTargetUsd) {
 
 function validateAndCollectMultiPayments(expectedTotal, options = {}) {
   const target = Math.max(0, Number(Number(expectedTotal || 0).toFixed(2)));
-  const tasa = Number(tempMultiPayState.tasaBcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasa = Number(tempMultiPayState.tasaBcv) || getActiveWorkshopRate();
   const rows = tempMultiPayState.rows || [];
 
   // Sincronizar con DOM por seguridad
@@ -13051,7 +13424,7 @@ function openDeliverAndArchiveModal(orderId) {
   const isBossOrAdmin = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller");
   const isAlreadyCreditAuthorized = Boolean(order.excepcion_taller_aliado || order.tipo_condicion_pago === "credito");
   const saldo = Math.max(0, Number(Number(order.saldo_pendiente || 0).toFixed(2)));
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const warrantyEndIso = addDaysToIsoDate(new Date(), WARRANTY_DAYS_RENACER);
 
   if (saldo > 0) {
@@ -13205,7 +13578,7 @@ function confirmDeliverAndArchiveOrder(orderId) {
   const todayIso = getLocalIsoDate(now);
   const nowStr = getLocalIsoDateTime(now);
   const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   let collectedPayments = [];
   if (saldo > 0 && !deliverOnCredit) {
@@ -13246,7 +13619,7 @@ function confirmDeliverAndArchiveOrder(orderId) {
     });
 
     order.monto_abonado = Number((Number(order.monto_abonado || 0) + check.totalPaid).toFixed(2));
-    order.saldo_pendiente = Math.max(0, Number((Number(order.monto_total || 0) - order.monto_abonado).toFixed(2)));
+    order.saldo_pendiente = computeOrderPendingBalance(order);
     if (order.saldo_pendiente <= 0.01) {
       order.saldo_pendiente = 0;
       order.tipo_condicion_pago = "pago_total";
@@ -13322,7 +13695,7 @@ function openWarrantyClaimModal(orderId) {
     title: `Activar Garantía (Reingreso) — Troquel #${order.codigo_troquel}`,
     html: `
       <p style="font-size:13px; color:#cbd5e1; margin-bottom:12px;">
-        Registra el motivo por el cual el cliente <strong>${order.nombre_cliente}</strong> reingresa la pieza (${order.datos_motor.marca} ${order.datos_motor.modelo}) bajo garantía.
+        Registra el motivo por el cual el cliente <strong>${escapeHtml(order.nombre_cliente)}</strong> reingresa la pieza (${escapeHtml(order.datos_motor.marca)} ${escapeHtml(order.datos_motor.modelo)}) bajo garantía.
       </p>
       <textarea id="swal-warranty-reason" class="swal2-textarea" placeholder="Describe la falla, fuga de compresión, sonido o ajuste requerido..." style="width:90%; font-size:13px;"></textarea>
     `,
@@ -13343,6 +13716,9 @@ function openWarrantyClaimModal(orderId) {
       order.garantia_activa = true;
       order.motivo_garantia = res.value;
       order.fecha_reingreso_garantia = new Date().toISOString();
+      if (!Array.isArray(order.garantia_movimientos)) order.garantia_movimientos = [];
+      if (!Array.isArray(order.garantia_fotos)) order.garantia_fotos = [];
+      order.updated_at = Date.now();
       const nowStr = cleanDateISO(new Date().toISOString(), true);
       db.bitacora.push({
         id_mensaje: "MSG-" + Date.now(),
@@ -13356,28 +13732,578 @@ function openWarrantyClaimModal(orderId) {
         foto_adjunta_url: "",
         fecha_hora: nowStr
       });
-      saveDatabase();
+      saveDatabase(`Garantía activada (#${order.codigo_troquel})`);
       renderScreen();
-      showToast(`Garantía activada para Troquel #${order.codigo_troquel}.`);
+      showToast(`Garantía activada para Troquel #${order.codigo_troquel}.`, "warning");
+      openWarrantyManageModal(order.id_orden);
     }
   });
+}
+
+function getOrderWarrantyStaffDeductionsTotal(order) {
+  if (!order) return 0;
+  return (Array.isArray(order.garantia_movimientos) ? order.garantia_movimientos : [])
+    .filter((gm) => gm && gm.tipo === "descuento_personal")
+    .reduce((acc, gm) => acc + (Number(gm.monto) || 0), 0);
+}
+
+function openWarrantyManageModal(orderId) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return;
+
+  if (!Array.isArray(order.garantia_movimientos)) order.garantia_movimientos = [];
+  if (!Array.isArray(order.garantia_fotos)) order.garantia_fotos = [];
+
+  const totalOrd = Number(order.monto_total || 0);
+  const abonadoOrd = Number(order.monto_abonado || 0);
+  const ajusteCli = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
+  const saldoOrd = Math.max(0, Number(order.saldo_pendiente || 0));
+  const gastoTaller = Math.max(0, Number(order.garantia_gastos_taller_usd) || 0);
+  const totalDescPers = getOrderWarrantyStaffDeductionsTotal(order);
+
+  // Categorías de egresos disponibles (priorizando categorías con "garantía")
+  const egrCatsRaw = ((db.finanzas_categorias && Array.isArray(db.finanzas_categorias.egresos)) ? db.finanzas_categorias.egresos.slice() : []);
+  if (!egrCatsRaw.some((c) => normalizeTextPlain(c).includes("garantia"))) {
+    egrCatsRaw.unshift("Garantías / Reposición");
+  }
+  const defaultGarCat = egrCatsRaw.find((c) => normalizeTextPlain(c).includes("garantia")) || "Garantías / Reposición";
+  const catOptionsHtml = egrCatsRaw.map((c) => `<option value="${escapeHtml(c)}" ${c === defaultGarCat ? "selected" : ""}>${escapeHtml(c)}</option>`).join("");
+
+  const accounts = getConfiguredBankAccounts();
+  const accountOptionsHtml = accounts.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.nombre)} (${a.moneda})</option>`).join("");
+
+  // Personal y Talleres Externos (resaltando quién trabajó en esta orden)
+  const orderSubs = (db.subtareas || []).filter((s) => s.orden_id === order.id_orden && s.tecnico_id);
+  const involvedIds = new Set(orderSubs.map((s) => String(s.tecnico_id)));
+  const allUsers = (db.usuarios || []).filter((u) => u && u.activo !== false);
+  const involvedUsers = allUsers.filter((u) => involvedIds.has(String(u.id_usuario)));
+  const internalOthers = allUsers.filter((u) => !involvedIds.has(String(u.id_usuario)) && !isExternalUser(u));
+  const externalOthers = allUsers.filter((u) => !involvedIds.has(String(u.id_usuario)) && isExternalUser(u));
+
+  const buildUserOpt = (u) => {
+    const tag = isExternalUser(u) ? "[Outsourcing / Aliado]" : (u.rol_label || u.rol || "Interno");
+    return `<option value="${escapeHtml(u.id_usuario)}">${escapeHtml(u.nombre)} — ${escapeHtml(tag)}</option>`;
+  };
+  const staffSelectHtml =
+    `<option value="">— Selecciona trabajador o taller externo —</option>` +
+    (involvedUsers.length ? `<optgroup label="⭐ Participaron en esta Orden (#${escapeHtml(order.codigo_troquel)})">${involvedUsers.map(buildUserOpt).join("")}</optgroup>` : "") +
+    (internalOthers.length ? `<optgroup label="🔧 Personal Interno y Gerencia">${internalOthers.map(buildUserOpt).join("")}</optgroup>` : "") +
+    (externalOthers.length ? `<optgroup label="🤝 Talleres Externos / Outsourcing">${externalOthers.map(buildUserOpt).join("")}</optgroup>` : "");
+
+  const photosHtml = order.garantia_fotos.length
+    ? order.garantia_fotos.map((u, idx) => `
+        <div style="position:relative; width:74px; height:74px; border-radius:10px; overflow:hidden; border:1.5px solid rgba(239,68,68,0.5);">
+          <img src="${escapeHtml(u)}" alt="Foto garantía ${idx + 1}" style="width:100%; height:100%; object-fit:cover; cursor:pointer;" onclick="openPhotoLightbox('${String(u).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Garantía #${escapeHtml(order.codigo_troquel)} — Foto ${idx + 1}', ${JSON.stringify(order.garantia_fotos).replace(/"/g, "&quot;")}, ${idx})" />
+          <button type="button" onclick="removeWarrantyPhoto('${order.id_orden}', ${idx})" style="position:absolute; top:2px; right:2px; width:20px; height:20px; border-radius:99px; border:none; background:rgba(220,38,38,0.9); color:#fff; font-size:10px; cursor:pointer; font-weight:900;" title="Quitar foto">&times;</button>
+        </div>
+      `).join("")
+    : `<span style="font-size:12px; color:var(--text-muted);">Sin fotos de garantía cargadas aún.</span>`;
+
+  const historyHtml = order.garantia_movimientos.length
+    ? order.garantia_movimientos.slice().reverse().map((gm) => {
+        const badge = gm.tipo === "ajuste_cliente"
+          ? `<span style="background:rgba(245,158,11,0.2); color:#fbbf24; padding:2px 7px; border-radius:6px; font-size:10px; font-weight:900;">AJUSTE CLIENTE</span>`
+          : gm.tipo === "gasto_taller"
+            ? `<span style="background:rgba(239,68,68,0.2); color:#f87171; padding:2px 7px; border-radius:6px; font-size:10px; font-weight:900;">GASTO TALLER</span>`
+            : `<span style="background:rgba(56,189,248,0.2); color:#38bdf8; padding:2px 7px; border-radius:6px; font-size:10px; font-weight:900;">DESC. PERSONAL</span>`;
+        const extra = gm.usuario_nombre ? ` · <strong>${escapeHtml(gm.usuario_nombre)}</strong>` : (gm.categoria ? ` · ${escapeHtml(gm.categoria)}` : "");
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; border-radius:10px; background:var(--bg-input); border:1px solid var(--border-subtle); font-size:12px;">
+            <div style="min-width:0; flex:1;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                ${badge}
+                <strong style="font-family:'JetBrains Mono',monospace;">$${Number(gm.monto || 0).toFixed(2)}</strong>
+                <span style="color:var(--text-muted); font-size:11px;">${escapeHtml(gm.fecha || "")}${extra}</span>
+              </div>
+              <div style="font-size:11.5px; color:var(--text-main); margin-top:3px;">${escapeHtml(gm.motivo || "")}</div>
+            </div>
+            <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444;" onclick="deleteWarrantyRecordedEntry('${order.id_orden}', '${escapeHtml(gm.id)}')" title="Revertir / eliminar este registro">
+              <i class="fas fa-trash-alt"></i>
+            </button>
+          </div>
+        `;
+      }).join("")
+    : `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:10px;">Aún no se han registrado ajustes, gastos ni descuentos para esta garantía.</div>`;
+
+  openModal({
+    title: `Gestión de Garantía — Troquel #${order.codigo_troquel}`,
+    icon: "fa-shield-halved",
+    wide: true,
+    body: `
+      <div style="display:flex; flex-direction:column; gap:14px;">
+        <!-- Cabecera Resumen -->
+        <div class="warranty-card-alert-box" style="margin:0;">
+          <div style="font-size:13px; font-weight:900;">
+            <i class="fas fa-shield-halved"></i> ${escapeHtml(order.nombre_cliente)} · ${escapeHtml(order.datos_motor.marca || "")} ${escapeHtml(order.datos_motor.modelo || "")}
+          </div>
+          <div style="font-size:12px; margin-top:4px;"><strong>Motivo del reclamo:</strong> ${escapeHtml(order.motivo_garantia || "Sin detalle")}</div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-top:10px;">
+            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+              <div style="font-size:10px; opacity:0.8;">TOTAL FACTURA</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900;">$${totalOrd.toFixed(2)}</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+              <div style="font-size:10px; opacity:0.8;">ABONADO REAL</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#4ade80;">$${abonadoOrd.toFixed(2)}</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+              <div style="font-size:10px; opacity:0.8;">AJUSTE CLIENTE</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#fbbf24;">-$${ajusteCli.toFixed(2)}</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+              <div style="font-size:10px; opacity:0.8;">RESTO CLIENTE</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:${saldoOrd > 0 ? "#fca5a5" : "#4ade80"};">$${saldoOrd.toFixed(2)}</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+              <div style="font-size:10px; opacity:0.8;">GASTO TALLER</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#f87171;">$${gastoTaller.toFixed(2)}</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+              <div style="font-size:10px; opacity:0.8;">DESC. PERSONAL</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#38bdf8;">$${totalDescPers.toFixed(2)}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1. Ajuste / Descuento al Saldo del Cliente -->
+        <div class="form-section-box" style="border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.05);">
+          <div class="form-section-title" style="color:#f59e0b;">
+            <i class="fas fa-scale-balanced"></i> 1. Ajuste / Compensación al Saldo del Cliente (Sin falsear pagos)
+          </div>
+          <p style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; line-height:1.4;">
+            Si el cliente tiene saldo pendiente ($${saldoOrd.toFixed(2)}) y acuerdan descontar un monto por la garantía (ej. mano de obra externa o compensación), rebaja el saldo aquí limpiamente.
+          </p>
+          <div class="form-grid-2">
+            <div class="form-field" style="margin:0;">
+              <label>Monto a descontar del saldo ($ USD)</label>
+              <input type="number" step="0.01" min="0.01" max="${saldoOrd.toFixed(2)}" id="war-cli-adj-amt" placeholder="Ej: 30.00" oninput="const v=Math.max(0,Number(this.value)||0); const el=document.getElementById('war-cli-adj-preview'); if(el) el.textContent='Nuevo saldo cliente: $'+Math.max(0,(${saldoOrd}-v)).toFixed(2);" />
+              <div id="war-cli-adj-preview" style="font-size:11px; color:#fbbf24; font-weight:800; margin-top:4px;">Saldo actual: $${saldoOrd.toFixed(2)}</div>
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label>Motivo del ajuste al cliente</label>
+              <input type="text" id="war-cli-adj-note" placeholder="Ej: Descuento por mano de obra externa del mecánico" />
+            </div>
+          </div>
+          <div style="display:flex; justify-content:flex-end; margin-top:8px;">
+            <button type="button" class="btn btn--warning btn--sm" onclick="saveWarrantyClientAdjustment('${order.id_orden}')" ${saldoOrd <= 0.01 ? "disabled" : ""}>
+              <i class="fas fa-check"></i> Aplicar Ajuste al Saldo
+            </button>
+          </div>
+        </div>
+
+        <!-- 2. Gasto Monetario Real del Taller vinculado a la Orden -->
+        <div class="form-section-box" style="border-color:rgba(239,68,68,0.45); background:rgba(239,68,68,0.05);">
+          <div class="form-section-title" style="color:#f87171;">
+            <i class="fas fa-receipt"></i> 2. Registrar Gasto Monetario del Taller (Repuestos / Reposición vinculado a #${escapeHtml(order.codigo_troquel)})
+          </div>
+          <div class="form-grid-3">
+            <div class="form-field" style="margin:0;">
+              <label>Categoría de Egreso</label>
+              <select id="war-exp-cat">${catOptionsHtml}</select>
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label>Cuenta de Salida</label>
+              <select id="war-exp-account">${accountOptionsHtml}</select>
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label>Monto del Gasto ($ USD)</label>
+              <input type="number" step="0.01" min="0.01" id="war-exp-amt" placeholder="Ej: 30.00" />
+            </div>
+          </div>
+          <div class="form-field" style="margin-top:8px; margin-bottom:0;">
+            <label>Detalle del gasto (repuesto comprado, servicio externo, etc.)</label>
+            <input type="text" id="war-exp-note" placeholder="Ej: Reposición de guías / sellos por garantía" />
+          </div>
+          <div style="display:flex; justify-content:flex-end; margin-top:8px;">
+            <button type="button" class="btn btn--danger btn--sm" onclick="saveWarrantyWorkshopExpense('${order.id_orden}')">
+              <i class="fas fa-plus-circle"></i> Registrar Gasto en Finanzas y Bitácora
+            </button>
+          </div>
+        </div>
+
+        <!-- 3. Descuento Dedocrático a Trabajador o Outsourcing -->
+        <div class="form-section-box" style="border-color:rgba(56,189,248,0.45); background:rgba(56,189,248,0.05);">
+          <div class="form-section-title" style="color:#38bdf8;">
+            <i class="fas fa-user-minus"></i> 3. Descuento Dedocrático a Trabajador / Taller Externo (Outsourcing)
+          </div>
+          <p style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; line-height:1.4;">
+            Asigna el monto acordado a descontar en la próxima liquidación de cualquier trabajador interno, gerencia o taller externo. Aparece rotulado como <strong>Descuento por Garantía</strong> (no resta caja hoy).
+          </p>
+          <div class="form-grid-2">
+            <div class="form-field" style="margin:0;">
+              <label>Responsable (Interno u Outsourcing)</label>
+              <select id="war-staff-user">${staffSelectHtml}</select>
+            </div>
+            <div class="form-field" style="margin:0;">
+              <label>Monto Acordado a Descontar ($ USD)</label>
+              <input type="number" step="0.01" min="0.01" id="war-staff-amt" placeholder="Monto acordado (ej: 15.00)" />
+            </div>
+          </div>
+          <div class="form-field" style="margin-top:8px; margin-bottom:0;">
+            <label>Motivo / Acuerdo del descuento</label>
+            <input type="text" id="war-staff-note" placeholder="Ej: Acuerdo 50% por mala calibración de válvulas en #${escapeHtml(order.codigo_troquel)}" />
+          </div>
+          <div style="display:flex; justify-content:flex-end; margin-top:8px;">
+            <button type="button" class="btn btn--primary btn--sm" onclick="saveWarrantyStaffDeduction('${order.id_orden}')">
+              <i class="fas fa-user-check"></i> Registrar Descuento por Garantía
+            </button>
+          </div>
+        </div>
+
+        <!-- 4. Evidencia Fotográfica del Caso de Garantía -->
+        <div class="form-section-box" style="border-color:var(--border-color);">
+          <div class="form-section-title">
+            <i class="fas fa-camera"></i> 4. Fotos del Caso de Garantía (${order.garantia_fotos.length})
+          </div>
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer;">
+              <i class="fas fa-camera"></i> Subir / Tomar Foto(s) de Garantía
+              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
+            </label>
+            <span style="font-size:11px; color:var(--text-muted);">Se guardan automáticamente en la carpeta Drive del pedido #${escapeHtml(order.codigo_troquel)}.</span>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${photosHtml}</div>
+        </div>
+
+        <!-- 5. Historial de Registros de esta Garantía -->
+        <div class="form-section-box" style="border-color:var(--border-color);">
+          <div class="form-section-title">
+            <i class="fas fa-list-check"></i> Movimientos Registrados en esta Garantía (${order.garantia_movimientos.length})
+          </div>
+          <div style="display:flex; flex-direction:column; gap:6px;">${historyHtml}</div>
+        </div>
+      </div>
+    `,
+    footer: `
+      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cerrar</button>
+      ${order.garantia_activa ? `
+        <button type="button" class="btn btn--success" onclick="closeModal(); resolveWarranty('${order.id_orden}');">
+          <i class="fas fa-check-circle"></i> Resolver y Cerrar Garantía
+        </button>
+      ` : ""}
+    `
+  });
+}
+
+function saveWarrantyClientAdjustment(orderId) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const amt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-cli-adj-amt"))) || 0);
+  const note = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-cli-adj-note")) || "").trim() || "Compensación / descuento por garantía";
+  const saldoActual = Math.max(0, Number(order.saldo_pendiente || 0));
+  if (!(amt > 0)) {
+    showToast("Indica un monto válido mayor a 0.", "error");
+    return;
+  }
+  if (amt > saldoActual + 0.01) {
+    showToast(`El ajuste ($${amt.toFixed(2)}) no puede exceder el saldo pendiente actual ($${saldoActual.toFixed(2)}).`, "error");
+    return;
+  }
+  const nowTs = Date.now();
+  const nowStr = getLocalIsoDateTime();
+  order.garantia_ajuste_cliente_usd = Number((Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0) + amt).toFixed(2));
+  order.saldo_pendiente = computeOrderPendingBalance(order);
+  if (order.saldo_pendiente <= 0.01) {
+    order.saldo_pendiente = 0;
+    order.tipo_condicion_pago = "pago_total";
+  }
+  if (!Array.isArray(order.garantia_movimientos)) order.garantia_movimientos = [];
+  order.garantia_movimientos.push({
+    id: "GAR-ADJ-" + nowTs,
+    tipo: "ajuste_cliente",
+    monto: Number(amt.toFixed(2)),
+    motivo: note,
+    fecha: nowStr,
+    registrado_por: currentUser ? currentUser.nombre : "Sistema"
+  });
+  order.fin_updated_at = nowTs;
+  order.updated_at = nowTs;
+  db.bitacora.push({
+    id_mensaje: "MSG-" + nowTs,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    autor_id: currentUser ? currentUser.id_usuario : "SYS",
+    autor_nombre: currentUser ? currentUser.nombre : "Sistema",
+    autor_rol: currentUser ? currentUser.rol_label : "Sistema",
+    tipo_evento: "garantia",
+    mensaje: `Ajuste por Garantía al Cliente: -$${amt.toFixed(2)} (${note}). Nuevo saldo pendiente: $${order.saldo_pendiente.toFixed(2)}.`,
+    foto_adjunta_url: "",
+    fecha_hora: nowStr
+  });
+  saveDatabase(`Ajuste garantía cliente #${order.codigo_troquel} (-$${amt.toFixed(2)})`);
+  renderApp();
+  openWarrantyManageModal(order.id_orden);
+  showToast(`Ajuste de -$${amt.toFixed(2)} aplicado. Nuevo saldo: $${order.saldo_pendiente.toFixed(2)}.`, "success");
+}
+
+function saveWarrantyWorkshopExpense(orderId) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const cat = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-exp-cat")) || "Garantías / Reposición").trim();
+  const accId = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-exp-account")) || "efectivo").trim();
+  const amt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-exp-amt"))) || 0);
+  const note = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-exp-note")) || "").trim();
+  if (!(amt > 0)) {
+    showToast("Ingresa un monto de gasto válido mayor a 0.", "error");
+    return;
+  }
+  const nowTs = Date.now();
+  const nowIso = getLocalIsoDate();
+  const nowStr = getLocalIsoDateTime();
+  const movId = "MOV-GAR-" + nowTs;
+  const concept = `Gasto por Garantía — Orden #${order.codigo_troquel} (${order.nombre_cliente})${note ? `: ${note}` : ""}`;
+  db.finanzas_movimientos.push({
+    id_mov: movId,
+    fecha: nowIso,
+    hora: nowStr.slice(11, 16),
+    tipo: "egreso",
+    categoria: cat,
+    concepto: concept,
+    monto: Number(amt.toFixed(2)),
+    metodo: suggestMethodForBankAccount(accId),
+    cuenta: accId,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    cliente_id: order.cliente_id || "",
+    registrado_por: currentUser ? currentUser.nombre : "Sistema"
+  });
+  order.garantia_gastos_taller_usd = Number((Math.max(0, Number(order.garantia_gastos_taller_usd) || 0) + amt).toFixed(2));
+  if (!Array.isArray(order.garantia_movimientos)) order.garantia_movimientos = [];
+  order.garantia_movimientos.push({
+    id: "GAR-EXP-" + nowTs,
+    tipo: "gasto_taller",
+    mov_id: movId,
+    categoria: cat,
+    cuenta: accId,
+    monto: Number(amt.toFixed(2)),
+    motivo: note || cat,
+    fecha: nowStr,
+    registrado_por: currentUser ? currentUser.nombre : "Sistema"
+  });
+  order.fin_updated_at = nowTs;
+  order.updated_at = nowTs;
+  db.bitacora.push({
+    id_mensaje: "MSG-" + nowTs,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    autor_id: currentUser ? currentUser.id_usuario : "SYS",
+    autor_nombre: currentUser ? currentUser.nombre : "Sistema",
+    autor_rol: currentUser ? currentUser.rol_label : "Sistema",
+    tipo_evento: "garantia",
+    mensaje: `Gasto monetario por Garantía: $${amt.toFixed(2)} [${cat}]${note ? ` — ${note}` : ""}. Vinculado a Finanzas (${movId}).`,
+    foto_adjunta_url: "",
+    fecha_hora: nowStr
+  });
+  saveDatabase(`Gasto garantía #${order.codigo_troquel} ($${amt.toFixed(2)})`);
+  renderApp();
+  openWarrantyManageModal(order.id_orden);
+  showToast(`Gasto de garantía ($${amt.toFixed(2)}) registrado y vinculado al Troquel #${order.codigo_troquel}.`, "success");
+}
+
+function saveWarrantyStaffDeduction(orderId) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const userId = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-staff-user")) || "").trim();
+  const amt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-staff-amt"))) || 0);
+  const note = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("war-staff-note")) || "").trim();
+  if (!userId) {
+    showToast("Selecciona el trabajador o taller externo al que se aplicará el descuento.", "error");
+    return;
+  }
+  if (!(amt > 0)) {
+    showToast("Ingresa el monto acordado a descontar (mayor a 0).", "error");
+    return;
+  }
+  const targetUser = (db.usuarios || []).find((u) => u.id_usuario === userId);
+  if (!targetUser) {
+    showToast("Trabajador/aliado no encontrado.", "error");
+    return;
+  }
+  const nowTs = Date.now();
+  const nowIso = getLocalIsoDate();
+  const nowStr = getLocalIsoDateTime();
+  const movId = "MOV-GARDESC-" + nowTs;
+  const concept = `Descuento por Garantía — Orden #${order.codigo_troquel} (${order.nombre_cliente})${note ? `: ${note}` : ""}`;
+  db.finanzas_movimientos.push({
+    id_mov: movId,
+    fecha: nowIso,
+    hora: nowStr.slice(11, 16),
+    tipo: "egreso",
+    categoria: "Descuento por Garantía",
+    concepto: concept,
+    monto: Number(amt.toFixed(2)),
+    metodo: "descuento_nomina",
+    cuenta: "nomina_garantia",
+    es_descuento_garantia: true,
+    usuario_id: targetUser.id_usuario,
+    usuario_nombre: targetUser.nombre,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    liquidado_en_nomina: false,
+    registrado_por: currentUser ? currentUser.nombre : "Sistema"
+  });
+  if (!Array.isArray(order.garantia_movimientos)) order.garantia_movimientos = [];
+  order.garantia_movimientos.push({
+    id: "GAR-DESC-" + nowTs,
+    tipo: "descuento_personal",
+    mov_id: movId,
+    usuario_id: targetUser.id_usuario,
+    usuario_nombre: targetUser.nombre,
+    monto: Number(amt.toFixed(2)),
+    motivo: note || `Descuento acordado por garantía #${order.codigo_troquel}`,
+    fecha: nowStr,
+    registrado_por: currentUser ? currentUser.nombre : "Sistema"
+  });
+  order.updated_at = nowTs;
+  db.bitacora.push({
+    id_mensaje: "MSG-" + nowTs,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    autor_id: currentUser ? currentUser.id_usuario : "SYS",
+    autor_nombre: currentUser ? currentUser.nombre : "Sistema",
+    autor_rol: currentUser ? currentUser.rol_label : "Sistema",
+    tipo_evento: "garantia",
+    mensaje: `Descuento por Garantía asignado a ${targetUser.nombre}: -$${amt.toFixed(2)}${note ? ` (${note})` : ""}. Se descontará en su próxima liquidación.`,
+    foto_adjunta_url: "",
+    fecha_hora: nowStr
+  });
+  saveDatabase(`Descuento garantía ${targetUser.nombre} (-$${amt.toFixed(2)})`);
+  renderApp();
+  openWarrantyManageModal(order.id_orden);
+  showToast(`Descuento por Garantía de $${amt.toFixed(2)} cargado a ${targetUser.nombre}.`, "success");
+}
+
+function deleteWarrantyRecordedEntry(orderId, entryId) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order || !Array.isArray(order.garantia_movimientos)) return;
+  const idx = order.garantia_movimientos.findIndex((g) => g && g.id === entryId);
+  if (idx < 0) return;
+  const entry = order.garantia_movimientos[idx];
+  if (entry.tipo === "ajuste_cliente") {
+    order.garantia_ajuste_cliente_usd = Math.max(0, Number(((Number(order.garantia_ajuste_cliente_usd) || 0) - (Number(entry.monto) || 0)).toFixed(2)));
+    order.saldo_pendiente = computeOrderPendingBalance(order);
+  } else if (entry.tipo === "gasto_taller") {
+    order.garantia_gastos_taller_usd = Math.max(0, Number(((Number(order.garantia_gastos_taller_usd) || 0) - (Number(entry.monto) || 0)).toFixed(2)));
+    if (entry.mov_id) {
+      recordExplicitDeletionTombstone("finanzas_movimientos", entry.mov_id);
+      db.finanzas_movimientos = (db.finanzas_movimientos || []).filter((m) => String(m.id_mov || m.id_movimiento) !== String(entry.mov_id));
+    }
+  } else if (entry.tipo === "descuento_personal") {
+    if (entry.mov_id) {
+      const targetMov = (db.finanzas_movimientos || []).find((m) => String(m.id_mov || m.id_movimiento) === String(entry.mov_id));
+      if (targetMov && targetMov.liquidado_en_nomina) {
+        showToast("Este descuento ya fue liquidado en un voucher de nómina; revierte primero ese voucher.", "warning");
+        return;
+      }
+      recordExplicitDeletionTombstone("finanzas_movimientos", entry.mov_id);
+      db.finanzas_movimientos = (db.finanzas_movimientos || []).filter((m) => String(m.id_mov || m.id_movimiento) !== String(entry.mov_id));
+    }
+  }
+  order.garantia_movimientos.splice(idx, 1);
+  order.fin_updated_at = Date.now();
+  order.updated_at = Date.now();
+  saveDatabase(`Reversión registro de garantía (#${order.codigo_troquel})`);
+  renderApp();
+  openWarrantyManageModal(order.id_orden);
+  showToast("Registro de garantía revertido correctamente.", "info");
+}
+
+async function handleWarrantyPhotoUpload(orderId, inputEl) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  const files = inputEl && inputEl.files ? Array.from(inputEl.files) : [];
+  if (!order || !files.length) return;
+  if (!Array.isArray(order.garantia_fotos)) order.garantia_fotos = [];
+  showToast(`Subiendo ${files.length} foto(s) de garantía...`, "info");
+  const driveMeta = {
+    troquel: order.codigo_troquel,
+    orderId: order.id_orden,
+    cliente: order.nombre_cliente,
+    motor: `${(order.datos_motor && order.datos_motor.marca) || ""} ${(order.datos_motor && order.datos_motor.modelo) || ""}`.trim(),
+    category: "garantia"
+  };
+  let added = 0;
+  for (let i = 0; i < files.length; i++) {
+    try {
+      const url = await readFileAsCompressedDataUrl(files[i], driveMeta);
+      if (url) {
+        order.garantia_fotos.push(url);
+        added++;
+      }
+    } catch (e) {}
+  }
+  if (inputEl) inputEl.value = "";
+  if (added > 0) {
+    order.photos_updated_at = Date.now();
+    order.updated_at = Date.now();
+    db.bitacora.push({
+      id_mensaje: "MSG-" + Date.now(),
+      orden_id: order.id_orden,
+      codigo_troquel: order.codigo_troquel,
+      autor_id: currentUser ? currentUser.id_usuario : "SYS",
+      autor_nombre: currentUser ? currentUser.nombre : "Sistema",
+      autor_rol: currentUser ? currentUser.rol_label : "Sistema",
+      tipo_evento: "garantia",
+      mensaje: `${currentUser ? currentUser.nombre : "Sistema"} adjuntó ${added} foto(s) al expediente de Garantía.`,
+      foto_adjunta_url: order.garantia_fotos[order.garantia_fotos.length - 1] || "",
+      fecha_hora: getLocalIsoDateTime()
+    });
+    saveDatabase(`Fotos de garantía (#${order.codigo_troquel})`);
+    renderApp();
+    openWarrantyManageModal(order.id_orden);
+    showToast(`${added} foto(s) de garantía guardadas.`, "success");
+  }
+}
+
+function removeWarrantyPhoto(orderId, photoIdx) {
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order || !Array.isArray(order.garantia_fotos)) return;
+  order.garantia_fotos.splice(Number(photoIdx), 1);
+  order.photos_updated_at = Date.now();
+  order.updated_at = Date.now();
+  saveDatabase(`Foto de garantía removida (#${order.codigo_troquel})`);
+  renderApp();
+  openWarrantyManageModal(order.id_orden);
 }
 
 function resolveWarranty(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
+  const aj = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
+  const gt = Math.max(0, Number(order.garantia_gastos_taller_usd) || 0);
+  const dp = getOrderWarrantyStaffDeductionsTotal(order);
+  const summaryHtml = (aj > 0 || gt > 0 || dp > 0)
+    ? `<div style="font-size:12px; background:rgba(255,255,255,0.06); padding:8px 10px; border-radius:8px; margin-bottom:10px; text-align:left;">
+         <strong>Resumen registrado:</strong>
+         ${aj > 0 ? `Ajuste cliente: -$${aj.toFixed(2)} · ` : ""}
+         ${gt > 0 ? `Gasto taller: $${gt.toFixed(2)} · ` : ""}
+         ${dp > 0 ? `Desc. personal: $${dp.toFixed(2)}` : ""}
+       </div>`
+    : "";
+
   Swal.fire({
-    title: "¿Dar por Resuelta la Garantía?",
-    text: `Se marcará la garantía de la pieza #${order.codigo_troquel} como subsanada y entregada nuevamente al cliente.`,
+    title: `¿Dar por Resuelta la Garantía #${order.codigo_troquel}?`,
+    html: `
+      <p style="font-size:13px; color:#cbd5e1; margin-bottom:10px;">
+        Indica cómo se resolvió la garantía de <strong>${escapeHtml(order.nombre_cliente)}</strong> para dejarlo asentado en la bitácora.
+      </p>
+      ${summaryHtml}
+      <textarea id="swal-warranty-resolve-notes" class="swal2-textarea" placeholder="Ej: Se rectificó nuevamente la superficie, se reemplazó sello y se probó hermeticidad OK..." style="width:90%; font-size:13px;">${escapeHtml(order.garantia_resolucion_notas || "")}</textarea>
+    `,
     icon: "success",
     showCancelButton: true,
     confirmButtonColor: "#22c55e",
     confirmButtonText: "Sí, Cerrar Garantía",
-    cancelButtonText: "Cancelar"
+    cancelButtonText: "Cancelar",
+    preConfirm: () => {
+      const notes = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-warranty-resolve-notes")) || "").trim();
+      return notes || "Subsanada satisfactoriamente y entregada al cliente.";
+    }
   }).then((res) => {
     if (res.isConfirmed) {
       order.garantia_activa = false;
       order.fecha_resolucion_garantia = new Date().toISOString();
+      order.garantia_resolucion_notas = res.value;
+      order.updated_at = Date.now();
       const nowStr = cleanDateISO(new Date().toISOString(), true);
       db.bitacora.push({
         id_mensaje: "MSG-" + Date.now(),
@@ -13387,13 +14313,13 @@ function resolveWarranty(orderId) {
         autor_nombre: currentUser.nombre,
         autor_rol: currentUser.rol_label,
         tipo_evento: "garantia_resuelta",
-        mensaje: `Garantía subsanada satisfactoriamente y entregada al cliente por ${currentUser.nombre}.`,
+        mensaje: `Garantía resuelta por ${currentUser.nombre}. Resolución: ${res.value}`,
         foto_adjunta_url: "",
         fecha_hora: nowStr
       });
-      saveDatabase();
+      saveDatabase(`Garantía resuelta (#${order.codigo_troquel})`);
       renderScreen();
-      showToast(`Garantía de Troquel #${order.codigo_troquel} resuelta.`);
+      showToast(`Garantía de Troquel #${order.codigo_troquel} resuelta y cerrada.`, "success");
     }
   });
 }
@@ -13552,7 +14478,7 @@ function quickViewOrderDetails(orderId) {
   };
   const st = stateMap[order.estado_actual] || stateMap.recepcion;
 
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const montoBs = (Number(order.monto_total) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const saldoBs = (Number(order.saldo_pendiente) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -16273,9 +17199,9 @@ function confirmFinancialCondition() {
   }
 
   const nowTs = Date.now();
-  order.tipo_condicion_pago = nuevoAbono >= Number(order.monto_total) && Number(order.monto_total) > 0 ? "pago_total" : opt;
   order.monto_abonado = Number(nuevoAbono.toFixed(2));
-  order.saldo_pendiente = Math.max(0, Number((Number(order.monto_total) - nuevoAbono).toFixed(2)));
+  order.saldo_pendiente = computeOrderPendingBalance(order);
+  order.tipo_condicion_pago = order.saldo_pendiente <= 0.01 && Number(order.monto_total) > 0 ? "pago_total" : opt;
   order.metodo_pago = opt === "credito" && nuevoAbono === 0 ? "n/a" : suggestMethodForBankAccount(cuentaInput);
   order.cuenta_pago = opt === "credito" && nuevoAbono === 0 ? "" : cuentaInput;
   order.comprobante_pago_foto = opt === "credito" && nuevoAbono === 0 ? (order.comprobante_pago_foto || "") : (tempFinConditionState.proofPhotoDataUrl || order.comprobante_pago_foto || "");
@@ -18546,45 +19472,47 @@ function formatWhatsAppPhone(rawPhone) {
   return digits;
 }
 
+const RENACER_MERCANTIL_WA_BLOCK =
+  `🔵 Mercantil:\n` +
+  `       0105-0265-9112-6500-8124\n` +
+  `      Cédula: 27.421.339\n` +
+  `      Pago móvil: 0424-6999635`;
+
+function formatOrderBsNoRateTag(usdAmount) {
+  const rate = getActiveWorkshopRate();
+  const amt = Math.max(0, Number(usdAmount) || 0);
+  if (!(rate > 0) || !(amt > 0)) return "";
+  const bsStr = (amt * rate).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return ` (Bs. ${bsStr})`;
+}
+
 function buildWhatsAppBudgetPlainText(order) {
   const clientServices = getOrderClientServices(order);
   const itemsLines = clientServices
     .map((s, i) => `  ${i + 1}. ${formatServiceDisplayLabel(s)}: *$${Number(s.monto).toFixed(2)}*`)
     .join("\n");
 
-  const stateNames = {
-    diagnostico_presupuesto: "1. Diagnóstico / Presupuesto",
-    esperando_aprobacion_abono: "2. Esperando Aprobación",
-    asignacion_ejecucion: "3. En Ejecución en Taller",
-    terminado: "4. Terminado (En Revisión)",
-    control_calidad: "5. En Control de Calidad",
-    entregado: "6. Entregado"
-  };
+  const totalNum = Number(order.monto_total || 0);
+  const abonadoNum = Number(order.monto_abonado || 0);
+  const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
+  const ajusteGar = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
+  const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
 
   return (
     `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `*ORDEN DE SERVICIO / PRESUPUESTO*\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `*Nro. de Orden:* #${order.codigo_troquel}\n` +
-    `*Cliente:* ${order.nombre_cliente} (${order.documento_cliente})\n` +
-    `*Pieza / Motor:* ${order.datos_motor.tipo_pieza} — ${order.datos_motor.marca} ${order.datos_motor.modelo}\n` +
-    `*Estado Actual:* ${stateNames[order.estado_actual] || order.estado_actual}\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `*DESGLOSE DE TRABAJOS:*\n` +
-    `${itemsLines}\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `*TOTAL PRESUPUESTO:* $${Number(order.monto_total).toFixed(2)}\n` +
-    `*MONTO ABONADO:* $${Number(order.monto_abonado).toFixed(2)}\n` +
-    `*RESTO PENDIENTE:* $${Number(order.saldo_pendiente).toFixed(2)}\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `*TÉRMINOS Y POLÍTICAS DEL TALLER:*\n` +
-    `1. El cliente dispone de un plazo mínimo de tres (3) días para aprobar el presupuesto o retirar las piezas del taller.\n` +
-    `2. La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un mes sin concretar o finalizar el trabajo.\n` +
-    `3. El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).\n` +
-    `4. Existe la posibilidad de modificaciones del presupuesto debido a afectaciones adicionales encontradas en el proceso de limpieza; el cliente será informado previamente.\n` +
-    `5. Todos nuestros trabajos cuentan con garantía oficial de un (1) mes (30 días) a partir de la entrega al cliente (no cubre recalentamiento posterior ni mala instalación).\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `_Conserve su Número de Orden (#${order.codigo_troquel}) para cualquier consulta o retiro._`
+    `📋 *PRESUPUESTO DETALLADO*\n\n` +
+    `¡Hola *${order.nombre_cliente}*!\n\n` +
+    `*Orden:* #${order.codigo_troquel}\n` +
+    `*Pieza / Motor:* ${motor}\n\n` +
+    `*Trabajos:*\n` +
+    `${itemsLines || "  1. Evaluación técnica en proceso"}\n\n` +
+    `*Total:* $${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}\n` +
+    (abonadoNum > 0 ? `*Abonado:* $${abonadoNum.toFixed(2)}\n` : "") +
+    (ajusteGar > 0 ? `*Ajuste por garantía:* -$${ajusteGar.toFixed(2)}\n` : "") +
+    (saldoNum > 0.01
+      ? `*Resto pendiente:* $${saldoNum.toFixed(2)}${formatOrderBsNoRateTag(saldoNum)}\n\n${RENACER_MERCANTIL_WA_BLOCK}\n\n`
+      : `*Pago:* 100% CANCELADA\n\n`) +
+    `Conserve su orden *#${order.codigo_troquel}*. ¡Gracias por confiar en Rectificadora Renacer!`
   );
 }
 
@@ -18805,31 +19733,29 @@ function buildWhatsAppTermsOnlyPlainText(order) {
   const fecha = formatDateHuman(order.fecha_ingreso, false);
   const receptionPhotos = getOrderReceptionPhotos(order);
   const photosLine = receptionPhotos.length
-    ? `*Soporte Fotográfico de Recepción:* Se adjuntan ${receptionPhotos.length} foto(s) del estado inicial de la pieza y/o repuestos recibidos.\n`
+    ? `*Fotos:* ${receptionPhotos.length} foto(s) adjuntas del estado inicial.\n`
     : "";
+  const clientObs = order.datos_motor && order.datos_motor.observaciones ? String(order.datos_motor.observaciones).trim() : "";
+  const notesLine = clientObs ? `*Notas del cliente:* ${clientObs}\n` : "";
+  const docSuffix = order.documento_cliente ? ` (${order.documento_cliente})` : "";
 
   return (
+    `📥 *PIEZA RECIBIDA — EN INSPECCIÓN TÉCNICA*\n\n` +
     `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `*COMPROBANTE DE RECEPCIÓN Y POLÍTICAS DEL TALLER*\n` +
-    `_«Aunque tu principio haya sido pequeño, tu postrer estado será muy grande.»_\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `Estimado(a) *${order.nombre_cliente}* (${order.documento_cliente}), confirmamos el ingreso formal de su pieza a nuestras instalaciones para evaluación y diagnóstico:\n\n` +
-    `*Nro. de Orden:* #${troquel}\n` +
+    `¡Hola *${order.nombre_cliente}*${docSuffix}! Confirmamos el ingreso de su pieza para evaluación y diagnóstico:\n\n` +
+    `*Orden:* #${troquel}\n` +
     `*Pieza / Motor:* ${motor}\n` +
-    `*Fecha de Ingreso:* ${fecha}\n` +
-    `*Estado Actual:* Recepción e Inspección Técnica en Proceso\n` +
+    `*Ingreso:* ${fecha}\n` +
     photosLine +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `*TÉRMINOS Y CONDICIONES OBLIGATORIAS DEL SERVICIO:*\n` +
-    `1. *Plazo de Aprobación / Retiro:* El cliente dispone de un plazo mínimo de tres (3) días para aprobar el presupuesto o retirar las piezas del taller.\n` +
-    `2. *Custodia de Piezas:* La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un (1) mes sin concretar o finalizar el trabajo.\n` +
-    `3. *Retiro del Trabajo:* El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).\n` +
-    `4. *Ajustes por Lavado y Limpieza:* Existe la posibilidad de modificaciones del presupuesto debido a afectaciones adicionales encontradas en el proceso de limpieza y desengrase químico; el cliente será informado previamente antes de ejecutar cualquier trabajo extra.\n` +
-    `5. *Garantía de Servicio:* Garantía oficial de un (1) mes (30 días) a partir de la entrega del motor o pieza al cliente sobre los trabajos realizados (no cubre recalentamiento posterior ni mala instalación).\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `*Próximo Paso:* Nuestro personal técnico evaluará las tolerancias de su pieza y en breve le enviaremos el presupuesto formal detallado renglón por renglón para su aprobación.\n\n` +
-    `_Conserve su Número de Orden (#${troquel}) para cualquier consulta._\n` +
-    `¡Gracias por confiar en Rectificadora Renacer!`
+    notesLine +
+    `\n*TÉRMINOS Y CONDICIONES DEL SERVICIO:*\n` +
+    `1. *Aprobación o retiro:* Mínimo de 3 días para aprobar el presupuesto o retirar la pieza.\n` +
+    `2. *Custodia:* Sin responsabilidad por piezas tras 1 mes sin concretar o finalizar el servicio.\n` +
+    `3. *Retiro:* Solo con el pago del 100% cancelado.\n` +
+    `4. *Lavado y limpieza:* El presupuesto puede variar si surgen daños ocultos al desengrasar; se consulta antes de hacer extras.\n` +
+    `5. *Garantía:* 1 mes (30 días) desde la entrega sobre el trabajo realizado (no cubre recalentamiento ni mala instalación).\n\n` +
+    `*Próximo paso:* Evaluaremos las piezas y le enviaremos el presupuesto detallado para su aprobación.\n\n` +
+    `Conserve su orden *#${troquel}*. ¡Gracias por confiar en Rectificadora Renacer!`
   );
 }
 
@@ -18886,79 +19812,81 @@ let activeWaBudgetMode = "pdf_approval";
 function buildWhatsAppPdfApprovalMessage(order) {
   const troquel = order.codigo_troquel;
   const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
-  const total = Number(order.monto_total || 0).toFixed(2);
-  const abonado = Number(order.monto_abonado || 0).toFixed(2);
-  const resto = Number(order.saldo_pendiente || 0).toFixed(2);
+  const totalNum = Number(order.monto_total || 0);
+  const abonadoNum = Number(order.monto_abonado || 0);
+  const restoNum = Math.max(0, Number(order.saldo_pendiente || 0));
+  const totalBsPart = formatOrderBsNoRateTag(totalNum);
+  const restoBsPart = formatOrderBsNoRateTag(restoNum);
+  const abonadoBlock = abonadoNum > 0
+    ? `*Abonado:* $${abonadoNum.toFixed(2)}\n*Saldo pendiente:* $${restoNum.toFixed(2)}${restoBsPart}\n`
+    : "";
+  const bankBlock = restoNum > 0.01 || totalNum > 0 ? `\n${RENACER_MERCANTIL_WA_BLOCK}\n` : "";
+
   return (
+    `⏳ *ESPERANDO SU APROBACIÓN PARA INICIAR*\n\n` +
     `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `*ORDEN Y PRESUPUESTO ADJUNTO EN PDF*\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `Estimado(a) *${order.nombre_cliente}* (${order.documento_cliente}), le hacemos entrega en el archivo PDF adjunto del presupuesto formal de su pieza:\n\n` +
-    `*Nro. de Orden:* #${troquel}\n` +
+    `¡Hola *${order.nombre_cliente}*! Le enviamos en el PDF adjunto el presupuesto de su pieza:\n\n` +
+    `*Orden:* #${troquel}\n` +
     `*Pieza / Motor:* ${motor}\n` +
-    `*Total Presupuesto:* $${total}\n` +
-    (Number(order.monto_abonado || 0) > 0 ? `*Abonado:* $${abonado}\n*Resto Pendiente:* $${resto}\n` : "") +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `⏳ *Estatus Actual:* Esperando su aprobación para iniciar los trabajos en el taller.\n\n` +
-    `Por favor confírmenos por este medio si aprueba el presupuesto para proceder de inmediato.\n` +
-    `_Conserve su Número de Orden (#${troquel}) para cualquier consulta o retiro._`
+    `*Total:* $${totalNum.toFixed(2)}${totalBsPart}\n` +
+    abonadoBlock +
+    bankBlock +
+    `\nConfírmenos por este medio si aprueba el presupuesto para comenzar de inmediato.`
   );
 }
 
 function buildWhatsAppDeliveryReadyMessage(order) {
   const troquel = order.codigo_troquel;
-  const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
+  const vehiculo = `${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim() || (order.datos_motor.tipo_pieza || "Pieza");
   const clientServices = getOrderClientServices(order);
-  const itemsLines = clientServices.length
-    ? clientServices.map((s, i) => `  ${i + 1}. ${formatServiceDisplayLabel(s)}: *$${Number(s.monto || 0).toFixed(2)}*`).join("\n")
-    : "  1. Trabajo de rectificación culminado y verificado";
+  const itemsSummary = clientServices.length
+    ? clientServices.map((s) => `${formatServiceDisplayLabel(s)} ($${Number(s.monto || 0).toFixed(2)})`).join(", ")
+    : "Trabajo de rectificación culminado y verificado";
 
   const totalNum = Number(order.monto_total || 0);
   const abonadoNum = Number(order.monto_abonado || 0);
+  const ajusteGar = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
   const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
-  const tasaBcv = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.config) : undefined))(db)) || 0;
-  const saldoBsStr = tasaBcv > 0
-    ? ` (≈ Bs. ${(saldoNum * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} a tasa BCV €)`
-    : "";
+  const saldoBsPart = formatOrderBsNoRateTag(saldoNum);
 
   const paymentBlock =
     saldoNum > 0.01
-      ? `*TOTAL FACTURA:* $${totalNum.toFixed(2)}\n` +
-        `*MONTO ABONADO:* $${abonadoNum.toFixed(2)}\n` +
-        `*SALDO PENDIENTE POR CANCELAR:* *$${saldoNum.toFixed(2)}*${saldoBsStr}\n` +
-        `━━━━━━━━━━━━━━━━━━━━━━\n` +
-        `*DATOS PARA PAGO (BANCO MERCANTIL):*\n` +
-        `• *Titular:* Jesús Andrade\n` +
-        `• *Cuenta Mercantil:* 0105-0265-9112-6500-8124\n` +
-        `• *Cédula:* 27.421.339\n` +
-        `• *Pago Móvil:* 0424-6999635\n` +
-        `━━━━━━━━━━━━━━━━━━━━━━\n` +
-        `_Recuerde enviar su comprobante de pago por este medio. La pieza se entrega al estar cancelada en su totalidad (100%)._\n`
-      : `*TOTAL FACTURA:* $${totalNum.toFixed(2)}\n` +
-        `*ESTADO DE PAGO:* 100% CANCELADA (Sin saldo pendiente)\n` +
-        `━━━━━━━━━━━━━━━━━━━━━━\n` +
-        `Puede pasar a retirar su pieza directamente por nuestras instalaciones.\n`;
+      ? (abonadoNum > 0 ? `*Abonado:* $${abonadoNum.toFixed(2)}\n` : "") +
+        (ajusteGar > 0 ? `*Ajuste garantía:* -$${ajusteGar.toFixed(2)}\n` : "") +
+        `*Saldo pendiente:* *$${saldoNum.toFixed(2)}*${saldoBsPart}\n\n` +
+        `${RENACER_MERCANTIL_WA_BLOCK}\n`
+      : `*Pago:* 100% CANCELADA\n`;
 
   return (
+    `✅ *SU TRABAJO ESTÁ LISTO PARA RETIRAR*\n\n` +
     `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `*¡SU TRABAJO ESTÁ LISTO PARA RETIRAR!*\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `Estimado(a) *${order.nombre_cliente}*, le informamos que su pieza ha superado nuestro *Control de Calidad* y ya se encuentra lista para entrega:\n\n` +
-    `*Nro. de Orden:* #${troquel}\n` +
-    `*Pieza / Motor:* ${motor}\n` +
-    `*Estado Actual:* 6. Lista para Entrega\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
-    `*TRABAJOS REALIZADOS:*\n` +
-    `${itemsLines}\n` +
-    `━━━━━━━━━━━━━━━━━━━━━━\n` +
+    `¡Hola *${order.nombre_cliente}*! Su pieza ya pasó el control de calidad.\n\n` +
+    `*Orden:* #${troquel}\n` +
+    `*Pieza / Motor:* ${vehiculo}\n` +
+    `*Trabajo:* ${itemsSummary}\n` +
+    `*Total:* $${totalNum.toFixed(2)}\n` +
     paymentBlock +
-    `_Presente su Número de Orden (#${troquel}) al momento de retirar. ¡Gracias por confiar en Rectificadora Renacer!_`
+    `\nIndique su orden *#${troquel}* al retirar en nuestras instalaciones. ¡Gracias por su confianza!`
+  );
+}
+
+function buildWhatsAppNewsMessage(order) {
+  const troquel = order.codigo_troquel;
+  const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
+  return (
+    `🔔 *HAY UNA NOVEDAD CON SU PIEZA*\n\n` +
+    `*Orden:* #${troquel}\n` +
+    `*Pieza:* ${motor}\n` +
+    `*¿Qué pasó?:* [Escriba aquí brevemente el detalle o hallazgo]\n\n` +
+    `*¿Cómo seguimos?:* [MENSAJE PERSONALIZADO EXPLICANDO EL PROCEDIMIENTO A SEGUIR].\n\n` +
+    `Cualquier cosa nos avisa por aquí con su orden *#${troquel}*. ¡Gracias por la confianza!`
   );
 }
 
 function getWhatsAppMessageByMode(order, mode) {
   if (mode === "delivery_ready") return buildWhatsAppDeliveryReadyMessage(order);
   if (mode === "pdf_approval") return buildWhatsAppPdfApprovalMessage(order);
+  if (mode === "novedades") return buildWhatsAppNewsMessage(order);
   if (mode === "terms_only") return buildWhatsAppTermsOnlyPlainText(order);
   return buildWhatsAppBudgetPlainText(order);
 }
@@ -19023,6 +19951,9 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
         </button>
         <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "full_budget" ? "active" : ""}" data-wa-mode="full_budget" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'full_budget')">
           <i class="fas fa-list-ul"></i> Presupuesto Detallado en Texto
+        </button>
+        <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "novedades" ? "active" : ""}" data-wa-mode="novedades" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'novedades')">
+          <i class="fas fa-bell"></i> Novedades
         </button>
         <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "terms_only" ? "active" : ""}" data-wa-mode="terms_only" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'terms_only')">
           <i class="fas fa-file-contract"></i> Solo Recepción (Sin Precios)
@@ -19270,7 +20201,7 @@ function renderAccountsReceivableScreen() {
   const totalManualAbonado = allManualCxc.reduce((acc, c) => acc + (Number(c.monto_abonado) || 0), 0);
   const totalManualCollected = collectedManualCxc.reduce((acc, c) => acc + (Number(c.monto_total) || 0), 0);
 
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const totalOrdersResto = allPendingOrders.reduce((acc, o) => acc + Number(o.saldo_pendiente), 0);
   const totalGeneralResto = Number((totalOrdersResto + totalManualResto).toFixed(2));
   const totalGeneralFacturado = Number((allTotalOrders.reduce((acc, o) => acc + Number(o.monto_total), 0) + totalManualFacturado).toFixed(2));
@@ -19701,7 +20632,7 @@ function updatePaymentChangePreview(prefix, amountInputId, accountSelectId, prev
   const chgAcc = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById(`${prefix}-change-account`)) || recAcc;
   const recAccName = ((_o1) => (_o1 != null ? _o1.nombre : undefined))(findBankAccountById(recAcc)) || recAcc;
   const chgAccName = ((_o1) => (_o1 != null ? _o1.nombre : undefined))(findBankAccountById(chgAcc)) || chgAcc;
-  const tasaBcv = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.config) : undefined))(db)) || 0;
+  const tasaBcv = getActiveWorkshopRate();
 
   const vuelto = Number((recAmt - netAmt).toFixed(2));
   if (vuelto <= 0.009) {
@@ -19890,7 +20821,7 @@ function openCollectReceivableModal(orderId) {
   if (!order) return;
   tempArCollectPhoto = "";
   tempPaymentChangePhotos.ar = "";
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const saldoActual = Math.max(0, Number(order.saldo_pendiente) || 0);
 
   const bankOptions = getConfiguredBankAccounts()
@@ -20027,7 +20958,7 @@ function confirmCollectReceivable(orderId) {
 
   const nowTs = Date.now();
   order.monto_abonado = Number((Number(order.monto_abonado || 0) + amount).toFixed(2));
-  order.saldo_pendiente = Math.max(0, Number((Number(order.monto_total || 0) - order.monto_abonado).toFixed(2)));
+  order.saldo_pendiente = computeOrderPendingBalance(order);
   order.cuenta_pago = cuenta;
   order.fin_updated_at = nowTs;
   order.updated_at = nowTs;
@@ -21607,7 +22538,7 @@ function buildLivePreVoucherForUser(userId) {
     total_adelantos: totalAdelantos,
     adelantos_detalle: serializeAdvancesForVoucher(advInfo.list),
     monto_pagado: montoPagado,
-    tasa_bcv: Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80,
+    tasa_bcv: getActiveWorkshopRate(),
     metodo_pago: "Pendiente de liquidación",
     cuenta: "",
     referencia: "",
@@ -21659,7 +22590,7 @@ function createAndSavePayrollVoucher({
     total_adelantos: Number(totalAdelantos) || 0,
     adelantos_detalle: serializeAdvancesForVoucher(adelantosList),
     monto_pagado: Number(montoPagado) || 0,
-    tasa_bcv: Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80,
+    tasa_bcv: getActiveWorkshopRate(),
     metodo_pago: String(metodoPago || "efectivo"),
     cuenta: String(cuenta || ""),
     referencia: String(referencia || ""),
@@ -23119,7 +24050,11 @@ function renderCommissionsAndStaffScreen() {
             <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:#16a34a;">
               $${netToPay.toFixed(2)} <span style="font-size:10px; color:var(--text-muted); font-weight:700;">(${advInfo.total > 0 ? "Neto" : "Listo"})</span>
             </div>
-            ${advInfo.total > 0 ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11px; font-weight:800; color:#dc2626;">Bruto $${totalToPay.toFixed(2)} · Adelantos -$${advInfo.total.toFixed(2)}</div>` : ""}
+            ${advInfo.total > 0 ? (() => {
+              const garDed = advInfo.list.filter((x) => isPayrollWarrantyDeductionMovement(x)).reduce((s, x) => s + (Number(x.monto) || 0), 0);
+              const advOnly = Number((advInfo.total - garDed).toFixed(2));
+              return `<div style="font-family:'JetBrains Mono',monospace; font-size:11px; font-weight:800; color:#dc2626;">Bruto $${totalToPay.toFixed(2)}${advOnly > 0 ? ` · Adelantos -$${advOnly.toFixed(2)}` : ""}${garDed > 0 ? ` · <span style="color:#f59e0b;">Desc. Garantía -$${garDed.toFixed(2)}</span>` : ""}</div>`;
+            })() : ""}
             ${totalPending > 0 ? `<div style="font-family:'JetBrains Mono',monospace; font-size:12px; font-weight:800; color:#d97706;">+$${totalPending.toFixed(2)} en mesa</div>` : ""}
           </td>
           <td>
@@ -23210,12 +24145,15 @@ function renderCommissionsAndStaffScreen() {
             <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:${netToPay > 0 ? "#16a34a" : "#38bdf8"};">
               $${netToPay.toFixed(2)} <span style="font-size:10px; color:var(--text-muted); font-weight:700;">(${advInfo.total > 0 ? "Neto Restante" : "Por Liquidar"})</span>
             </div>
-            ${advInfo.total > 0 ? `
+            ${advInfo.total > 0 ? (() => {
+              const garDed = advInfo.list.filter((x) => isPayrollWarrantyDeductionMovement(x)).reduce((s, x) => s + (Number(x.monto) || 0), 0);
+              const advOnly = Number((advInfo.total - garDed).toFixed(2));
+              return `
               <div style="font-family:'JetBrains Mono',monospace; font-size:11px; font-weight:800; color:#dc2626; margin-top:2px;">
-                Bruto: $${totalToPay.toFixed(2)} · Abonos/Adelantos (${advInfo.list.length}): -$${advInfo.total.toFixed(2)}
+                Bruto: $${totalToPay.toFixed(2)}${advOnly > 0 ? ` · Abonos/Adelantos: -$${advOnly.toFixed(2)}` : ""}${garDed > 0 ? ` · <span style="color:#f59e0b;">Desc. Garantía: -$${garDed.toFixed(2)}</span>` : ""}
                 ${excessAdvance > 0 ? `<span style="color:#d97706;"> (A favor taller: $${excessAdvance.toFixed(2)})</span>` : ""}
-              </div>
-            ` : ""}
+              </div>`;
+            })() : ""}
           </td>
           <td>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -23617,7 +24555,7 @@ function openRegisterStaffAdvanceModal(userId, contextType = "external") {
   if (!user) return;
   const isExt = isExternalUser(user) || contextType === "external";
   const isPartner = !isExt && isPartnerInManagementPayroll(user);
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   // Calcular acumulado actual (cuánto lleva por liquidar vs adelantos ya entregados)
   const unpaidSubs = (db.subtareas || []).filter(
@@ -23918,7 +24856,7 @@ function openQuickUniversalAdvanceModal(preselectedUserId = "") {
     return;
   }
   const selectedItem = items.find((x) => x.user.id_usuario === preselectedUserId) || items[0];
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const groups = [
     { key: "partner", label: "Gerencia / Socios" },
     { key: "worker", label: "Personal Técnico (Destajo)" },
@@ -24098,7 +25036,7 @@ function openLiquidateExternalWorkshopModal(workshopId, totalDue) {
     : pendingSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
   const advInfo = getPendingUserAdvances(workshopId);
   const computedNet = Math.max(0, Number((brutoTotal - advInfo.total).toFixed(2)));
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const amountBs = computedNet * tasaBcv;
   const groupedOrders = groupSubtasksByOrderForVoucher(pendingSubs);
 
@@ -24240,7 +25178,7 @@ function confirmLiquidateExternalWorkshop(workshopId) {
     return;
   }
 
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const nowObj = new Date();
   const now = getLocalIsoDate(nowObj);
   const timeStr = nowObj.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -24654,7 +25592,7 @@ function openLiquidateWorkerModal(techId, suggestedAmount) {
   }
 
   currentWorkerLiquidationPhoto = "";
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const brutoUsd = Number(suggestedAmount) > 0 ? Number(suggestedAmount) : 0;
   const advInfo = getPendingUserAdvances(techId);
   const amountUsd = Math.max(0, Number((brutoUsd - advInfo.total).toFixed(2)));
@@ -24800,7 +25738,7 @@ function confirmWorkerLiquidation(techId) {
     return;
   }
 
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config) || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const now = new Date();
   const dateStr = getLocalIsoDate(now);
   const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -26458,7 +27396,7 @@ function buildLedgerStaffFilterOptionsHtml() {
 
 function printFilteredLedgerExtract() {
   const rows = getLedgerFilteredMovements();
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const activeLabels = [];
   if (ledgerStaffFilter === "__ALL_VALES__") {
     activeLabels.push("Personal: Solo Vales y Adelantos");
@@ -27491,7 +28429,7 @@ function openTransferBetweenAccountsModal() {
   const balances = getBalancesPorCuenta().balances;
   const defaultOrigin = accounts[0].id;
   const defaultDest = (accounts.find((a) => a.id !== defaultOrigin && a.moneda !== accounts[0].moneda) || accounts[1]).id;
-  const tasa = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasa = getActiveWorkshopRate();
 
   const buildAccOpts = (selectedId) =>
     accounts
@@ -27617,7 +28555,7 @@ function toggleTransferDiffDestAmount(checked) {
 
 function updateTransferPreview() {
   const amt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("trf-amount"))) || 0);
-  const tasa = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasa = getActiveWorkshopRate();
   const el = document.getElementById("trf-bs-preview");
   if (el) {
     el.textContent = amt > 0
@@ -27921,7 +28859,10 @@ function parseFlexibleBsExpression(rawText) {
 }
 
 function renderBsToUsdCalculatorWidget(prefix, targetAmountInputId, conceptInputId = "") {
+  const activeRate = getActiveWorkshopRate();
+  const manualActive = isManualWorkshopRateActive();
   const bcvRate = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.config) : undefined))(db) || ((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(_o0.configuracion) : undefined))(db)) || 45.80;
+  const bcvUsdRate = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBcvUsd : undefined))(_o0.config) : undefined))(db)) || 0;
   const binanceRate = Number(((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(_o0.config) : undefined))(db) || ((_o0) => (_o0 != null ? ((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(_o0.configuracion) : undefined))(db)) || 52.40;
   const safePrefix = escapeHtml(prefix);
   const safeTarget = escapeHtml(targetAmountInputId);
@@ -27934,6 +28875,14 @@ function renderBsToUsdCalculatorWidget(prefix, targetAmountInputId, conceptInput
           <i class="fas fa-calculator"></i> Calculadora Bolívares (Bs.) → Dólares ($)
         </span>
         <div class="bs-calc-chips">
+          ${manualActive ? `
+          <button type="button" class="bs-calc-rate-chip" style="border-color:rgba(245,223,0,0.6); color:#fde047;" onclick="setBsCalcRate('${safePrefix}', ${activeRate.toFixed(2)}, '${safeTarget}')" title="Usar Tasa Manual Principal del Taller">
+            ★ Manual (${activeRate.toFixed(2)})
+          </button>` : ""}
+          ${bcvUsdRate > 0 ? `
+          <button type="button" class="bs-calc-rate-chip" onclick="setBsCalcRate('${safePrefix}', ${bcvUsdRate.toFixed(2)}, '${safeTarget}')" title="Usar Tasa Oficial BCV Dólar">
+            BCV $ (${bcvUsdRate.toFixed(2)})
+          </button>` : ""}
           <button type="button" class="bs-calc-rate-chip" onclick="setBsCalcRate('${safePrefix}', ${bcvRate.toFixed(2)}, '${safeTarget}')" title="Usar Tasa Oficial BCV Euro">
             BCV € (${bcvRate.toFixed(2)})
           </button>
@@ -27962,7 +28911,7 @@ function renderBsToUsdCalculatorWidget(prefix, targetAmountInputId, conceptInput
             step="0.01"
             min="0.01"
             id="bs-calc-rate-${safePrefix}"
-            value="${bcvRate.toFixed(2)}"
+            value="${activeRate.toFixed(2)}"
             oninput="recalcBsToUsd('${safePrefix}', '${safeTarget}', true)"
             style="font-family:'JetBrains Mono',monospace; font-weight:800;"
           />
@@ -28243,7 +29192,7 @@ function filterClientsDirectoryLive(query) {
 }
 
 function renderClientsDirectoryScreen() {
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.configuracion)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
 
   // Enriquecer clientes reales con sus órdenes y saldos (excluye entidad oculta de migración para no contaminar el Directorio)
   const enrichedClients = db.clientes
@@ -32340,6 +33289,116 @@ const PROFIT_STAGE_DEFS = [
   { key: "archivado", label: "Archivado" }
 ];
 let reportProfitStages = PROFIT_STAGE_DEFS.map((s) => s.key);
+let reportFinancialSelectedCategories = null; // null = todas las categorías activas en Informe Financiero
+
+function getFinancialPeriodCategoryPools() {
+  ensureReportDefaultPeriod();
+  const allMovs = Array.isArray(db.finanzas_movimientos) ? db.finanzas_movimientos : [];
+  const periodMovs = allMovs.filter((m) => isDateInReportRange(m.fecha));
+  const ingCats = Array.from(new Set(
+    periodMovs
+      .filter((m) => m.tipo === "ingreso" && !isNonOperatingMovement(m))
+      .map((m) => String(m.categoria || "General").trim())
+  )).sort();
+  const egrCats = Array.from(new Set(
+    periodMovs
+      .filter((m) => m.tipo === "egreso" && !isNonOperatingMovement(m))
+      .map((m) => String(m.categoria || "General").trim())
+  )).sort();
+  const allCats = Array.from(new Set(ingCats.concat(egrCats))).sort();
+  return { ingCats, egrCats, allCats };
+}
+
+function isFinancialReportCategorySelected(catName) {
+  if (reportFinancialSelectedCategories === null) return true;
+  return reportFinancialSelectedCategories.includes(String(catName || "General").trim());
+}
+
+function toggleReportFinancialCategory(catName) {
+  const clean = String(catName || "General").trim();
+  if (!clean) return;
+  const pools = getFinancialPeriodCategoryPools();
+  if (reportFinancialSelectedCategories === null) {
+    reportFinancialSelectedCategories = pools.allCats.filter((c) => c !== clean);
+  } else {
+    const idx = reportFinancialSelectedCategories.indexOf(clean);
+    if (idx >= 0) reportFinancialSelectedCategories.splice(idx, 1);
+    else reportFinancialSelectedCategories.push(clean);
+    if (pools.allCats.length > 0 && pools.allCats.every((c) => reportFinancialSelectedCategories.includes(c))) {
+      reportFinancialSelectedCategories = null;
+    }
+  }
+  renderScreen();
+}
+
+function setReportFinancialCategoriesPreset(mode) {
+  const pools = getFinancialPeriodCategoryPools();
+  if (mode === "ninguna") {
+    reportFinancialSelectedCategories = [];
+  } else if (mode === "solo_ingresos") {
+    reportFinancialSelectedCategories = pools.ingCats.slice();
+  } else if (mode === "solo_egresos") {
+    reportFinancialSelectedCategories = pools.egrCats.slice();
+  } else {
+    reportFinancialSelectedCategories = null;
+  }
+  renderScreen();
+}
+
+function renderFinancialCategoryFilterBarHtml(m) {
+  const ingList = Array.isArray(m.finAllIngresosByCat) ? m.finAllIngresosByCat : [];
+  const egrList = Array.isArray(m.finAllEgresosByCat) ? m.finAllEgresosByCat : [];
+  const totalUniqueCats = new Set(ingList.map((c) => c.categoria).concat(egrList.map((c) => c.categoria))).size;
+  const isAll = reportFinancialSelectedCategories === null;
+  const isNone = Array.isArray(reportFinancialSelectedCategories) && reportFinancialSelectedCategories.length === 0;
+  const ingNames = ingList.map((c) => c.categoria);
+  const egrNames = egrList.map((c) => c.categoria);
+  const isOnlyIng = !isAll && ingNames.length > 0 && reportFinancialSelectedCategories.length === ingNames.length && ingNames.every((c) => reportFinancialSelectedCategories.includes(c));
+  const isOnlyEgr = !isAll && egrNames.length > 0 && reportFinancialSelectedCategories.length === egrNames.length && egrNames.every((c) => reportFinancialSelectedCategories.includes(c));
+
+  const renderChip = (c, kind) => {
+    const checked = isFinancialReportCategorySelected(c.categoria);
+    const safeCat = escapeHtml(c.categoria).replace(/'/g, "\\'");
+    const toneStyle = kind === "ing"
+      ? (checked ? "border-color:#22c55e; background:rgba(22,163,74,0.18); color:#4ade80;" : "")
+      : (checked ? "border-color:#ef4444; background:rgba(220,38,38,0.18); color:#fca5a5;" : "");
+    return `
+      <button type="button" class="profit-stage-chip ${checked ? "is-selected" : ""}" style="${toneStyle}" onclick="toggleReportFinancialCategory('${safeCat}')">
+        <i class="fas ${checked ? "fa-check-square" : "fa-square"}" style="font-size:12px;"></i>
+        <span>${escapeHtml(c.categoria)}</span>
+        <span style="opacity:0.8; font-family:'JetBrains Mono',monospace;">($${Number(c.total || 0).toFixed(0)})</span>
+      </button>
+    `;
+  };
+
+  return `
+    <div class="profit-stage-filter-bar no-print-in-report" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span style="font-size:11.5px; font-weight:900; color:var(--gold-readable); text-transform:uppercase;">
+          <i class="fas fa-filter"></i> Cruzar Categorías en Informe Financiero (${totalUniqueCats} en período):
+        </span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn ${isAll ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportFinancialCategoriesPreset('todas')">Todas (${totalUniqueCats})</button>
+          <button type="button" class="btn ${isOnlyIng ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportFinancialCategoriesPreset('solo_ingresos')">Solo Ingresos (${ingList.length})</button>
+          <button type="button" class="btn ${isOnlyEgr ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportFinancialCategoriesPreset('solo_egresos')">Solo Egresos (${egrList.length})</button>
+          <button type="button" class="btn ${isNone ? "btn--danger" : "btn--ghost"} btn--xs" onclick="setReportFinancialCategoriesPreset('ninguna')">Limpiar Selección</button>
+        </div>
+      </div>
+      ${ingList.length ? `
+        <div style="margin-top:8px;">
+          <div style="font-size:10px; font-weight:900; color:#4ade80; text-transform:uppercase; margin-bottom:4px;">Categorías de Ingresos</div>
+          <div class="profit-stage-chips-row">${ingList.map((c) => renderChip(c, "ing")).join("")}</div>
+        </div>
+      ` : ""}
+      ${egrList.length ? `
+        <div style="margin-top:8px;">
+          <div style="font-size:10px; font-weight:900; color:#fca5a5; text-transform:uppercase; margin-bottom:4px;">Categorías de Egresos / Costos</div>
+          <div class="profit-stage-chips-row">${egrList.map((c) => renderChip(c, "egr")).join("")}</div>
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
 
 function getOrderProfitStageKey(order) {
   const est = String((order && order.estado_actual) || "").toLowerCase().trim();
@@ -33044,7 +34103,7 @@ function getAttendanceSicsCode(rec) {
 
 function buildExecutiveReportsModel() {
   ensureReportDefaultPeriod();
-  const tasaBcv = Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const tasaBcv = getActiveWorkshopRate();
   const periodText = reportDateFrom || reportDateTo
     ? `${reportDateFrom ? formatDateHuman(reportDateFrom, false) : "Inicio"} al ${reportDateTo ? formatDateHuman(reportDateTo, false) : "Hoy"}`
     : "Todo el Historial";
@@ -33125,6 +34184,24 @@ function buildExecutiveReportsModel() {
   };
   const ingresosByCat = groupByCat(ingresosOpMovs);
   const egresosByCat = groupByCat(egresosOpMovs);
+
+  // Filtro multi-categoría exclusivo del Informe Financiero (por defecto todas activas)
+  const finCategoriesFiltered = reportFinancialSelectedCategories !== null;
+  const finIngresosByCat = finCategoriesFiltered
+    ? ingresosByCat.filter((c) => isFinancialReportCategorySelected(c.categoria))
+    : ingresosByCat;
+  const finEgresosByCat = finCategoriesFiltered
+    ? egresosByCat.filter((c) => isFinancialReportCategorySelected(c.categoria))
+    : egresosByCat;
+  const finTotalIngresos = Number(finIngresosByCat.reduce((a, c) => a + (Number(c.total) || 0), 0).toFixed(2));
+  const finTotalEgresos = Number(finEgresosByCat.reduce((a, c) => a + (Number(c.total) || 0), 0).toFixed(2));
+  const finFlujoNeto = Number((finTotalIngresos - finTotalEgresos).toFixed(2));
+  const finSelectedCount = Array.isArray(reportFinancialSelectedCategories) ? reportFinancialSelectedCategories.length : (new Set(ingresosByCat.map((c) => c.categoria).concat(egresosByCat.map((c) => c.categoria))).size);
+  const finCategoriesSummaryLabel = !finCategoriesFiltered
+    ? "Todas las categorías"
+    : (finSelectedCount === 0
+        ? "Ninguna categoría seleccionada"
+        : `${finSelectedCount} categoría(s): ${reportFinancialSelectedCategories.slice(0, 5).join(", ")}${reportFinancialSelectedCategories.length > 5 ? "…" : ""}`);
 
   // Saldos líquidos reales globales + CxC + CxP
   const balances = getBalancesPorCuenta();
@@ -33265,6 +34342,15 @@ function buildExecutiveReportsModel() {
     margenNetoCajaPct,
     ingresosByCat,
     egresosByCat,
+    finAllIngresosByCat: ingresosByCat,
+    finAllEgresosByCat: egresosByCat,
+    finIngresosByCat,
+    finEgresosByCat,
+    finTotalIngresos,
+    finTotalEgresos,
+    finFlujoNeto,
+    finCategoriesFiltered,
+    finCategoriesSummaryLabel,
     balances,
     cxcOrders,
     cxcManuales,
@@ -33630,21 +34716,28 @@ function renderReportsCenterScreen() {
   } else if (activeReportTab === "financiero") {
     const patrimonio = Number((m.balances.totalLiquido + m.totalCxC - m.totalCxP).toFixed(2));
     bodyHtml = `
+      ${renderFinancialCategoryFilterBarHtml(m)}
+      ${m.finCategoriesFiltered ? `
+        <div style="background:rgba(245,223,0,0.08); border:1px solid rgba(245,223,0,0.35); border-radius:10px; padding:8px 12px; margin-bottom:12px; font-size:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <span><i class="fas fa-filter" style="color:var(--renacer-gold);"></i> <strong>Cruce Filtrado:</strong> ${escapeHtml(m.finCategoriesSummaryLabel)} · <strong>Flujo Neto Cruce: <span style="color:${m.finFlujoNeto >= 0 ? "#4ade80" : "#f87171"};">${m.finFlujoNeto >= 0 ? "+" : "-"}$${Math.abs(m.finFlujoNeto).toFixed(2)}</span></strong></span>
+          <button type="button" class="btn btn--ghost btn--xs no-print-in-report" onclick="setReportFinancialCategoriesPreset('todas')">Ver Todas</button>
+        </div>
+      ` : ""}
       <div class="kpi-strip" style="margin-bottom:14px;">
         <div class="kpi-card">
-          <span class="kpi-label">Ingresos Operativos</span>
-          <div class="kpi-value" style="color:#16a34a;">+$${m.totalIngresosOp.toFixed(2)}</div>
+          <span class="kpi-label">${m.finCategoriesFiltered ? "Ingresos (Categorías Marcadas)" : "Ingresos Operativos"}</span>
+          <div class="kpi-value" style="color:#16a34a;">+$${m.finTotalIngresos.toFixed(2)}</div>
           <span class="kpi-sub">Sin saldos iniciales ni transferencias</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Egresos Operativos</span>
-          <div class="kpi-value" style="color:#dc2626;">-$${m.totalEgresosOp.toFixed(2)}</div>
-          <span class="kpi-sub">Gastos, nómina, outsourcing, adelantos</span>
+          <span class="kpi-label">${m.finCategoriesFiltered ? "Egresos (Categorías Marcadas)" : "Egresos Operativos"}</span>
+          <div class="kpi-value" style="color:#dc2626;">-$${m.finTotalEgresos.toFixed(2)}</div>
+          <span class="kpi-sub">Gastos, nómina, outsourcing, garantías</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Disponibilidad Líquida Real</span>
-          <div class="kpi-value" style="color:var(--gold-readable);">$${m.balances.totalLiquido.toFixed(2)}</div>
-          <span class="kpi-sub">Saldos iniciales período: +$${m.totalSaldosIniciales.toFixed(2)}</span>
+          <span class="kpi-label">${m.finCategoriesFiltered ? "Balance Neto del Cruce" : "Disponibilidad Líquida Real"}</span>
+          <div class="kpi-value" style="color:${m.finCategoriesFiltered ? (m.finFlujoNeto >= 0 ? "#16a34a" : "#dc2626") : "var(--gold-readable)"};">${m.finCategoriesFiltered ? `${m.finFlujoNeto >= 0 ? "+" : "-"}$${Math.abs(m.finFlujoNeto).toFixed(2)}` : `$${m.balances.totalLiquido.toFixed(2)}`}</div>
+          <span class="kpi-sub">${m.finCategoriesFiltered ? `Caja global real: $${m.balances.totalLiquido.toFixed(2)}` : `Saldos iniciales período: +$${m.totalSaldosIniciales.toFixed(2)}`}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Posición Neta (Caja + CxC − CxP)</span>
@@ -33659,10 +34752,11 @@ function renderReportsCenterScreen() {
           <table class="renacer-table">
             <thead><tr><th>Categoría</th><th style="text-align:right;">Movs</th><th style="text-align:right;">Monto ($)</th></tr></thead>
             <tbody>
-              ${m.ingresosByCat.length ? m.ingresosByCat.map((c) => `
+              ${m.finIngresosByCat.length ? m.finIngresosByCat.map((c) => `
                 <tr><td>${escapeHtml(c.categoria)}</td><td style="text-align:right;">${c.count}</td><td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800; color:#16a34a;">+$${c.total.toFixed(2)}</td></tr>
-              `).join("") : `<tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Sin ingresos operativos en el período.</td></tr>`}
+              `).join("") : `<tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Sin ingresos operativos en las categorías seleccionadas.</td></tr>`}
             </tbody>
+            ${m.finIngresosByCat.length ? `<tfoot><tr style="font-weight:900;"><td>TOTAL INGRESOS</td><td style="text-align:right;">${m.finIngresosByCat.reduce((a, c) => a + c.count, 0)}</td><td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#16a34a;">+$${m.finTotalIngresos.toFixed(2)}</td></tr></tfoot>` : ""}
           </table>
         </div>
         <div style="background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:14px; padding:14px;">
@@ -33670,10 +34764,11 @@ function renderReportsCenterScreen() {
           <table class="renacer-table">
             <thead><tr><th>Categoría</th><th style="text-align:right;">Movs</th><th style="text-align:right;">Monto ($)</th></tr></thead>
             <tbody>
-              ${m.egresosByCat.length ? m.egresosByCat.map((c) => `
+              ${m.finEgresosByCat.length ? m.finEgresosByCat.map((c) => `
                 <tr><td>${escapeHtml(c.categoria)}</td><td style="text-align:right;">${c.count}</td><td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800; color:#dc2626;">-$${c.total.toFixed(2)}</td></tr>
-              `).join("") : `<tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Sin egresos operativos en el período.</td></tr>`}
+              `).join("") : `<tr><td colspan="3" style="text-align:center; color:var(--text-muted);">Sin egresos operativos en las categorías seleccionadas.</td></tr>`}
             </tbody>
+            ${m.finEgresosByCat.length ? `<tfoot><tr style="font-weight:900;"><td>TOTAL EGRESOS</td><td style="text-align:right;">${m.finEgresosByCat.reduce((a, c) => a + c.count, 0)}</td><td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#dc2626;">-$${m.finTotalEgresos.toFixed(2)}</td></tr></tfoot>` : ""}
           </table>
         </div>
       </div>
@@ -34009,7 +35104,7 @@ function renderReportsCenterScreen() {
             </span>
             <h2 style="font-size:20px; font-weight:900; margin-top:2px;">Reportes Financieros, Rentabilidad, Ventas y Nómina</h2>
             <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">
-              Período activo: <strong>${escapeHtml(m.periodText)}</strong> · Tasa BCV €: <strong>Bs. ${m.tasaBcv.toFixed(2)}</strong>
+              Período activo: <strong>${escapeHtml(m.periodText)}</strong> · ${isManualWorkshopRateActive() ? "Tasa Taller (Manual)" : "Tasa BCV €"}: <strong>Bs. ${m.tasaBcv.toFixed(2)}</strong>
             </p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -34103,11 +35198,11 @@ function printActiveExecutiveReport() {
     <div class="hdr">
       <div>
         <h1>RECTIFICADORA RENACER (JOB 8:7)</h1>
-        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}</small>
+        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}${activeReportTab === "financiero" && m.finCategoriesFiltered ? ` · ${escapeHtml(m.finCategoriesSummaryLabel)}` : ""}</small>
       </div>
       <div style="text-align:right;font-size:11px;">
         <div><strong>Emitido:</strong> ${new Date().toLocaleString("es-VE")}</div>
-        <div><strong>Tasa BCV €:</strong> Bs. ${m.tasaBcv.toFixed(2)}</div>
+        <div><strong>${isManualWorkshopRateActive() ? "Tasa Taller (Manual)" : "Tasa BCV €"}:</strong> Bs. ${m.tasaBcv.toFixed(2)}</div>
       </div>
     </div>
     ${area.innerHTML}
@@ -34188,10 +35283,10 @@ function exportActiveExecutiveReportCsv() {
     }
   } else if (activeReportTab === "financiero") {
     rows.push(["Seccion", "Categoria_o_Cuenta", "Cantidad_Movs", "Monto_USD"]);
-    m.ingresosByCat.forEach((c) => rows.push(["Ingreso Operativo", c.categoria, c.count, c.total.toFixed(2)]));
-    m.egresosByCat.forEach((c) => rows.push(["Egreso Operativo", c.categoria, c.count, (-c.total).toFixed(2)]));
+    m.finIngresosByCat.forEach((c) => rows.push(["Ingreso Operativo", c.categoria, c.count, c.total.toFixed(2)]));
+    m.finEgresosByCat.forEach((c) => rows.push(["Egreso Operativo", c.categoria, c.count, (-c.total).toFixed(2)]));
     (m.balances.accounts || []).forEach((a) => rows.push(["Saldo Actual Cuenta", `${a.nombre} (${a.moneda})`, "", Number(m.balances.balances[a.id] || 0).toFixed(2)]));
-    rows.push(["Resumen", "Flujo Neto Operativo", "", m.flujoNetoOp.toFixed(2)]);
+    rows.push(["Resumen", m.finCategoriesFiltered ? "Flujo Neto Cruce Seleccionado" : "Flujo Neto Operativo", "", m.finFlujoNeto.toFixed(2)]);
     rows.push(["Resumen", "Cuentas por Cobrar", m.cxcOrders.length, m.totalCxC.toFixed(2)]);
     rows.push(["Resumen", "Cuentas por Pagar", m.cxpActivas.length, (-m.totalCxP).toFixed(2)]);
   } else if (activeReportTab === "costos") {
