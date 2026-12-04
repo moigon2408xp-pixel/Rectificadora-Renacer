@@ -321,7 +321,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.03.v52.9";
+const CURRENT_APP_VERSION = "2026.12.03.v52.9.1";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -6532,7 +6532,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v52.9 · Motor listo";
+      st.textContent = "v52.9.1 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -13838,27 +13838,27 @@ function openWarrantyManageModal(orderId) {
           </div>
           <div style="font-size:12px; margin-top:4px;"><strong>Motivo del reclamo:</strong> ${escapeHtml(order.motivo_garantia || "Sin detalle")}</div>
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px; margin-top:10px;">
-            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+            <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">TOTAL FACTURA</div>
               <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900;">$${totalOrd.toFixed(2)}</div>
             </div>
-            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+            <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">ABONADO REAL</div>
               <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#4ade80;">$${abonadoOrd.toFixed(2)}</div>
             </div>
-            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+            <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">AJUSTE CLIENTE</div>
               <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#fbbf24;">-$${ajusteCli.toFixed(2)}</div>
             </div>
-            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+            <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">RESTO CLIENTE</div>
-              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:${saldoOrd > 0 ? "#fca5a5" : "#4ade80"};">$${saldoOrd.toFixed(2)}</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:${saldoOrd > 0 ? "#ef4444" : "#22c55e"};">$${saldoOrd.toFixed(2)}</div>
             </div>
-            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+            <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">GASTO TALLER</div>
-              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#f87171;">$${gastoTaller.toFixed(2)}</div>
+              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#ef4444;">$${gastoTaller.toFixed(2)}</div>
             </div>
-            <div style="background:rgba(15,23,42,0.55); border-radius:9px; padding:7px 9px;">
+            <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">DESC. PERSONAL</div>
               <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#38bdf8;">$${totalDescPers.toFixed(2)}</div>
             </div>
@@ -27595,13 +27595,18 @@ function renderFinancesLedgerScreen() {
           const isIngreso = m.tipo === "ingreso";
           const isTrf = isTransferMovement(m);
           const isInitBal = isInitialBalanceMovement(m);
+          const isGarPayroll = isPayrollWarrantyDeductionMovement(m);
           const movId = String(m.id_mov || m.id_movimiento || "");
           const movPhotos = getMovementPhotos(m);
           const photoBtnHtml = movPhotos.length
             ? `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${String(movPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Comprobante ${escapeHtml(movId)}', ${JSON.stringify(movPhotos).replace(/"/g, "&quot;")}, 0)" title="Ver ${movPhotos.length} foto(s) soporte"><i class="fas fa-camera"></i>${movPhotos.length > 1 ? ` <span style="font-size:10px; font-weight:900; color:#38bdf8;">${movPhotos.length}</span>` : ""}</button>`
             : "";
 
-          const typeBadgeHtml = isTrf
+          const typeBadgeHtml = isGarPayroll
+            ? `<span class="state-badge state-badge--wait" title="Descuento por garantía cargado a nómina del personal (sin salida de caja)">
+                 <i class="fas fa-user-minus"></i> DESC. GARANTÍA
+               </span>`
+            : isTrf
             ? `<span class="state-badge state-badge--transfer">
                  <i class="fas fa-right-left"></i> ${isIngreso ? "TRF ENTRADA" : "TRF SALIDA"}
                </span>`
@@ -27613,7 +27618,10 @@ function renderFinancesLedgerScreen() {
                  <i class="fas ${isIngreso ? "fa-arrow-up" : "fa-arrow-down"}"></i> ${isIngreso ? "INGRESO" : "EGRESO"}
                </span>`;
 
-          const amountColor = isTrf || isInitBal ? "#0284c7" : (isIngreso ? "#16a34a" : "#dc2626");
+          const amountColor = isGarPayroll ? "#d97706" : (isTrf || isInitBal ? "#0284c7" : (isIngreso ? "#16a34a" : "#dc2626"));
+          const accountBadgeHtml = isGarPayroll
+            ? `<span class="bank-badge" style="background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);"><i class="fas fa-id-badge"></i> Descuento Nómina</span>`
+            : `<span class="bank-badge ${bObj.badgeCls}"><i class="fas ${bObj.icono}"></i> ${escapeHtml(bObj.nombre)}</span>`;
 
           return `
             <tr>
@@ -27633,11 +27641,7 @@ function renderFinancesLedgerScreen() {
                   }
                 </div>
               </td>
-              <td>
-                <span class="bank-badge ${bObj.badgeCls}">
-                  <i class="fas ${bObj.icono}"></i> ${escapeHtml(bObj.nombre)}
-                </span>
-              </td>
+              <td>${accountBadgeHtml}</td>
               <td style="font-family:'JetBrains Mono',monospace; font-size:15px; font-weight:900; color:${amountColor}; white-space:nowrap;">
                 ${isIngreso ? "+" : "-"}$${Number(m.monto).toFixed(2)}
               </td>
