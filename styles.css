@@ -977,9 +977,23 @@ body {
   box-shadow: var(--shadow-md);
 }
 
-.renacer-order-card.priority-high {
+.renacer-order-card.priority-high,
+.renacer-order-card.qc-returned-card {
   border: 2px solid #ef4444;
-  box-shadow: 0 8px 26px rgba(239, 68, 68, 0.16);
+  box-shadow: 0 8px 26px rgba(239, 68, 68, 0.18);
+}
+
+.renacer-order-card.priority-green {
+  border: 2px solid #22c55e;
+  box-shadow: 0 8px 26px rgba(34, 197, 94, 0.2);
+}
+
+.renacer-order-card.warranty-active-card {
+  border: 3px solid transparent;
+  background:
+    linear-gradient(var(--bg-card), var(--bg-card)) padding-box,
+    repeating-linear-gradient(135deg, #ef4444 0 10px, #ffffff 10px 20px) border-box;
+  box-shadow: 0 0 26px rgba(239, 68, 68, 0.42);
 }
 
 /* Cabecera Fotográfica Estilo Telegram */
@@ -1031,13 +1045,13 @@ body {
 }
 
 .priority-fire-badge {
-  background: linear-gradient(135deg, #ef4444, #b91c1c);
+  background: linear-gradient(135deg, #22c55e, #15803d);
   color: #ffffff;
   font-size: 11px;
   font-weight: 900;
   padding: 5px 10px;
   border-radius: 999px;
-  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.5);
+  box-shadow: 0 4px 12px rgba(34, 197, 94, 0.48);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2350,9 +2364,28 @@ body {
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06);
 }
 
-.order-clean-card.priority-high {
-  border-color: #ef4444;
+.order-clean-card.priority-high,
+.order-clean-card.qc-returned-card {
+  border: 2px solid #ef4444;
   box-shadow: 0 0 20px rgba(239, 68, 68, 0.25);
+}
+
+.order-clean-card.priority-green {
+  border: 2px solid #22c55e;
+  box-shadow: 0 0 20px rgba(34, 197, 94, 0.24);
+}
+
+.order-clean-card.warranty-active-card {
+  border: 3px solid transparent !important;
+  background:
+    linear-gradient(#131f44, #131f44) padding-box,
+    repeating-linear-gradient(135deg, #ef4444 0 10px, #ffffff 10px 20px) border-box !important;
+  box-shadow: 0 0 26px rgba(239, 68, 68, 0.45) !important;
+}
+[data-theme="light"] .order-clean-card.warranty-active-card {
+  background:
+    linear-gradient(#ffffff, #ffffff) padding-box,
+    repeating-linear-gradient(135deg, #ef4444 0 10px, #ffffff 10px 20px) border-box !important;
 }
 
 .order-clean-header {
@@ -3911,10 +3944,11 @@ body {
 .renacer-filter-pill-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 20px;
-  overflow-x: auto;
-  padding-bottom: 6px;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 16px;
+  overflow-x: visible;
+  padding-bottom: 2px;
 }
 
 .renacer-filter-pill-bar::-webkit-scrollbar {
@@ -8051,6 +8085,172 @@ html[data-theme="light"] .worker-inline-photo-chip {
   background: #fefce8;
   border-color: #eab308;
   color: #182254;
+}
+
+/* ==================== v52.9: TASA MANUAL PRINCIPAL + BCV APILADO + GARANTÍA ACTIVA RAYADA ==================== */
+.currency-rate-box--stacked {
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  gap: 2px !important;
+  padding: 5px 11px !important;
+}
+.currency-rate-stack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  line-height: 1.2;
+}
+.currency-rate-value--sm {
+  font-size: 12.5px !important;
+}
+.currency-rate-box--manual {
+  background: rgba(245, 223, 0, 0.14) !important;
+  border: 1.5px solid rgba(245, 223, 0, 0.7) !important;
+  box-shadow: 0 0 12px rgba(245, 223, 0, 0.16);
+}
+[data-theme="light"] .currency-rates-banner .currency-rate-box--manual {
+  background: #fef9c3 !important;
+  border: 1.5px solid #ca8a04 !important;
+}
+[data-theme="light"] .currency-rates-banner .currency-rate-box--manual .currency-rate-label {
+  color: #854d0e !important;
+}
+[data-theme="light"] .currency-rates-banner .currency-rate-box--manual .currency-rate-value {
+  color: #182254 !important;
+}
+
+.warranty-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #ffffff;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(135deg, #dc2626, #991b1b) padding-box,
+    repeating-linear-gradient(135deg, #ef4444 0 6px, #ffffff 6px 12px) border-box;
+  box-shadow: 0 3px 12px rgba(239, 68, 68, 0.5);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.warranty-card-alert-box {
+  background: rgba(220, 38, 38, 0.14);
+  border: 1.5px solid rgba(239, 68, 68, 0.6);
+  border-left: 6px solid transparent;
+  background-image:
+    linear-gradient(rgba(127, 29, 29, 0.35), rgba(127, 29, 29, 0.22)),
+    repeating-linear-gradient(180deg, #ef4444 0 7px, #ffffff 7px 14px);
+  background-origin: padding-box, border-box;
+  background-clip: padding-box, border-box;
+  color: #fecaca;
+  padding: 9px 12px;
+  border-radius: 10px;
+}
+[data-theme="light"] .warranty-card-alert-box {
+  background-image:
+    linear-gradient(#fef2f2, #fee2e2),
+    repeating-linear-gradient(180deg, #ef4444 0 7px, #ffffff 7px 14px);
+  color: #991b1b;
+}
+
+.pipeline-warranty-alert-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 900;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  margin-left: 6px;
+}
+.pipeline-warranty-alert-btn.is-idle {
+  border: 1.5px dashed var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-muted);
+}
+.pipeline-warranty-alert-btn.is-idle .warranty-alert-count {
+  background: rgba(148, 163, 184, 0.25);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 900;
+}
+.pipeline-warranty-alert-btn.is-hot {
+  border: 2.5px solid transparent;
+  background:
+    linear-gradient(135deg, #dc2626, #991b1b) padding-box,
+    repeating-linear-gradient(135deg, #ef4444 0 7px, #ffffff 7px 14px) border-box;
+  color: #ffffff !important;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.55);
+}
+.pipeline-warranty-alert-btn.is-hot:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 22px rgba(239, 68, 68, 0.78);
+}
+.pipeline-warranty-alert-btn.is-hot .warranty-alert-count {
+  background: #ffffff;
+  color: #b91c1c;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11.5px;
+  font-weight: 900;
+}
+.pipeline-warranty-alert-btn.is-active {
+  outline: 2.5px solid var(--renacer-gold);
+  outline-offset: 2px;
+}
+
+.pipeline-warranty-active-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 2.5px solid transparent;
+  background:
+    linear-gradient(90deg, rgba(185, 28, 28, 0.92), rgba(127, 29, 29, 0.94)) padding-box,
+    repeating-linear-gradient(135deg, #ef4444 0 10px, #ffffff 10px 20px) border-box;
+  color: #ffffff;
+  font-size: 12px;
+  box-shadow: 0 4px 18px rgba(239, 68, 68, 0.35);
+}
+
+.sidebar-backup-json-btn {
+  width: 100%;
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px dashed rgba(245, 223, 0, 0.45);
+  background: rgba(245, 223, 0, 0.08);
+  color: #fde047;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.sidebar-backup-json-btn:hover {
+  background: rgba(245, 223, 0, 0.18);
+}
+[data-theme="light"] .sidebar-backup-json-btn {
+  color: #182254;
+  border-color: rgba(24, 34, 84, 0.35);
+  background: rgba(24, 34, 84, 0.06);
 }
 
 
