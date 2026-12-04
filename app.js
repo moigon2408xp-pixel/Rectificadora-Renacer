@@ -11755,7 +11755,7 @@ function renderPipelineScreen(forcedState) {
           <i class="fas fa-triangle-exclamation"></i>
           <strong>PRIORIDAD MÁXIMA — GARANTÍAS ACTIVAS (${filteredOrders.length}):</strong> Mostrando todas las piezas con protocolo de garantía abierto.
         </span>
-        <button type="button" class="btn btn--ghost btn--xs" onclick="togglePipelineActiveWarrantiesFilter()" style="border-color:rgba(255,255,255,0.45); color:#fff;">
+        <button type="button" class="btn btn--xs pipeline-warranty-clear-btn" onclick="togglePipelineActiveWarrantiesFilter()">
           <i class="fas fa-times"></i> Quitar Filtro Garantías
         </button>
       </div>
@@ -11815,7 +11815,22 @@ function renderOrdersCompactTable(orders) {
       const subtasks = db.subtareas.filter((s) => s.orden_id === o.id_orden);
       const assignedTechs = [...new Set(subtasks.map((s) => s.nombre_tecnico).filter(Boolean))].join(", ") || "Sin asignar";
 
-      let statusBadge = `<span class="state-badge">${o.estado_actual.replace(/_/g, " ")}</span>`;
+      const compactStageMap = {
+        recepcion: { label: "1. Recepción", cls: "state-badge--recep", icon: "fa-clipboard-check" },
+        diagnostico_presupuesto: { label: "1. Recepción", cls: "state-badge--recep", icon: "fa-clipboard-check" },
+        diagnostico: { label: "2. Diagnóstico", cls: "state-badge--diag", icon: "fa-stethoscope" },
+        aprobacion: { label: "3. Aprobación", cls: "state-badge--wait", icon: "fa-hand-holding-usd" },
+        esperando_aprobacion_abono: { label: "3. Aprobación", cls: "state-badge--wait", icon: "fa-hand-holding-usd" },
+        servicio: { label: "4. Servicio", cls: "state-badge--exec", icon: "fa-tools" },
+        asignacion_ejecucion: { label: "4. Servicio", cls: "state-badge--exec", icon: "fa-tools" },
+        terminado: { label: "4. Servicio (Listo)", cls: "state-badge--term", icon: "fa-flag-checkered" },
+        calidad: { label: "5. Calidad", cls: "state-badge--qc", icon: "fa-shield-alt" },
+        control_calidad: { label: "5. Calidad", cls: "state-badge--qc", icon: "fa-shield-alt" }
+      };
+      const cst = compactStageMap[o.estado_actual];
+      let statusBadge = cst
+        ? `<span class="state-badge ${cst.cls}"><i class="fas ${cst.icon}"></i> ${cst.label}</span>`
+        : `<span class="state-badge">${o.estado_actual.replace(/_/g, " ")}</span>`;
       if (isInDelivery) {
         statusBadge = `<span class="state-badge state-badge--done"><i class="fas fa-truck"></i> 6. En Entrega</span>`;
       } else if (isArchivado) {
@@ -11825,21 +11840,21 @@ function renderOrdersCompactTable(orders) {
           ? `<span class="warranty-badge ${daysLeft > 0 ? "warranty-badge--valid" : "warranty-badge--expired"}"><i class="fas fa-shield-alt"></i> ${daysLeft > 0 ? `${daysLeft}d garantía` : "Garantía exp."}</span>`
           : `<span class="state-badge state-badge--archive"><i class="fas fa-box-archive"></i> Archivada</span>`;
       } else if (isAnulado) {
-        statusBadge = `<span class="state-badge" style="background:rgba(239,68,68,0.2); color:#ef4444; border-color:#ef4444;">ANULADA</span>`;
+        statusBadge = `<span class="state-badge state-badge--danger"><i class="fas fa-ban"></i> ANULADA</span>`;
       }
 
       return `
         <tr>
           <td>
-            <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:14px; color:var(--renacer-gold);">
+            <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:14px; color:var(--gold-readable);">
               TROQUEL #${o.codigo_troquel}
             </div>
             <div style="font-size:11px; color:var(--text-muted);">
-              Ent: ${formatDateHuman(o.fecha_ingreso, false)}${getOrderExitDateIso(o) ? ` · <span style="color:#22c55e; font-weight:700;">Sal: ${formatDateHuman(getOrderExitDateIso(o), false)}</span>` : ""}
+              Ent: ${formatDateHuman(o.fecha_ingreso, false)}${getOrderExitDateIso(o) ? ` · <span style="color:#16a34a; font-weight:700;">Sal: ${formatDateHuman(getOrderExitDateIso(o), false)}</span>` : ""}
             </div>
           </td>
           <td>
-            <div style="font-weight:800;">${o.nombre_cliente}</div>
+            <div style="font-weight:800; color:var(--text-main);">${o.nombre_cliente}</div>
             <div style="font-size:11.5px; color:var(--text-muted);">${o.telefono_cliente}</div>
           </td>
           <td>
@@ -11847,21 +11862,21 @@ function renderOrdersCompactTable(orders) {
             <div style="font-size:11px; color:var(--text-muted);">${o.datos_motor.tipo_pieza}</div>
           </td>
           <td>
-            <div style="font-size:12px; color:#cbd5e1;">${assignedTechs}</div>
+            <div style="font-size:12px; font-weight:600; color:var(--text-secondary);">${assignedTechs}</div>
           </td>
-          <td>${statusBadge}</td>
+          <td>${o.garantia_activa ? `<span class="warranty-active-pill" style="margin-bottom:4px;"><i class="fas fa-shield-halved"></i> Garantía Activa</span> ` : ""}${statusBadge}</td>
           <td>
             ${
               currentUser && currentUser.rol === "recepcion"
-                ? `<span class="state-badge" style="${o.saldo_pendiente > 0 ? 'background:rgba(234,179,8,0.2); color:#eab308; border-color:#eab308;' : 'background:rgba(34,197,94,0.2); color:#22c55e; border-color:#22c55e;'} font-weight:800;">
+                ? `<span class="state-badge" style="${o.saldo_pendiente > 0 ? 'background:rgba(234,179,8,0.2); color:#b45309; border-color:#eab308;' : 'background:rgba(34,197,94,0.2); color:#15803d; border-color:#22c55e;'} font-weight:800;">
                     ${o.saldo_pendiente > 0 ? "Pendiente" : "Saldada"}
                   </span>`
                 : `
                   <div style="font-family:'JetBrains Mono',monospace; font-weight:800;">$${Number(o.monto_total).toFixed(2)}</div>
                   ${
                     o.saldo_pendiente > 0
-                      ? `<div style="font-size:11.5px; color:#ef4444; font-weight:800;">Resta: $${Number(o.saldo_pendiente).toFixed(2)}</div>`
-                      : `<div style="font-size:11px; color:#22c55e;">Saldada</div>`
+                      ? `<div style="font-size:11.5px; color:#dc2626; font-weight:800;">Resta: $${Number(o.saldo_pendiente).toFixed(2)}</div>`
+                      : `<div style="font-size:11px; color:#16a34a; font-weight:700;">Saldada</div>`
                   }
                 `
             }
@@ -11870,7 +11885,7 @@ function renderOrdersCompactTable(orders) {
             <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
               ${
                 canManage && !isArchivado && !isAnulado
-                  ? `<button type="button" class="btn btn--ghost btn--xs" style="color:var(--renacer-gold);" onclick="openEditCompleteOrderModal('${o.id_orden}')" title="Modificar Orden Completa">
+                  ? `<button type="button" class="btn btn--ghost btn--xs" style="color:var(--gold-readable);" onclick="openEditCompleteOrderModal('${o.id_orden}')" title="Modificar Orden Completa">
                       <i class="fas fa-edit"></i>
                     </button>`
                   : ""
@@ -12386,7 +12401,7 @@ function renderOrderCardTelegramStyle(order) {
                   ${warrantyAjusteUsd > 0 ? `<span style="background:rgba(245,158,11,0.2); padding:2px 6px; border-radius:6px;">Ajuste Cliente: -$${warrantyAjusteUsd.toFixed(2)}</span>` : ""}
                   ${warrantyGastoTallerUsd > 0 ? `<span style="background:rgba(239,68,68,0.22); padding:2px 6px; border-radius:6px;">Gasto Taller: $${warrantyGastoTallerUsd.toFixed(2)}</span>` : ""}
                   ${warrantyStaffDedUsd > 0 ? `<span style="background:rgba(56,189,248,0.2); padding:2px 6px; border-radius:6px;">Desc. Personal: $${warrantyStaffDedUsd.toFixed(2)}</span>` : ""}
-                  ${(Array.isArray(order.garantia_fotos) && order.garantia_fotos.length > 0) ? `<span style="background:rgba(255,255,255,0.14); padding:2px 6px; border-radius:6px;"><i class="fas fa-camera"></i> ${order.garantia_fotos.length} foto(s)</span>` : ""}
+                  ${(Array.isArray(order.garantia_fotos) && order.garantia_fotos.length > 0) ? `<span style="background:rgba(100,116,139,0.18); padding:2px 6px; border-radius:6px;"><i class="fas fa-camera"></i> ${order.garantia_fotos.length} foto(s)</span>` : ""}
                 </div>
               ` : ""}
             </div>`
@@ -13844,30 +13859,30 @@ function openWarrantyManageModal(orderId) {
             </div>
             <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">ABONADO REAL</div>
-              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#4ade80;">$${abonadoOrd.toFixed(2)}</div>
+              <div class="warranty-kpi-val--green" style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900;">$${abonadoOrd.toFixed(2)}</div>
             </div>
             <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">AJUSTE CLIENTE</div>
-              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#fbbf24;">-$${ajusteCli.toFixed(2)}</div>
+              <div class="warranty-kpi-val--amber" style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900;">-$${ajusteCli.toFixed(2)}</div>
             </div>
             <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">RESTO CLIENTE</div>
-              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:${saldoOrd > 0 ? "#ef4444" : "#22c55e"};">$${saldoOrd.toFixed(2)}</div>
+              <div class="${saldoOrd > 0 ? "warranty-kpi-val--red" : "warranty-kpi-val--green"}" style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900;">$${saldoOrd.toFixed(2)}</div>
             </div>
             <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">GASTO TALLER</div>
-              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#ef4444;">$${gastoTaller.toFixed(2)}</div>
+              <div class="warranty-kpi-val--red" style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900;">$${gastoTaller.toFixed(2)}</div>
             </div>
             <div class="warranty-summary-kpi-tile">
               <div style="font-size:10px; opacity:0.8;">DESC. PERSONAL</div>
-              <div style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900; color:#38bdf8;">$${totalDescPers.toFixed(2)}</div>
+              <div class="warranty-kpi-val--blue" style="font-family:'JetBrains Mono',monospace; font-size:14px; font-weight:900;">$${totalDescPers.toFixed(2)}</div>
             </div>
           </div>
         </div>
 
         <!-- 1. Ajuste / Descuento al Saldo del Cliente -->
         <div class="form-section-box" style="border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.05);">
-          <div class="form-section-title" style="color:#f59e0b;">
+          <div class="form-section-title" style="color:var(--gold-readable);">
             <i class="fas fa-scale-balanced"></i> 1. Ajuste / Compensación al Saldo del Cliente (Sin falsear pagos)
           </div>
           <p style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; line-height:1.4;">
@@ -13877,7 +13892,7 @@ function openWarrantyManageModal(orderId) {
             <div class="form-field" style="margin:0;">
               <label>Monto a descontar del saldo ($ USD)</label>
               <input type="number" step="0.01" min="0.01" max="${saldoOrd.toFixed(2)}" id="war-cli-adj-amt" placeholder="Ej: 30.00" oninput="const v=Math.max(0,Number(this.value)||0); const el=document.getElementById('war-cli-adj-preview'); if(el) el.textContent='Nuevo saldo cliente: $'+Math.max(0,(${saldoOrd}-v)).toFixed(2);" />
-              <div id="war-cli-adj-preview" style="font-size:11px; color:#fbbf24; font-weight:800; margin-top:4px;">Saldo actual: $${saldoOrd.toFixed(2)}</div>
+              <div id="war-cli-adj-preview" style="font-size:11px; color:var(--gold-readable); font-weight:800; margin-top:4px;">Saldo actual: $${saldoOrd.toFixed(2)}</div>
             </div>
             <div class="form-field" style="margin:0;">
               <label>Motivo del ajuste al cliente</label>
@@ -13893,7 +13908,7 @@ function openWarrantyManageModal(orderId) {
 
         <!-- 2. Gasto Monetario Real del Taller vinculado a la Orden -->
         <div class="form-section-box" style="border-color:rgba(239,68,68,0.45); background:rgba(239,68,68,0.05);">
-          <div class="form-section-title" style="color:#f87171;">
+          <div class="form-section-title warranty-kpi-val--red">
             <i class="fas fa-receipt"></i> 2. Registrar Gasto Monetario del Taller (Repuestos / Reposición vinculado a #${escapeHtml(order.codigo_troquel)})
           </div>
           <div class="form-grid-3">
@@ -13923,7 +13938,7 @@ function openWarrantyManageModal(orderId) {
 
         <!-- 3. Descuento Dedocrático a Trabajador o Outsourcing -->
         <div class="form-section-box" style="border-color:rgba(56,189,248,0.45); background:rgba(56,189,248,0.05);">
-          <div class="form-section-title" style="color:#38bdf8;">
+          <div class="form-section-title warranty-kpi-val--blue">
             <i class="fas fa-user-minus"></i> 3. Descuento Dedocrático a Trabajador / Taller Externo (Outsourcing)
           </div>
           <p style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; line-height:1.4;">
