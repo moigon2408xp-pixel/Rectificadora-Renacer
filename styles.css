@@ -1122,19 +1122,30 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-main);
+}
+[data-theme="dark"] .state-badge {
+  background: rgba(255, 255, 255, 0.1);
 }
 
-.state-badge--diag { background: rgba(99, 102, 241, 0.15); color: #4f46e5; }
-.state-badge--wait { background: rgba(217, 119, 6, 0.16); color: #b45309; }
-.state-badge--exec { background: rgba(2, 132, 199, 0.16); color: #0369a1; }
-.state-badge--qc   { background: rgba(139, 92, 246, 0.16); color: #6d28d9; }
-.state-badge--done { background: rgba(22, 163, 74, 0.16); color: #15803d; }
+.state-badge--recep   { background: rgba(24, 34, 84, 0.12); color: #182254; }
+.state-badge--diag    { background: rgba(99, 102, 241, 0.15); color: #4338ca; }
+.state-badge--wait    { background: rgba(217, 119, 6, 0.16); color: #b45309; }
+.state-badge--exec    { background: rgba(2, 132, 199, 0.16); color: #0369a1; }
+.state-badge--qc      { background: rgba(139, 92, 246, 0.16); color: #6d28d9; }
+.state-badge--done    { background: rgba(22, 163, 74, 0.16); color: #15803d; }
+.state-badge--archive { background: rgba(100, 116, 139, 0.16); color: #334155; }
+.state-badge--danger  { background: rgba(220, 38, 38, 0.15); color: #b91c1c; }
 
-[data-theme="dark"] .state-badge--diag { color: #a5b4fc; }
-[data-theme="dark"] .state-badge--wait { color: #fcd34d; }
-[data-theme="dark"] .state-badge--exec { color: #7dd3fc; }
-[data-theme="dark"] .state-badge--qc   { color: #c4b5fd; }
-[data-theme="dark"] .state-badge--done { color: #86efac; }
+[data-theme="dark"] .state-badge--recep   { background: rgba(96, 165, 250, 0.16); color: #93c5fd; }
+[data-theme="dark"] .state-badge--diag    { color: #a5b4fc; }
+[data-theme="dark"] .state-badge--wait    { color: #fcd34d; }
+[data-theme="dark"] .state-badge--exec    { color: #7dd3fc; }
+[data-theme="dark"] .state-badge--qc      { color: #c4b5fd; }
+[data-theme="dark"] .state-badge--done    { color: #86efac; }
+[data-theme="dark"] .state-badge--archive { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+[data-theme="dark"] .state-badge--danger  { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
 
 /* Sub-estado dentro de Asignación (Empezado / Pausado / Terminado) */
 .substate-tag {
@@ -4384,6 +4395,14 @@ body {
 }
 .orders-compact-table tr:hover td {
   background: rgba(245, 223, 0, 0.03);
+}
+[data-theme="light"] .orders-compact-table th {
+  background: #182254;
+  color: #ffffff;
+  border-bottom: 2px solid #eab308;
+}
+[data-theme="light"] .orders-compact-table tr:hover td {
+  background: #f8fafc;
 }
 
 /* WIDGET DE RECONCILIACIÓN Y REMUNERACIÓN DE SOCIOS / JEFES */
@@ -8140,24 +8159,39 @@ html[data-theme="light"] .worker-inline-photo-chip {
 }
 
 .warranty-card-alert-box {
-  background: rgba(220, 38, 38, 0.14);
-  border: 1.5px solid rgba(239, 68, 68, 0.6);
-  border-left: 6px solid transparent;
-  background-image:
-    linear-gradient(rgba(127, 29, 29, 0.35), rgba(127, 29, 29, 0.22)),
-    repeating-linear-gradient(180deg, #ef4444 0 7px, #ffffff 7px 14px);
-  background-origin: padding-box, border-box;
-  background-clip: padding-box, border-box;
+  background: rgba(220, 38, 38, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-left: 4px solid #ef4444;
   color: #fecaca;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border-radius: 10px;
 }
 [data-theme="light"] .warranty-card-alert-box {
-  background-image:
-    linear-gradient(#fef2f2, #fee2e2),
-    repeating-linear-gradient(180deg, #ef4444 0 7px, #ffffff 7px 14px);
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  border-left: 4px solid #dc2626;
   color: #991b1b;
 }
+.warranty-summary-kpi-tile {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  border-radius: 9px;
+  padding: 7px 9px;
+  color: #f8fafc;
+}
+[data-theme="light"] .warranty-summary-kpi-tile {
+  background: #ffffff;
+  border: 1px solid #fecaca;
+  color: #0f172a;
+}
+.warranty-kpi-val--green { color: #4ade80; }
+.warranty-kpi-val--amber { color: #fbbf24; }
+.warranty-kpi-val--red   { color: #f87171; }
+.warranty-kpi-val--blue  { color: #38bdf8; }
+[data-theme="light"] .warranty-kpi-val--green { color: #15803d; }
+[data-theme="light"] .warranty-kpi-val--amber { color: #b45309; }
+[data-theme="light"] .warranty-kpi-val--red   { color: #dc2626; }
+[data-theme="light"] .warranty-kpi-val--blue  { color: #0369a1; }
 
 .pipeline-warranty-alert-btn {
   display: inline-flex;
@@ -8220,11 +8254,22 @@ html[data-theme="light"] .worker-inline-photo-chip {
   border-radius: 12px;
   border: 2.5px solid transparent;
   background:
-    linear-gradient(90deg, rgba(185, 28, 28, 0.92), rgba(127, 29, 29, 0.94)) padding-box,
+    linear-gradient(90deg, #b91c1c, #991b1b) padding-box,
     repeating-linear-gradient(135deg, #ef4444 0 10px, #ffffff 10px 20px) border-box;
   color: #ffffff;
   font-size: 12px;
   box-shadow: 0 4px 18px rgba(239, 68, 68, 0.35);
+}
+.pipeline-warranty-clear-btn {
+  background: #ffffff !important;
+  color: #991b1b !important;
+  border: 1.5px solid #fecaca !important;
+  font-weight: 900 !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+.pipeline-warranty-clear-btn:hover {
+  background: #fef2f2 !important;
+  color: #7f1d1d !important;
 }
 
 .sidebar-backup-json-btn {
@@ -8246,11 +8291,6 @@ html[data-theme="light"] .worker-inline-photo-chip {
 }
 .sidebar-backup-json-btn:hover {
   background: rgba(245, 223, 0, 0.18);
-}
-[data-theme="light"] .sidebar-backup-json-btn {
-  color: #182254;
-  border-color: rgba(24, 34, 84, 0.35);
-  background: rgba(24, 34, 84, 0.06);
 }
 
 
