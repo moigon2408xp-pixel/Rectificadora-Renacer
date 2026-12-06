@@ -8293,6 +8293,86 @@ html[data-theme="light"] .worker-inline-photo-chip {
   background: rgba(245, 223, 0, 0.18);
 }
 
+/* ==================== v53.0: SUMATORIA POR PAGAR AL PERSONAL (PERSONAL Y COMISIONES) ==================== */
+.payroll-payables-strip {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  margin-top: 4px;
+  border-top: 1px dashed var(--border-subtle);
+}
+.payroll-payable-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.payroll-payable-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--renacer-gold);
+}
+.payroll-pill-lbl {
+  font-weight: 800;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.payroll-pill-val {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 14px;
+  font-weight: 900;
+}
+.payroll-payable-pill--admin {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.1);
+}
+.payroll-payable-pill--admin .payroll-pill-val { color: #38bdf8; }
+[data-theme="light"] .payroll-payable-pill--admin { background: #eff6ff; border-color: #93c5fd; }
+[data-theme="light"] .payroll-payable-pill--admin .payroll-pill-val { color: #0369a1; }
+
+.payroll-payable-pill--tech {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.1);
+}
+.payroll-payable-pill--tech .payroll-pill-val { color: #4ade80; }
+[data-theme="light"] .payroll-payable-pill--tech { background: #f0fdf4; border-color: #86efac; }
+[data-theme="light"] .payroll-payable-pill--tech .payroll-pill-val { color: #15803d; }
+
+.payroll-payable-pill--ext {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.1);
+}
+.payroll-payable-pill--ext .payroll-pill-val { color: #c084fc; }
+[data-theme="light"] .payroll-payable-pill--ext { background: #faf5ff; border-color: #d8b4fe; }
+[data-theme="light"] .payroll-payable-pill--ext .payroll-pill-val { color: #7e22ce; }
+
+.payroll-payable-pill--total {
+  margin-left: auto;
+  cursor: default;
+  border: 2px solid #ef4444;
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.2), rgba(153, 27, 27, 0.28));
+  box-shadow: 0 3px 12px rgba(239, 68, 68, 0.22);
+}
+.payroll-payable-pill--total .payroll-pill-lbl { color: #fecaca; }
+.payroll-payable-pill--total .payroll-pill-val { color: #fde047; font-size: 15.5px; }
+[data-theme="light"] .payroll-payable-pill--total {
+  background: #fef2f2;
+  border-color: #dc2626;
+}
+[data-theme="light"] .payroll-payable-pill--total .payroll-pill-lbl { color: #991b1b; }
+[data-theme="light"] .payroll-payable-pill--total .payroll-pill-val { color: #b91c1c; }
+
 
 
 
