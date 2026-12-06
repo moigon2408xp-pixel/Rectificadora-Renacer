@@ -234,6 +234,7 @@ function handleSessionKicked(info = {}) {
     }
     cloudPushPending = false;
     cloudPushInFlight = false;
+    hasUnsyncedLocalChanges = false;
     setActiveSessionTokenForUser(prevUser.id_usuario, "");
     currentUser = null;
     try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
@@ -246,21 +247,117 @@ function handleSessionKicked(info = {}) {
     if (pinInp) pinInp.value = "";
     try { populateLoginSelect(); } catch (e) {}
 
-    const friendlyDev = formatFriendlyDeviceLabel(info.kickedByDevice);
+    const rawDev = String(info.kickedByDevice || "").trim();
+    const isAdminRemoteReset = Boolean(info.isRemoteAdminReset) || rawDev.toLowerCase().indexOf("cierre remoto por ") === 0;
+    const friendlyDev = isAdminRemoteReset ? rawDev : formatFriendlyDeviceLabel(rawDev);
     const devInfo = friendlyDev ? ` (${escapeHtml(friendlyDev)})` : "";
     const timeInfo = info.kickedAt ? ` el ${escapeHtml(info.kickedAt)}` : "";
     if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
-      Swal.fire({
-        icon: "warning",
-        title: "Sesión Cerrada por Seguridad",
-        html: `Se inició sesión con la cuenta <strong>${escapeHtml(prevUser.nombre || prevUser.id_usuario)}</strong> en otro dispositivo${devInfo}${timeInfo}.<br/><br/>Por control de integridad, solo puede haber <strong>1 sesión activa por cuenta</strong> a la vez.`,
-        confirmButtonColor: "#182254"
-      });
+      if (isAdminRemoteReset) {
+        const triggeredByLabel = rawDev.replace(/^cierre remoto por\s+/i, "").trim() || "Gerencia";
+        Swal.fire({
+          icon: "info",
+          title: "Sesión Reiniciada por Gerencia",
+          html: `<strong>${escapeHtml(triggeredByLabel)}</strong> cerró las sesiones activas del taller para sincronizar los datos en limpio${timeInfo}.<br/><br/>Ingresa nuevamente con tu PIN para continuar con tu información 100% actualizada.`,
+          confirmButtonColor: "#182254"
+        });
+      } else {
+        Swal.fire({
+          icon: "warning",
+          title: "Sesión Cerrada por Seguridad",
+          html: `Se inició sesión con la cuenta <strong>${escapeHtml(prevUser.nombre || prevUser.id_usuario)}</strong> en otro dispositivo${devInfo}${timeInfo}.<br/><br/>Por control de integridad, solo puede haber <strong>1 sesión activa por cuenta</strong> a la vez.`,
+          confirmButtonColor: "#182254"
+        });
+      }
     } else {
-      showToast(`Sesión de ${prevUser.nombre} cerrada porque se abrió en otro equipo.`, "warning");
+      showToast(
+        isAdminRemoteReset
+          ? "Sesión reiniciada por Gerencia para sincronizar datos frescos. Ingresa de nuevo con tu PIN."
+          : `Sesión de ${prevUser.nombre} cerrada porque se abrió en otro equipo.`,
+        "warning"
+      );
     }
   } finally {
     setTimeout(() => { sessionKickInProgress = false; }, 1200);
+  }
+}
+
+async function kickRemoteUserSessionOnServer(targetUser, triggeredByName, kickStamp) {
+  if (!targetUser || !targetUser.id_usuario || !GAS_API_URL) return false;
+  const uid = String(targetUser.id_usuario).trim();
+  const stamp = Number(kickStamp) || Date.now();
+  const kickToken = `REMOTE-KICK-${stamp}-${uid}`;
+  const kickDevice = `Cierre remoto por ${String(triggeredByName || "Gerencia").trim()}`.slice(0, 78);
+  const payload = {
+    action: "claim_user_session",
+    userId: uid,
+    sessionToken: kickToken,
+    deviceId: kickDevice,
+    userName: String(targetUser.nombre || "").slice(0, 78),
+    userRol: String(targetUser.rol || "").slice(0, 38)
+  };
+  try {
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      },
+      12000
+    );
+    if (res && res.ok) {
+      const json = await res.json();
+      if (json && json.success && json.data && json.data.claimed) return true;
+    }
+  } catch (e) {}
+  try {
+    const qs =
+      `?action=claim_user_session` +
+      `&userId=${encodeURIComponent(payload.userId)}` +
+      `&sessionToken=${encodeURIComponent(payload.sessionToken)}` +
+      `&deviceId=${encodeURIComponent(payload.deviceId)}` +
+      `&userName=${encodeURIComponent(payload.userName)}` +
+      `&userRol=${encodeURIComponent(payload.userRol)}` +
+      `&t=${Date.now()}`;
+    const res = await fetchWithTimeout(GAS_API_URL + qs, {}, 12000);
+    if (res && res.ok) {
+      const json = await res.json();
+      return Boolean(json && json.success && json.data && json.data.claimed);
+    }
+  } catch (e) {}
+  return false;
+}
+
+function checkRemoteForceLogoutBroadcast(cloudData, metaFromCloud, cfgTabFromCloud) {
+  try {
+    const ev =
+      (cfgTabFromCloud && cfgTabFromCloud.config_taller && cfgTabFromCloud.config_taller.force_logout_all_event) ||
+      (metaFromCloud && metaFromCloud.config_taller && metaFromCloud.config_taller.force_logout_all_event) ||
+      (cloudData && cloudData.config_taller && cloudData.config_taller.force_logout_all_event) ||
+      null;
+    if (!ev || !ev.id) return false;
+    const evId = String(ev.id).trim();
+    if (!evId) return false;
+    const lastSeen = safeLocalStorageGet("RENACER_LAST_FORCE_LOGOUT_ID") || "";
+    if (lastSeen === evId) return false;
+    safeLocalStorageSet("RENACER_LAST_FORCE_LOGOUT_ID", evId);
+    if (!currentUser || !currentUser.id_usuario) return false;
+    const isExemptTrigger =
+      String(ev.exempt_user_id || "") === String(currentUser.id_usuario) &&
+      (!ev.exempt_device_id || String(ev.exempt_device_id) === String(getOrCreateDeviceId()));
+    if (isExemptTrigger) return false;
+    // Si el usuario inició sesión fresca DESPUÉS de que se emitió la orden masiva, no expulsarlo
+    const evTs = Number(ev.ts) || 0;
+    if (evTs > 0 && lastSessionClaimCompletedTs > evTs) return false;
+    handleSessionKicked({
+      isRemoteAdminReset: true,
+      kickedByDevice: `Cierre remoto por ${String(ev.triggered_by_name || "Gerencia")}`,
+      kickedAt: ev.at || ""
+    });
+    return true;
+  } catch (e) {
+    return false;
   }
 }
 const DEFAULT_GAS_API_URL = "https://script.google.com/macros/s/AKfycbxyK00PgiP58wNO8bWhsmnfq_V424dcUh3_bcktKeeepTXEWWJmA4QuPN9k_aLB6mrWCA/exec";
@@ -321,7 +418,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.03.v52.9.1";
+const CURRENT_APP_VERSION = "2026.12.06.v53.0";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -617,6 +714,11 @@ function isUserCatalogAdmin(user) {
   return (user.rol === "admin" || user.rol === "jefe_taller") && !isJavierRestrictedUser(user);
 }
 
+function canUserAccessCloudAdminModal(user) {
+  const u = user !== undefined ? user : currentUser;
+  return isUserCatalogAdmin(u);
+}
+
 const DEFAULT_DESTAJO_IDS_SET = new Set([
   "DES-DESARME", "DES-LAVQUIM", "DES-APLAN", "DES-GUIAS", "DES-ASIENT",
   "DES-SOLDAD", "DES-ARMADO", "DES-PRUEBA", "DES-CIGUENAL", "DES-BLOQUE"
@@ -792,6 +894,10 @@ function isRecordExplicitlyDeleted(colKey, id, serverDb, localDb, targetItem = n
           const movs = Array.isArray(d.finanzas) ? d.finanzas : (Array.isArray(d.linkedMovs) ? d.linkedMovs : []);
           if (movs.some((m) => m && String(m.id_mov || m.id_movimiento || "") === k)) return true;
         }
+        if (c === "movimientos_inventario") {
+          const invMovs = Array.isArray(d.movimientos_inventario) ? d.movimientos_inventario : [];
+          if (invMovs.some((m) => m && String(m.id_mov || m.id || "") === k)) return true;
+        }
       }
     }
   }
@@ -810,6 +916,7 @@ function archiveToRecycleBin(tipoEntidad, idEntidad, etiqueta, datosObj, motivo 
       cuenta_por_pagar: "cuentas_por_pagar",
       cuenta_por_cobrar_manual: "cuentas_por_cobrar_manuales",
       repuesto: "inventario_repuestos",
+      movimiento_inventario: "movimientos_inventario",
       voucher: "vouchers_nomina"
     };
     if (typeToCol[entityType] && entityId) {
@@ -1255,6 +1362,10 @@ function checkAppVersionAndCache() {
 }
 
 async function triggerRemoteUpdateForAll() {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia o Administración puede enviar actualizaciones remotas.", "warning");
+    return false;
+  }
   const res = await Swal.fire({
     title: "¿Forzar actualización remota?",
     text: "Esta acción recargará las pantallas de todos los usuarios conectados para aplicar la versión más reciente sin borrar sus datos.",
@@ -1277,6 +1388,80 @@ async function triggerRemoteUpdateForAll() {
   if (ok) {
     showToast("Comando de actualización remota transmitido a todos los dispositivos.");
   }
+}
+
+async function forceLogoutAllOtherUsers() {
+  if (!currentUser || (currentUser.rol !== "admin" && currentUser.rol !== "jefe_taller")) {
+    showToast("Solo Gerencia o Administración puede cerrar sesiones remotas.", "error");
+    return false;
+  }
+  const targetUsers = (db.usuarios || []).filter(
+    (u) => u && u.id_usuario && u.id_usuario !== currentUser.id_usuario && !u.es_externo && u.rol !== "outsourcing"
+  );
+  if (!targetUsers.length) {
+    showToast("No hay otros usuarios activos registrados para cerrar sesión.", "info");
+    return false;
+  }
+
+  if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+    const res = await Swal.fire({
+      title: "¿Cerrar sesión a todos menos a ti?",
+      html: `Se cerrará de forma remota la sesión de <strong>${targetUsers.length} perfil(es)</strong> (técnicos, recepción y demás usuarios), incluso si dejaron la app abierta en segundo plano.<br/><br/>Tu sesión actual (<strong>${escapeHtml(currentUser.nombre)}</strong>) permanecerá abierta e intacta. Al volver a ingresar con su PIN, todos cargarán datos 100% limpios desde la nube.`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#dc2626",
+      cancelButtonColor: "#64748b",
+      cancelButtonText: "Cancelar",
+      confirmButtonText: "Sí, cerrar sesiones a todos menos a mí"
+    });
+    if (!res.isConfirmed) return false;
+  }
+
+  const kickStamp = Date.now();
+  const evId = "FORCE-LOGOUT-" + kickStamp;
+  const triggeredByName = currentUser.nombre || "Gerencia";
+  showToast(`Cerrando sesión remota de ${targetUsers.length} usuario(s)...`, "info");
+
+  // Capa 1: Desplazar los tokens activos en Code.gs (expulsa incluso teléfonos viejos ya abiertos en segundo plano)
+  let kickedServerCount = 0;
+  const batchSize = 4;
+  for (let i = 0; i < targetUsers.length; i += batchSize) {
+    const chunk = targetUsers.slice(i, i + batchSize);
+    const results = await Promise.all(
+      chunk.map((u) => kickRemoteUserSessionOnServer(u, triggeredByName, kickStamp).catch(() => false))
+    );
+    results.forEach((ok) => { if (ok) kickedServerCount += 1; });
+  }
+
+  // Capa 2: Guardar señal global en config_taller para expulsar dispositivos desconectados apenas vuelvan a sincronizar
+  if (!db.config_taller) db.config_taller = {};
+  db.config_taller.force_logout_all_event = {
+    id: evId,
+    ts: kickStamp,
+    at: getLocalIsoDateTime(),
+    triggered_by_id: currentUser.id_usuario,
+    triggered_by_name: triggeredByName,
+    exempt_user_id: currentUser.id_usuario,
+    exempt_device_id: getOrCreateDeviceId()
+  };
+  safeLocalStorageSet("RENACER_LAST_FORCE_LOGOUT_ID", evId);
+  saveDatabase(`Cierre remoto de sesiones (todos menos ${triggeredByName})`);
+  const pushOk = await flushCloudPush(false, {
+    reason: `Cierre remoto de sesiones por ${triggeredByName}`,
+    actorRole: currentUser.rol
+  });
+
+  if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+    Swal.fire({
+      icon: "success",
+      title: "Sesiones Cerradas Remotamente",
+      html: `Se envió el cierre de sesión a <strong>${targetUsers.length} usuario(s)</strong> (${kickedServerCount} bloqueados en vivo en servidor${pushOk ? " + señal global en Google Sheets" : ""}).<br/><br/>Tu sesión (<strong>${escapeHtml(triggeredByName)}</strong>) sigue activa sin interrupciones.`,
+      confirmButtonColor: "#182254"
+    });
+  } else {
+    showToast(`Sesión cerrada a ${targetUsers.length} usuario(s). Tu sesión (${triggeredByName}) sigue activa.`, "success");
+  }
+  return true;
 }
 
 /* ---------- Fechas y Horas en Zona Horaria Local Real (Evita saltos de día UTC-4 después de las 8 PM) ---------- */
@@ -2822,6 +3007,12 @@ function prepareSheetsPayload(sourceDb) {
     notas: v.notas || ""
   }));
 
+  const invUpdatedAtMap = {};
+  (d.inventario_repuestos || []).forEach((r) => {
+    const rid = r && (r.id_repuesto || r.id);
+    if (rid && Number(r.updated_at) > 0) invUpdatedAtMap[String(rid)] = Number(r.updated_at);
+  });
+
   const config_sistema = [
     { clave: "config", valor_json: sanitizeSheetsCellStr(JSON.stringify(metaState.config || {}), 44000), ultima_actualizacion: nowStr },
     { clave: "config_taller", valor_json: sanitizeSheetsCellStr(JSON.stringify(metaState.config_taller || {}), 44000), ultima_actualizacion: nowStr },
@@ -2830,6 +3021,7 @@ function prepareSheetsPayload(sourceDb) {
     { clave: "finanzas_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(finanzasExtras || {}), 44000), ultima_actualizacion: nowStr },
     { clave: "usuarios_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(usuariosExtras || {}), 44000), ultima_actualizacion: nowStr },
     { clave: "movimientos_inventario", valor_json: sanitizeSheetsCellStr(JSON.stringify((d.movimientos_inventario || []).slice(-180)), 44000), ultima_actualizacion: nowStr },
+    { clave: "inventario_updated_at_map", valor_json: sanitizeSheetsCellStr(JSON.stringify(invUpdatedAtMap), 44000), ultima_actualizacion: nowStr },
     { clave: "cuentas_por_cobrar_manuales", valor_json: sanitizeSheetsCellStr(JSON.stringify(safeCxcManual), 44000), ultima_actualizacion: nowStr },
     { clave: "asistencia_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(asistenciaExtras || {}), 44000), ultima_actualizacion: nowStr },
     { clave: "catalogo_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(catalogoExtras || {}), 44000), ultima_actualizacion: nowStr }
@@ -3281,23 +3473,30 @@ function hydrateDatabaseFromSheets(cloudData) {
   });
 
   // Pestañas dedicadas v43: Inventario, CxP, Vouchers, Config_Sistema y Papelera_Respaldo (con fallback a meta)
+  const invUpdMap = (cfgTab && cfgTab.inventario_updated_at_map && typeof cfgTab.inventario_updated_at_map === "object")
+    ? cfgTab.inventario_updated_at_map
+    : {};
   const dedicatedInv = Array.isArray(cloudData.inventario_repuestos)
     ? cloudData.inventario_repuestos
         .filter((r) => r && String(r.nombre || r.codigo || "").trim() !== "")
-        .map((r) => ({
-          id_repuesto: String(r.id_repuesto || ("REP-" + Math.random().toString(36).slice(2, 6))),
-          codigo: String(r.codigo || ""),
-          nombre: String(r.nombre || ""),
-          categoria: String(r.categoria || "General"),
-          stock_actual: Number(r.stock_actual) || 0,
-          stock_minimo: Number(r.stock_minimo) || 0,
-          unidad: String(r.unidad || "Pieza"),
-          precio_costo: Number(r.precio_costo) || 0,
-          precio_venta: Number(r.precio_venta) || 0,
-          ubicacion: String(r.ubicacion || ""),
-          foto: String(r.foto_url || r.foto || ""),
-          notas: String(r.notas || "")
-        }))
+        .map((r) => {
+          const rid = String(r.id_repuesto || ("REP-" + Math.random().toString(36).slice(2, 6)));
+          return {
+            id_repuesto: rid,
+            codigo: String(r.codigo || ""),
+            nombre: String(r.nombre || ""),
+            categoria: String(r.categoria || "General"),
+            stock_actual: Number(r.stock_actual) || 0,
+            stock_minimo: Number(r.stock_minimo) || 0,
+            unidad: String(r.unidad || "Pieza"),
+            precio_costo: Number(r.precio_costo) || 0,
+            precio_venta: Number(r.precio_venta) || 0,
+            ubicacion: String(r.ubicacion || ""),
+            foto: String(r.foto_url || r.foto || ""),
+            notas: String(r.notas || ""),
+            updated_at: Number(r.updated_at || invUpdMap[rid]) || 0
+          };
+        })
     : [];
 
   const dedicatedCxp = Array.isArray(cloudData.cuentas_por_pagar)
@@ -4024,6 +4223,7 @@ function captureSyncedRecordDigests(sourceDb) {
     cuentas_por_pagar: buildMap(d.cuentas_por_pagar, (x) => x && x.id_cxp),
     cuentas_por_cobrar_manuales: buildMap(d.cuentas_por_cobrar_manuales, (x) => x && x.id_cxc),
     inventario_repuestos: buildMap(d.inventario_repuestos, (x) => x && (x.id_repuesto || x.id)),
+    movimientos_inventario: buildMap(d.movimientos_inventario, (x) => x && (x.id_mov || x.id)),
     vouchers_nomina: buildMap(d.vouchers_nomina, (x) => x && x.id_voucher)
   };
   try {
@@ -4120,13 +4320,22 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     const out = { ...s };
     const sRank = getOrderStageRank(s.estado_actual);
     const lRank = getOrderStageRank(l.estado_actual);
-    // Un técnico solo puede avanzar desde 4. Servicio -> 5. Control de Calidad (jamás pisar 6. Entrega ni Archivado)
-    if (sRank <= 4 && lRank === 5) {
+    const sStageTs = Number(s.stage_updated_at) || Number(s.updated_at) || 0;
+    const lStageTs = Number(l.stage_updated_at) || Number(l.updated_at) || 0;
+    // Un técnico solo puede avanzar desde 4. Servicio -> 5. Control de Calidad SI su transición es MÁS RECIENTE
+    // (evita que un teléfono en segundo plano con estado viejo vuelva a subir a 5. Calidad una pieza devuelta por Calidad)
+    if (sRank <= 4 && lRank === 5 && lStageTs > sStageTs) {
       out.estado_actual = l.estado_actual;
       out.subestado_ejecucion = "terminado";
       out.devuelto_calidad = false;
-      out.stage_updated_at = Math.max(Number(s.stage_updated_at) || 0, Number(l.stage_updated_at) || Date.now());
-    } else if (sRank <= 4 && (l.subestado_ejecucion === "empezado" || l.subestado_ejecucion === "pausado" || l.subestado_ejecucion === "terminado")) {
+      out.motivo_rechazo_qc = "";
+      out.stage_updated_at = Math.max(sStageTs, lStageTs);
+    } else if (sRank === 5 && lRank === 5 && s.devuelto_calidad && !l.devuelto_calidad && lStageTs > sStageTs) {
+      out.subestado_ejecucion = "terminado";
+      out.devuelto_calidad = false;
+      out.motivo_rechazo_qc = "";
+      out.stage_updated_at = Math.max(sStageTs, lStageTs);
+    } else if (sRank <= 4 && (l.subestado_ejecucion === "empezado" || l.subestado_ejecucion === "pausado" || l.subestado_ejecucion === "terminado") && lStageTs >= sStageTs) {
       out.subestado_ejecucion = l.subestado_ejecucion;
     }
     out.tiempo_neto_minutos = Math.max(Number(s.tiempo_neto_minutos) || 0, Number(l.tiempo_neto_minutos) || 0);
@@ -4214,15 +4423,20 @@ function mergeSubtaskRecordSmart(serverSub, localSub, actorIsAdmin) {
   }
 
   // Resolución inteligente de estado de avance:
-  // Si hubo un rechazo formal de Calidad más reciente que el último avance del técnico, respetar el reinicio a "pendiente".
-  // En cualquier otro caso, jamás retroceder una tarea "empezado" o "terminado" a "pendiente" (NO INICIADO).
+  // Si hubo un rechazo formal de Calidad ESTRICTAMENTE más nuevo (qc_reset_ts mayor al otro lado y >= updated_at), respetar el reinicio a "pendiente".
+  // Si ambos lados ya conocían el mismo qc_reset_ts, aplicar avance monotónico (inmune a relojes desfasados entre PC y celular).
   const maxQcReset = Math.max(sQcReset, lQcReset);
   const sRank = getSubtaskProgressRank(s.estado_subtarea);
   const lRank = getSubtaskProgressRank(l.estado_subtarea);
   let winningState = s.estado_subtarea || "pendiente";
 
-  if (maxQcReset > 0 && maxQcReset >= Math.max(sUpd, lUpd)) {
-    winningState = lQcReset >= sQcReset ? l.estado_subtarea : s.estado_subtarea;
+  const localHasNewerQcReset = lQcReset > sQcReset && lQcReset >= sUpd && lQcReset >= lUpd;
+  const serverHasNewerQcReset = sQcReset > lQcReset && sQcReset >= lUpd && sQcReset >= sUpd;
+
+  if (localHasNewerQcReset) {
+    winningState = l.estado_subtarea;
+  } else if (serverHasNewerQcReset) {
+    winningState = s.estado_subtarea;
   } else if (lRank > sRank) {
     winningState = l.estado_subtarea;
   } else if (sRank > lRank) {
@@ -4325,13 +4539,37 @@ function mergeCollection3Way(serverArr, localArr, baseDigests, keyFn, smartMerge
   return result;
 }
 
-/* ---------- Conciliación Financiera Automática (Ordenes <-> Libro Diario) (v46) ---------- */
-function isOrderPaymentMovement(m, orderId = "") {
-  if (!m || m.tipo !== "ingreso" || isTransferMovement(m)) return false;
+/* ---------- Conciliación Financiera Automática (Ordenes <-> Libro Diario) (v46 / v53.0) ---------- */
+function normalizeTroquelMatchKey(val) {
+  return String(val || "").replace(/^#/, "").trim().toUpperCase();
+}
+
+function isOrderPaymentMovement(m, orderId = "", orderTroquel = "") {
+  if (!m || m.tipo !== "ingreso" || isTransferMovement(m) || isInitialBalanceMovement(m)) return false;
   const oid = String(m.orden_id || "").trim();
-  if (!oid || oid === "-") return false;
-  if (orderId && oid !== String(orderId).trim()) return false;
+  const mTroq = normalizeTroquelMatchKey(m.codigo_troquel);
+  const conceptTroqMatch = !mTroq && m.concepto ? String(m.concepto).match(/#(\d{3,6})\b/) : null;
+  const resolvedMovTroq = mTroq || (conceptTroqMatch ? normalizeTroquelMatchKey(conceptTroqMatch[1]) : "");
+  const targetOid = String(orderId || "").trim();
+  const targetTroq = normalizeTroquelMatchKey(orderTroquel);
+
+  if (targetOid) {
+    const idMatches = Boolean(oid && oid !== "-" && oid === targetOid);
+    const troqFallbackMatches = Boolean(
+      (!oid || oid === "-" || oid === "ADELANTO") &&
+      targetTroq &&
+      resolvedMovTroq &&
+      resolvedMovTroq === targetTroq
+    );
+    if (!idMatches && !troqFallbackMatches) return false;
+  } else {
+    if ((!oid || oid === "-") && !resolvedMovTroq) return false;
+  }
+
   const catLow = String(m.categoria || "").toLowerCase();
+  if (catLow.includes("venta de mercan") || catLow.includes("venta de repuesto") || catLow.includes("préstamo") || catLow.includes("prestamo")) {
+    return false;
+  }
   return (
     catLow.includes("abono") ||
     catLow.includes("liquidación") ||
@@ -4339,27 +4577,33 @@ function isOrderPaymentMovement(m, orderId = "") {
     catLow.includes("cobro de cuenta por cobrar") ||
     catLow.includes("cobro de factura") ||
     catLow.includes("finiquito") ||
-    catLow.includes("servicio de rectificaci")
+    catLow.includes("servicio de rectificaci") ||
+    catLow.includes("pago total") ||
+    catLow.includes("pago de orden") ||
+    catLow.includes("pago cliente")
   );
 }
 
 function getOrderLedgerPaymentsSummary(orderId) {
-  const movs = (db.finanzas_movimientos || []).filter((m) => isOrderPaymentMovement(m, orderId));
+  const ord = (db.ordenes || []).find((o) => String(o.id_orden || "") === String(orderId || ""));
+  const ordTroq = ord ? String(ord.codigo_troquel || "") : "";
+  const movs = (db.finanzas_movimientos || []).filter((m) => isOrderPaymentMovement(m, orderId, ordTroq));
   const sum = Number(movs.reduce((acc, m) => acc + (Number(m.monto) || 0), 0).toFixed(2));
-  return { sum, count: movs.length, movements: movs };
+  const migratedPrepaid = ord && ord.es_orden_migrada ? Math.max(0, Number(ord.abono_previo_migracion) || 0) : 0;
+  return { sum, migratedPrepaid, totalWithMigrated: Number((sum + migratedPrepaid).toFixed(2)), count: movs.length, movements: movs };
 }
 
 function reconcileOrderBalanceFromLedger(orderId) {
   const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
   if (!order) return null;
-  const { sum, count } = getOrderLedgerPaymentsSummary(orderId);
+  const { sum, migratedPrepaid, totalWithMigrated, count } = getOrderLedgerPaymentsSummary(orderId);
   const total = Math.max(0, Number(order.monto_total) || 0);
-  order.monto_abonado = sum;
+  order.monto_abonado = totalWithMigrated;
   order.saldo_pendiente = computeOrderPendingBalance(order);
   if (total > 0 && order.saldo_pendiente <= 0.01) {
     order.saldo_pendiente = 0;
     order.tipo_condicion_pago = "pago_total";
-  } else if (sum > 0) {
+  } else if (totalWithMigrated > 0) {
     order.tipo_condicion_pago = "abono";
   } else if (order.tipo_condicion_pago === "pago_total" || order.tipo_condicion_pago === "abono") {
     order.tipo_condicion_pago = "pendiente_definir";
@@ -4367,7 +4611,7 @@ function reconcileOrderBalanceFromLedger(orderId) {
   const nowTs = Date.now();
   order.fin_updated_at = nowTs;
   order.updated_at = nowTs;
-  return { order, sum, count, overpayment: Math.max(0, Number((sum - total).toFixed(2))) };
+  return { order, sum: totalWithMigrated, ledgerSum: sum, migratedPrepaid, count, overpayment: Math.max(0, Number((totalWithMigrated - total).toFixed(2))) };
 }
 
 function syncOrderBalanceWithLedgerAndSave(orderId) {
@@ -4405,6 +4649,56 @@ function mergeBitacoraReadsMaps(mapA, mapB) {
   ingest(mapA);
   ingest(mapB);
   return out;
+}
+
+function computeInventoryMovementStockDelta(mov) {
+  if (!mov) return 0;
+  const qty = Math.max(0, Number(mov.cantidad) || 0);
+  if (mov.tipo === "entrada") return qty;
+  if (mov.tipo === "salida" || mov.tipo === "salida_orden") return -qty;
+  return 0;
+}
+
+function mergeInventorySpareRecordSmart(serverSpare, localSpare, canEditInventory, missingLocalDelta, missingServerDelta) {
+  const s = serverSpare;
+  const l = localSpare;
+  if (!canEditInventory) return { ...s };
+
+  const sUpd = Number(s.updated_at) || 0;
+  const lUpd = Number(l.updated_at) || 0;
+  const locDelta = Number(missingLocalDelta) || 0;
+  const srvDelta = Number(missingServerDelta) || 0;
+
+  // Elegir el registro más reciente por updated_at y, si el otro lado aportó movimientos nuevos
+  // que el ganador aún no conocía, aplicar únicamente ese delta para jamás perder una salida ni duplicar stock.
+  let winner = s;
+  let extraDelta = 0;
+  if (lUpd > sUpd) {
+    winner = l;
+    extraDelta = srvDelta;
+  } else if (sUpd > lUpd) {
+    winner = s;
+    extraDelta = locDelta;
+  } else if (locDelta !== 0 && srvDelta === 0) {
+    // Igual/sin timestamp pero local sí trae un movimiento nuevo (ej. salida manual de Javier)
+    winner = l;
+    extraDelta = 0;
+  } else if (srvDelta !== 0 && locDelta === 0) {
+    // Igual/sin timestamp pero servidor sí trae un movimiento nuevo que local no tenía -> servidor gana
+    winner = s;
+    extraDelta = 0;
+  } else {
+    // Empate sin deltas: respetar servidor para que un equipo rezagado nunca vuelva a sumar stock ya descontado
+    winner = s;
+    extraDelta = 0;
+  }
+
+  return {
+    ...s,
+    ...winner,
+    stock_actual: Math.max(0, Number((Number(winner.stock_actual) || 0) + extraDelta)),
+    updated_at: Math.max(sUpd, lUpd)
+  };
 }
 
 function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = null) {
@@ -4508,6 +4802,61 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     delChecker("asistencias")
   );
 
+  const canEditInventory = Boolean(canEditCommercial || isJavierRestrictedUser(actorUser) || isJavierRestrictedUser(currentUser));
+  const canDeleteInventory = Boolean(localCanOverrideCatalogs || isJavierRestrictedUser(actorUser) || isJavierRestrictedUser(currentUser));
+
+  const mergedMovInventario = canEditInventory
+    ? mergeCollection3Way(
+        s.movimientos_inventario,
+        l.movimientos_inventario,
+        baseDigests.movimientos_inventario,
+        (x) => x && (x.id_mov || x.id),
+        null,
+        canDeleteInventory,
+        delChecker("movimientos_inventario")
+      )
+    : (Array.isArray(s.movimientos_inventario) ? s.movimientos_inventario : []);
+
+  // Detectar movimientos nuevos por repuesto presentes solo en un lado (para fusión delta-exacta ante conflictos)
+  const srvInvMovIds = new Set((s.movimientos_inventario || []).map((m) => m && String(m.id_mov || m.id || "")).filter(Boolean));
+  const locInvMovIds = new Set((l.movimientos_inventario || []).map((m) => m && String(m.id_mov || m.id || "")).filter(Boolean));
+  const missingLocalDeltaBySpare = {};
+  const missingServerDeltaBySpare = {};
+  mergedMovInventario.forEach((m) => {
+    if (!m) return;
+    const mid = String(m.id_mov || m.id || "");
+    const rid = String(m.repuesto_id || "");
+    if (!mid || !rid) return;
+    const delta = computeInventoryMovementStockDelta(m);
+    if (!delta) return;
+    if (locInvMovIds.has(mid) && !srvInvMovIds.has(mid)) {
+      missingLocalDeltaBySpare[rid] = (missingLocalDeltaBySpare[rid] || 0) + delta;
+    } else if (srvInvMovIds.has(mid) && !locInvMovIds.has(mid)) {
+      missingServerDeltaBySpare[rid] = (missingServerDeltaBySpare[rid] || 0) + delta;
+    }
+  });
+
+  const mergedInventarioRepuestos = canEditInventory
+    ? mergeCollection3Way(
+        s.inventario_repuestos,
+        l.inventario_repuestos,
+        baseDigests.inventario_repuestos,
+        (x) => x && (x.id_repuesto || x.id),
+        (srvSp, locSp) => {
+          const rid = String((srvSp && (srvSp.id_repuesto || srvSp.id)) || (locSp && (locSp.id_repuesto || locSp.id)) || "");
+          return mergeInventorySpareRecordSmart(
+            srvSp,
+            locSp,
+            canEditInventory,
+            missingLocalDeltaBySpare[rid] || 0,
+            missingServerDeltaBySpare[rid] || 0
+          );
+        },
+        canDeleteInventory,
+        delChecker("inventario_repuestos")
+      )
+    : (Array.isArray(s.inventario_repuestos) ? s.inventario_repuestos : []);
+
   return normalizeDatabaseSchema({
     ...s,
     config: localCanOverrideCatalogs
@@ -4530,8 +4879,8 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     cuentas_por_cobrar_manuales: localCanOverrideCatalogs
       ? mergeCollection3Way(s.cuentas_por_cobrar_manuales, l.cuentas_por_cobrar_manuales, baseDigests.cuentas_por_cobrar_manuales, (x) => x && x.id_cxc, null, true, delChecker("cuentas_por_cobrar_manuales"))
       : s.cuentas_por_cobrar_manuales,
-    inventario_repuestos: mergeCollection3Way(s.inventario_repuestos, l.inventario_repuestos, baseDigests.inventario_repuestos, (x) => x && (x.id_repuesto || x.id), null, canDeleteAdminRecords, delChecker("inventario_repuestos")),
-    movimientos_inventario: mergeArrayByKey(s.movimientos_inventario, l.movimientos_inventario, (x) => x && (x.id_mov || x.id)),
+    inventario_repuestos: mergedInventarioRepuestos,
+    movimientos_inventario: mergedMovInventario,
     asistencias: mergedAsistencias,
     vouchers_nomina: localCanOverrideCatalogs
       ? mergeCollection3Way(s.vouchers_nomina, l.vouchers_nomina, baseDigests.vouchers_nomina, (x) => x && x.id_voucher, null, true, delChecker("vouchers_nomina"))
@@ -5052,6 +5401,13 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
         return true;
       }
 
+      // Verificar cierre masivo remoto de sesiones emitido por Gerencia ANTES de la guardia de cambios locales
+      const metaFromCloudEarly = extractCloudMetaState(json.data);
+      const cfgTabFromCloudEarly = extractCloudConfigSistemaMap(json.data);
+      if (checkRemoteForceLogoutBroadcast(json.data, metaFromCloudEarly, cfgTabFromCloudEarly)) {
+        return false;
+      }
+
       // PROTECCIÓN ANTI-SOBREESCRITURA: si el usuario hizo un cambio local o abrió un modal mientras esta lectura viajaba, descartarla
       if (!bypassDirtyForLogin && (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending || lastLocalMutationTs > pullStartTs || (silent && isAnyModalOpen()))) {
         updateCloudSyncBadge(hasUnsyncedLocalChanges ? "syncing" : "online");
@@ -5074,8 +5430,8 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       }
 
       // Verificación de actualización remota obligatoria para todos los equipos (soporta config directo, Config_Sistema y SYS-META-STATE)
-      const metaFromCloud = extractCloudMetaState(json.data);
-      const cfgTabFromCloud = extractCloudConfigSistemaMap(json.data);
+      const metaFromCloud = metaFromCloudEarly;
+      const cfgTabFromCloud = cfgTabFromCloudEarly;
       const remoteForcedVer =
         (json.data.config && json.data.config.forzar_actualizacion_version) ||
         (cfgTabFromCloud && cfgTabFromCloud.config && cfgTabFromCloud.config.forzar_actualizacion_version) ||
@@ -5176,6 +5532,10 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
 }
 
 async function createCloudBackupNow() {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia o Administración puede gestionar respaldos en la nube.", "warning");
+    return false;
+  }
   showToast("Creando respaldo completo en la nube...", "info");
   // Primero asegurar que el estado actual esté guardado en Sheets
   await flushCloudPush(true, { forceBackup: true, reason: "Respaldo manual desde panel" });
@@ -5606,6 +5966,10 @@ async function restoreLocalSafetyBackup(localId) {
 }
 
 function exportFullBackupJson() {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia o Administración puede exportar respaldos completos.", "warning");
+    return false;
+  }
   try {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), version: CURRENT_APP_VERSION, db }, null, 2)], {
@@ -5626,6 +5990,10 @@ function exportFullBackupJson() {
 }
 
 function triggerImportBackupJson() {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia o Administración puede importar respaldos.", "warning");
+    return false;
+  }
   const inp = document.createElement("input");
   inp.type = "file";
   inp.accept = ".json,application/json";
@@ -5666,6 +6034,10 @@ function triggerImportBackupJson() {
 }
 
 function openRecycleBinModal() {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia o Administración puede acceder a la Papelera de Respaldo.", "warning");
+    return false;
+  }
   const items = Array.isArray(db.papelera_respaldo) ? db.papelera_respaldo : [];
   const typeMeta = {
     orden: { label: "Orden / Troquel", icon: "fa-clipboard-list", color: "#f59e0b" },
@@ -5677,6 +6049,7 @@ function openRecycleBinModal() {
     cuenta_bancaria: { label: "Cuenta / Banco", icon: "fa-building-columns", color: "#0284c7" },
     voucher: { label: "Voucher Nómina", icon: "fa-receipt", color: "#8b5cf6" },
     movimiento_finanzas: { label: "Libro Diario", icon: "fa-wallet", color: "#10b981" },
+    movimiento_inventario: { label: "Mov. Inventario", icon: "fa-boxes-packing", color: "#f97316" },
     asistencia: { label: "Asistencia", icon: "fa-calendar-check", color: "#6366f1" },
     limpieza_lote: { label: "Limpieza Masiva", icon: "fa-broom", color: "#f97316" }
   };
@@ -5868,6 +6241,20 @@ async function restoreFromRecycleBin(delId) {
 }
 
 function openCloudSyncModal() {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    // v53.0: Técnicos, Recepción y perfiles restringidos ven el indicador de conexión (Sheets Conectado / Modo Local),
+    // pero JAMÁS pueden abrir el panel administrativo de URLs, Drive o exportación de respaldos JSON.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      showToast("Sin conexión a internet (Modo Local). Tus cambios se sincronizarán automáticamente al volver la señal.", "warning");
+    } else if (hasUnsyncedLocalChanges) {
+      showToast("Sincronizando tus cambios pendientes con la base de datos...", "info");
+      flushCloudPush(true, { reason: "Sincronización solicitada por usuario", actorRole: currentUser ? currentUser.rol : null });
+    } else {
+      showToast(`Conectado a la base de datos · Última sincronización: ${lastCloudSyncTime || "En línea"}`, "success");
+      syncFromGoogleSheets(true, { skipCooldown: true });
+    }
+    return false;
+  }
   const statusBg = hasUnsyncedLocalChanges ? "rgba(239,68,68,0.12)" : "rgba(22,163,74,0.1)";
   const statusBorder = hasUnsyncedLocalChanges ? "rgba(239,68,68,0.45)" : "rgba(22,163,74,0.4)";
   const statusColor = hasUnsyncedLocalChanges ? "#f87171" : "#15803d";
@@ -5984,17 +6371,22 @@ function openCloudSyncModal() {
         </div>
       </div>
 
-      <!-- Control de Actualización Remota Forzada (Sin borrar caché manual) -->
-      <div class="form-section-box" style="border-color:rgba(245,223,0,0.35); margin-bottom:14px; background:rgba(24,34,84,0.25);">
-        <div class="form-section-title" style="color:var(--renacer-gold);">
-          <i class="fas fa-satellite-dish"></i> Despliegue y Actualización Remota para Todos los Dispositivos
+      <!-- Control de Actualización Remota y Cierre de Sesiones -->
+      <div class="form-section-box" style="border-color:rgba(245,223,0,0.35); margin-bottom:14px; background:rgba(24,34,84,0.12);">
+        <div class="form-section-title" style="color:var(--gold-readable);">
+          <i class="fas fa-satellite-dish"></i> Despliegue Remoto y Control de Sesiones Activas
         </div>
         <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">
-          Fuerza de manera instantánea a todos los teléfonos de mecánicos, computadoras y tablets conectados a recargar la versión más reciente del sistema (${CURRENT_APP_VERSION}), sin perder sus datos.
+          Recarga la versión más reciente (${CURRENT_APP_VERSION}) en todos los equipos conectados, o cierra la sesión remota de todos los demás usuarios (sin cerrar la tuya) cuando dejen la app en segundo plano.
         </p>
-        <button type="button" class="btn btn--gold" onclick="triggerRemoteUpdateForAll(); closeModal();">
-          <i class="fas fa-arrows-rotate"></i> Forzar Actualización Remota para Todos
-        </button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn--gold" onclick="triggerRemoteUpdateForAll(); closeModal();">
+            <i class="fas fa-arrows-rotate"></i> Forzar Actualización Remota para Todos
+          </button>
+          <button type="button" class="btn btn--danger" onclick="closeModal(); forceLogoutAllOtherUsers();">
+            <i class="fas fa-user-slash"></i> Cerrar Sesión a Todos (Menos a Mí)
+          </button>
+        </div>
       </div>
     `,
     footer: `
@@ -6532,7 +6924,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v52.9.1 · Motor listo";
+      st.textContent = "v53.0 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -7325,7 +7717,7 @@ function openInteractiveProfileModal(userId) {
         </div>
 
         ${
-          (((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "admin" || ((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "jefe_taller")
+          canUserAccessCloudAdminModal(currentUser)
             ? `
             <div style="background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.4); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
               <div>
@@ -7340,6 +7732,15 @@ function openInteractiveProfileModal(userId) {
                   <i class="fas fa-cloud"></i> Panel Nube
                 </button>
               </div>
+            </div>
+            <div style="background:rgba(220,38,38,0.08); border:1px solid rgba(239,68,68,0.4); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <strong class="warranty-kpi-val--red" style="font-size:13px;"><i class="fas fa-user-slash"></i> Control de Sesiones Remotas</strong>
+                <div style="font-size:11.5px; color:var(--text-muted);">Cierra la sesión de todos los demás usuarios (técnicos, recepción, etc.) cuando dejen la app en segundo plano. Tu sesión queda abierta.</div>
+              </div>
+              <button type="button" class="btn btn--danger btn--xs" onclick="closeModal(); forceLogoutAllOtherUsers();">
+                <i class="fas fa-power-off"></i> Cerrar Sesión a Todos (Menos a Mí)
+              </button>
             </div>
             <div style="background:rgba(245,196,0,0.06); border:1px dashed var(--renacer-gold); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center;">
               <div>
@@ -7484,6 +7885,9 @@ function loginSuccess(user) {
       setActiveSessionTokenForUser(prevUserId, "");
     }
     const newSessionToken = buildFreshSessionToken(user.id_usuario);
+    if (db && db.config_taller && db.config_taller.force_logout_all_event && db.config_taller.force_logout_all_event.id) {
+      safeLocalStorageSet("RENACER_LAST_FORCE_LOGOUT_ID", String(db.config_taller.force_logout_all_event.id));
+    }
     currentUser = user;
     localStorage.setItem(SESSION_KEY, user.id_usuario);
     // Reclamar sesión única en la nube PRIMERO y solo después bajar snapshot completo de Google Sheets
@@ -7930,7 +8334,7 @@ function renderApp() {
   if (sbUserRole) sbUserRole.textContent = currentUser.rol_label || currentUser.rol;
   const sbBackupBtn = document.getElementById("btn-sidebar-backup-json");
   if (sbBackupBtn) {
-    const canBackup = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller");
+    const canBackup = canUserAccessCloudAdminModal(currentUser);
     sbBackupBtn.classList.toggle("hidden", !canBackup);
   }
   updateThemeIcon(document.documentElement.getAttribute("data-theme") || "light");
@@ -8199,6 +8603,7 @@ function reintegrateOrderInventory(orderOrId, mode = "delete") {
     );
     if (sp) {
       sp.stock_actual = (Number(sp.stock_actual) || 0) + qty;
+      sp.updated_at = Math.max(Date.now(), (Number(sp.updated_at) || 0) + 1);
       restoredUnits += qty;
       restoredBySpare.set(sp.id_repuesto, (restoredBySpare.get(sp.id_repuesto) || 0) + qty);
     }
@@ -8212,6 +8617,7 @@ function reintegrateOrderInventory(orderOrId, mode = "delete") {
       const sp = (db.inventario_repuestos || []).find((r) => r.id_repuesto === it.id_repuesto);
       if (sp) {
         sp.stock_actual = (Number(sp.stock_actual) || 0) + qty;
+        sp.updated_at = Math.max(Date.now(), (Number(sp.updated_at) || 0) + 1);
         restoredUnits += qty;
       }
     });
@@ -8219,6 +8625,9 @@ function reintegrateOrderInventory(orderOrId, mode = "delete") {
 
   if (mode === "delete" || mode === "annul") {
     const matchedIds = new Set(matchedMovs.map((m) => m.id_mov));
+    matchedMovs.forEach((m) => {
+      if (m && m.id_mov) recordExplicitDeletionTombstone("movimientos_inventario", m.id_mov);
+    });
     db.movimientos_inventario = db.movimientos_inventario.filter((m) => !matchedIds.has(m.id_mov));
   }
 
@@ -8247,9 +8656,13 @@ async function reintegrateOrphanedInventoryExits(singleMovId = null) {
     );
     if (sp && qty > 0) {
       sp.stock_actual = (Number(sp.stock_actual) || 0) + qty;
+      sp.updated_at = Math.max(Date.now(), (Number(sp.updated_at) || 0) + 1);
       totalRestored += qty;
     }
-    orphanIds.add(m.id_mov);
+    if (m && m.id_mov) {
+      recordExplicitDeletionTombstone("movimientos_inventario", m.id_mov);
+      orphanIds.add(m.id_mov);
+    }
   });
 
   db.movimientos_inventario = (db.movimientos_inventario || []).filter((m) => !orphanIds.has(m.id_mov));
@@ -8267,35 +8680,81 @@ function revertSingleInventoryMovement(movId) {
   const mov = (db.movimientos_inventario || []).find((m) => m.id_mov === movId);
   if (!mov) return;
   const isExit = mov.tipo === "salida_orden" || mov.tipo === "salida";
+  const isEntry = mov.tipo === "entrada";
   const qty = Math.max(0, Number(mov.cantidad) || 0);
+  const spPreview = (db.inventario_repuestos || []).find(
+    (r) =>
+      r.id_repuesto === mov.repuesto_id ||
+      (mov.repuesto_nombre && String(r.nombre || "").toLowerCase() === String(mov.repuesto_nombre).toLowerCase())
+  );
+  const curStock = spPreview ? (Number(spPreview.stock_actual) || 0) : 0;
+  const projectedStock = isExit ? (curStock + qty) : (isEntry ? Math.max(0, curStock - qty) : curStock);
 
   Swal.fire({
-    title: isExit ? "¿Revertir esta salida y devolver stock?" : "¿Eliminar este movimiento del historial?",
-    text: isExit
-      ? `Se devolverán +${qty} unidad(es) de "${mov.repuesto_nombre || mov.repuesto_id}" al stock actual y se eliminará el registro.`
-      : `Se eliminará este registro del historial de movimientos.`,
+    title: isExit ? "¿Eliminar / Revertir esta salida de inventario?" : "¿Eliminar este movimiento del historial?",
+    html: `
+      <div style="text-align:left; font-size:13px; line-height:1.45;">
+        <p style="margin-bottom:10px;">
+          Repuesto: <strong>${escapeHtml(mov.repuesto_nombre || mov.repuesto_id)}</strong><br/>
+          Stock físico actual en depósito: <strong>${curStock} uds.</strong>
+        </p>
+        ${(isExit || isEntry) && qty > 0 ? `
+          <label style="display:flex; align-items:flex-start; gap:8px; padding:10px; border-radius:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); cursor:pointer;">
+            <input type="checkbox" id="revert-inv-adjust-stock-chk" checked style="margin-top:3px; width:16px; height:16px;" />
+            <span>
+              <strong>${isExit ? `Devolver +${qty} ud(s) al stock físico` : `Descontar -${qty} ud(s) del stock físico`}</strong>
+              (quedaría en <strong>${projectedStock} uds.</strong>).<br/>
+              <small style="opacity:0.85;">Desmarca esta casilla si el stock actual ya está correcto o duplicado y solo quieres borrar el registro del historial sin alterar el conteo físico.</small>
+            </span>
+          </label>
+        ` : `<p>Se eliminará este registro del historial de movimientos.</p>`}
+      </div>
+    `,
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#dc2626",
     cancelButtonColor: "#64748b",
     cancelButtonText: "Cancelar",
-    confirmButtonText: isExit ? "Sí, devolver stock y eliminar" : "Sí, eliminar"
+    confirmButtonText: "Confirmar eliminación",
+    preConfirm: () => {
+      const chk = document.getElementById("revert-inv-adjust-stock-chk");
+      return { adjustStock: chk ? Boolean(chk.checked) : isExit };
+    }
   }).then(async (res) => {
     if (!res.isConfirmed) return;
-    if (isExit && qty > 0) {
-      const sp = (db.inventario_repuestos || []).find(
-        (r) =>
-          r.id_repuesto === mov.repuesto_id ||
-          (mov.repuesto_nombre && String(r.nombre || "").toLowerCase() === String(mov.repuesto_nombre).toLowerCase())
-      );
-      if (sp) sp.stock_actual = (Number(sp.stock_actual) || 0) + qty;
+    const shouldAdjust = res.value && res.value.adjustStock !== undefined ? Boolean(res.value.adjustStock) : isExit;
+    const sp = (db.inventario_repuestos || []).find(
+      (r) =>
+        r.id_repuesto === mov.repuesto_id ||
+        (mov.repuesto_nombre && String(r.nombre || "").toLowerCase() === String(mov.repuesto_nombre).toLowerCase())
+    );
+    if (sp && shouldAdjust && qty > 0) {
+      if (isExit) {
+        sp.stock_actual = (Number(sp.stock_actual) || 0) + qty;
+      } else if (isEntry) {
+        sp.stock_actual = Math.max(0, (Number(sp.stock_actual) || 0) - qty);
+      }
+      sp.updated_at = Math.max(Date.now(), (Number(sp.updated_at) || 0) + 1);
     }
+    archiveToRecycleBin(
+      "movimiento_inventario",
+      movId,
+      `${String(mov.tipo || "").toUpperCase()} ${qty} uds. — ${mov.repuesto_nombre || mov.repuesto_id}`,
+      mov,
+      shouldAdjust ? "Movimiento inventario revertido" : "Registro inventario eliminado sin alterar stock"
+    );
     db.movimientos_inventario = (db.movimientos_inventario || []).filter((m) => m.id_mov !== movId);
-    saveDatabase(`Movimiento inventario revertido (${mov.repuesto_nombre || movId})`);
+    saveDatabase(`Movimiento inventario eliminado (${mov.repuesto_nombre || movId})`);
     renderApp();
     openInventoryHistoryModal();
-    await flushCloudPush(true, { reason: `Reverso movimiento inventario ${movId}` });
-    showToast(isExit ? `Salida revertida: +${qty} uds. devueltas al inventario.` : "Movimiento eliminado del historial.");
+    await flushCloudPush(true, { reason: `Movimiento inventario eliminado ${movId}` });
+    showToast(
+      shouldAdjust && isExit
+        ? `Salida revertida: +${qty} uds. devueltas al inventario.`
+        : (shouldAdjust && isEntry
+            ? `Entrada revertida: -${qty} uds. descontadas del inventario.`
+            : "Registro eliminado del historial sin modificar el stock físico.")
+    );
   });
 }
 
@@ -8642,8 +9101,9 @@ function saveNewInventorySpare() {
   }
 
   if (!Array.isArray(db.inventario_repuestos)) db.inventario_repuestos = [];
+  const nowTs = Date.now();
   db.inventario_repuestos.push({
-    id_repuesto: "REP-" + Date.now().toString().slice(-4),
+    id_repuesto: "REP-" + nowTs.toString().slice(-4),
     codigo: code.toUpperCase(),
     nombre: name,
     categoria: cat,
@@ -8654,11 +9114,13 @@ function saveNewInventorySpare() {
     unidad: unit,
     ubicacion: ubicacion,
     foto: tempSparePhotoUrl || "",
-    notas: notas
+    notas: notas,
+    updated_at: nowTs
   });
   tempSparePhotoUrl = "";
 
-  saveDatabase();
+  saveDatabase(`Nuevo repuesto inventario (${name})`);
+  flushCloudPush(true, { reason: `Nuevo repuesto ${code.toUpperCase()}` });
   closeModal();
   renderApp();
   showToast(`Repuesto "${name}" registrado exitosamente en el inventario.`);
@@ -8678,15 +9140,15 @@ function openAdjustStockModal(spareId) {
       <div class="form-grid-2">
         <div class="form-field">
           <label>Tipo de Ajuste</label>
-          <select id="adjust-type">
+          <select id="adjust-type" onchange="const q=document.getElementById('adjust-qty'); if(q){ q.min = this.value==='conteo' ? '0' : '1'; if(this.value==='conteo') q.placeholder='0 o cantidad real'; }">
             <option value="entrada">Entrada / Compra (+ Sumar)</option>
             <option value="salida">Salida / Merma (- Restar)</option>
-            <option value="conteo">Conteo Físico Real (= Fijar)</option>
+            <option value="conteo">Conteo Físico Real (= Fijar, permite 0)</option>
           </select>
         </div>
         <div class="form-field">
           <label>Cantidad de Unidades</label>
-          <input type="number" id="adjust-qty" min="1" value="1" required />
+          <input type="number" id="adjust-qty" min="0" value="1" required />
         </div>
       </div>
       <div class="form-field" style="margin-top:10px;">
@@ -8706,10 +9168,16 @@ function saveAdjustStock(spareId) {
   if (!spare) return;
 
   const type = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adjust-type")) || "entrada";
-  const qty = parseInt(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adjust-qty")), 10) || 0;
+  const rawQtyStr = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adjust-qty")) || "").trim();
+  const qty = rawQtyStr === "" ? NaN : parseInt(rawQtyStr, 10);
   const note = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("adjust-note")) || "").trim() || "Ajuste manual";
 
-  if (qty <= 0) {
+  if (type === "conteo") {
+    if (isNaN(qty) || qty < 0) {
+      showToast("Ingresa una cantidad válida mayor o igual a 0 para el conteo físico.", "error");
+      return;
+    }
+  } else if (isNaN(qty) || qty <= 0) {
     showToast("Ingresa una cantidad válida mayor a 0.", "error");
     return;
   }
@@ -8723,9 +9191,12 @@ function saveAdjustStock(spareId) {
     spare.stock_actual = qty;
   }
 
+  const nowTs = Math.max(Date.now(), (Number(spare.updated_at) || 0) + 1);
+  spare.updated_at = nowTs;
+
   if (!Array.isArray(db.movimientos_inventario)) db.movimientos_inventario = [];
   db.movimientos_inventario.unshift({
-    id_mov: "MOV-" + Date.now(),
+    id_mov: "MOV-" + nowTs,
     repuesto_id: spare.id_repuesto,
     repuesto_nombre: spare.nombre,
     tipo: type,
@@ -8733,11 +9204,12 @@ function saveAdjustStock(spareId) {
     stock_anterior: prev,
     stock_nuevo: spare.stock_actual,
     nota: note,
-    fecha: new Date().toISOString(),
+    fecha: getLocalIsoDateTime(),
     responsable: currentUser ? currentUser.nombre : "Javier Andrade"
   });
 
-  saveDatabase();
+  saveDatabase(`Ajuste stock ${spare.nombre} (${prev} -> ${spare.stock_actual})`);
+  flushCloudPush(true, { reason: `Ajuste stock ${spare.codigo || spare.nombre}: ${prev} -> ${spare.stock_actual}` });
   closeModal();
   renderApp();
   showToast(`Stock de "${spare.nombre}" actualizado a ${spare.stock_actual} ${spare.unidad}.`);
@@ -8820,8 +9292,10 @@ function saveEditSpare(spareId) {
     spare.foto = tempSparePhotoUrl;
     tempSparePhotoUrl = "";
   }
+  spare.updated_at = Math.max(Date.now(), (Number(spare.updated_at) || 0) + 1);
 
-  saveDatabase();
+  saveDatabase(`Repuesto editado (${spare.nombre})`);
+  flushCloudPush(true, { reason: `Repuesto actualizado ${spare.codigo || spare.nombre}` });
   closeModal();
   renderApp();
   showToast(`Repuesto "${spare.nombre}" actualizado.`);
@@ -9195,9 +9669,11 @@ function renderDashboardScreen() {
   );
   const valorPiezasEnTaller = piezasEnTaller.reduce((acc, o) => acc + (Number(o.monto_total) || 0), 0);
 
-  // Cuentas por Pagar (Pasivos / Préstamos de maquinaria)
+  // Cuentas por Pagar (Pasivos / Préstamos de maquinaria + Nómina/Personal pendiente por liquidar — v53.0)
   const cxpActivas = (db.cuentas_por_pagar || []).filter((c) => c.estado === "activa");
-  const totalCxpPendiente = cxpActivas.reduce((acc, c) => acc + (Number(c.saldo_pendiente) || 0), 0);
+  const totalCxpPendiente = Number(cxpActivas.reduce((acc, c) => acc + (Number(c.saldo_pendiente) || 0), 0).toFixed(2));
+  const payrollPayables = computePayrollPayablesSummary();
+  const totalCxpCombinado = Number((totalCxpPendiente + payrollPayables.totalPersonal).toFixed(2));
 
   // Conteo por estados del taller
   const countDiag = db.ordenes.filter((o) => o.estado_actual === "diagnostico_presupuesto").length;
@@ -9289,14 +9765,18 @@ function renderDashboardScreen() {
           <span class="kpi-sub">Saldos en calle · Ver detalle <i class="fas fa-arrow-right"></i></span>
         </div>
 
-        <div class="kpi-card" style="cursor:pointer; border:1px solid rgba(239, 68, 68, 0.35);" onclick="openNewAccountPayableModal()" title="Gestionar Cuentas por Pagar y Préstamos">
-          <span class="kpi-label" style="display:flex; justify-content:space-between; align-items:center;">
+        <div class="kpi-card" style="cursor:pointer; border:1px solid rgba(239, 68, 68, 0.35);" onclick="openNewAccountPayableModal()" title="Cuentas por Pagar combinadas: Proveedores/Préstamos + Personal pendiente por liquidar">
+          <span class="kpi-label" style="display:flex; justify-content:space-between; align-items:center; gap:4px; flex-wrap:wrap;">
             <span><i class="fas fa-industry" style="color:#f87171;"></i> Cuentas por Pagar</span>
-            <span style="font-size:10px; padding:1px 7px; border-radius:99px; background:rgba(239,68,68,0.18); color:#fca5a5; font-weight:800;">${cxpActivas.length} Act.</span>
+            <span style="font-size:10px; padding:1px 7px; border-radius:99px; background:rgba(239,68,68,0.18); color:#fca5a5; font-weight:800;">${cxpActivas.length} Act.${payrollPayables.pendingCount > 0 ? ` · ${payrollPayables.pendingCount} Pers.` : ""}</span>
           </span>
-          <div class="kpi-value" style="color:#f87171;">$${totalCxpPendiente.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCxpPendiente * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
-          <span class="kpi-sub">Maquinaria, préstamos y proveedores</span>
+          <div class="kpi-value" style="color:#f87171;">$${totalCxpCombinado.toFixed(2)}</div>
+          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCxpCombinado * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
+          <span class="kpi-sub" style="display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center;">
+            <span>Prov./Prést.: <strong>$${totalCxpPendiente.toFixed(2)}</strong></span>
+            <span>·</span>
+            <span onclick="event.stopPropagation(); navigateTab('commissions_hr');" style="color:#f59e0b; font-weight:900; text-decoration:underline; cursor:pointer;" title="Ver desglose en Personal y Comisiones (Admin $${payrollPayables.administrativos.toFixed(2)} · Téc $${payrollPayables.tecnicos.toFixed(2)} · Ext $${payrollPayables.externos.toFixed(2)})">Personal: $${payrollPayables.totalPersonal.toFixed(2)} <i class="fas fa-arrow-right" style="font-size:9px;"></i></span>
+          </span>
         </div>
 
         <div class="kpi-card" style="border:1.5px solid rgba(245, 223, 0, 0.45);">
@@ -9392,10 +9872,15 @@ function renderDashboardScreen() {
               <i class="fas fa-industry" style="color:#f87171;"></i> Cuentas por Pagar &amp; Préstamos de Maquinaria
             </h3>
           </div>
-          <div style="display:flex; align-items:center; gap:8px;">
-            <div style="font-size:13px; color:#cbd5e1;">
-              Deuda Total Pendiente: <strong style="color:#ef4444; font-family:'JetBrains Mono',monospace;">$${totalCxpPendiente.toFixed(2)}</strong>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div style="font-size:12.5px; color:var(--text-secondary);">
+              Deudas/Prov.: <strong style="color:#ef4444; font-family:'JetBrains Mono',monospace;">$${totalCxpPendiente.toFixed(2)}</strong>
+              · Personal: <strong style="color:#f59e0b; font-family:'JetBrains Mono',monospace; cursor:pointer; text-decoration:underline;" onclick="navigateTab('commissions_hr')">$${payrollPayables.totalPersonal.toFixed(2)}</strong>
+              · Total: <strong style="color:#ef4444; font-family:'JetBrains Mono',monospace;">$${totalCxpCombinado.toFixed(2)}</strong>
             </div>
+            <button type="button" class="btn btn--ghost btn--xs" onclick="navigateTab('commissions_hr')" title="Ir a Personal y Comisiones">
+              <i class="fas fa-users"></i> Personal ($${payrollPayables.totalPersonal.toFixed(2)})
+            </button>
             <button type="button" class="btn btn--danger btn--xs" onclick="openNewAccountPayableModal()">
               <i class="fas fa-plus"></i> Registrar Préstamo / Compra
             </button>
@@ -12462,16 +12947,17 @@ function renderOrderCardTelegramStyle(order) {
               const lSum = getOrderLedgerPaymentsSummary(order.id_orden);
               const ordPaid = Number(order.monto_abonado || 0);
               const ordTot = Number(order.monto_total || 0);
-              const hasMismatch = lSum.count > 0 && Math.abs(lSum.sum - ordPaid) > 0.01;
-              const hasOverpay = lSum.sum > ordTot + 0.01;
+              const expectedPaid = Number(lSum.totalWithMigrated !== undefined ? lSum.totalWithMigrated : lSum.sum);
+              const hasMismatch = lSum.count > 0 && Math.abs(expectedPaid - ordPaid) > 0.01;
+              const hasOverpay = expectedPaid > ordTot + 0.01;
               if (!hasMismatch && !hasOverpay) return "";
               return `
                 <div style="margin-top:8px; padding:7px 10px; border-radius:9px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px;">
                   <span style="color:#fbbf24; font-weight:800;">
                     <i class="fas fa-scale-unbalanced"></i>
                     ${hasOverpay
-                      ? `Caja tiene $${lSum.sum.toFixed(2)} (${lSum.count} pagos) vs factura $${ordTot.toFixed(2)}. Revisa duplicados en Libro Diario.`
-                      : `Caja registra $${lSum.sum.toFixed(2)} (${lSum.count} pago/s) vs $${ordPaid.toFixed(2)} en ficha.`}
+                      ? `Caja tiene $${expectedPaid.toFixed(2)} (${lSum.count} pagos) vs factura $${ordTot.toFixed(2)}. Revisa duplicados en Libro Diario.`
+                      : `Caja registra $${expectedPaid.toFixed(2)} (${lSum.count} pago/s) vs $${ordPaid.toFixed(2)} en ficha.`}
                   </span>
                   <button type="button" class="btn btn--gold btn--xs" style="padding:3px 8px; font-size:10.5px;" onclick="syncOrderBalanceWithLedgerAndSave('${order.id_orden}')">
                     <i class="fas fa-sync"></i> Conciliar Saldo
@@ -12501,15 +12987,24 @@ function renderOrderCardTelegramStyle(order) {
               ${assignmentsHtml}
               ${(() => {
                 const unassignedCount = subtasks.filter((s) => !s.tecnico_id).length;
-                const openCount = subtasks.filter((s) => !s.tecnico_id || s.estado_subtarea !== "terminado").length;
+                const assignedOpenCount = subtasks.filter((s) => s.tecnico_id && s.estado_subtarea !== "terminado").length;
+                const openCount = unassignedCount + assignedOpenCount;
                 const isLateQcOrDelivery = ["calidad", "control_calidad", "entrega", "entregado"].includes(order.estado_actual);
+                const isInQcStage = order.estado_actual === "calidad" || order.estado_actual === "control_calidad";
                 if (isLateQcOrDelivery && openCount > 0 && canManage) {
                   return `
-                    <div class="partial-assign-anchor-pill" style="justify-content:space-between; flex-wrap:wrap;">
+                    <div class="partial-assign-anchor-pill" style="justify-content:space-between; flex-wrap:wrap; gap:6px;">
                       <span><i class="fas fa-exclamation-triangle"></i> ${openCount} trabajo(s) pendiente(s) o por asignar en esta orden</span>
-                      <button type="button" class="btn btn--gold btn--xs" style="padding:3px 8px; font-size:10.5px;" onclick="returnOrderToServiceForPendingWork('${order.id_orden}')">
-                        <i class="fas fa-arrow-left"></i> Mover a 4. Servicio
-                      </button>
+                      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        ${isInQcStage && assignedOpenCount > 0 ? `
+                          <button type="button" class="btn btn--success btn--xs" style="padding:3px 8px; font-size:10.5px;" onclick="moveOrderToQualityControl('${order.id_orden}')" title="Marcar los trabajos asignados como terminados, limpiar el aviso y sacar la pieza de la mesa del técnico">
+                            <i class="fas fa-check-double"></i> Cerrar Tareas en 5. Calidad
+                          </button>
+                        ` : ""}
+                        <button type="button" class="btn btn--gold btn--xs" style="padding:3px 8px; font-size:10.5px;" onclick="returnOrderToServiceForPendingWork('${order.id_orden}')">
+                          <i class="fas fa-arrow-left"></i> Mover a 4. Servicio
+                        </button>
+                      </div>
                     </div>
                   `;
                 }
@@ -13652,17 +14147,21 @@ function confirmDeliverAndArchiveOrder(orderId) {
 
   // Transición oficial a Archivados & Garantía + Activación de Garantía de 1 Mes (30 días) a partir de HOY
   const warrantyEndIso = addDaysToIsoDate(todayIso, WARRANTY_DAYS_RENACER);
+  const ordTs = Math.max(nowTs, (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
+  finalizeOrderAssignedSubtasksForQuality(order, ordTs, todayIso);
 
   order.estado_actual = "archivado";
   order.subestado_ejecucion = "terminado";
+  order.devuelto_calidad = false;
+  order.motivo_rechazo_qc = "";
   order.factura_bloqueada = true;
   if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowStr;
   order.fecha_entrega = todayIso;
   order.fecha_archivado = now.toISOString();
   order.fecha_garantia_hasta = warrantyEndIso;
-  order.fin_updated_at = nowTs;
-  order.stage_updated_at = nowTs;
-  order.updated_at = nowTs;
+  order.fin_updated_at = ordTs;
+  order.stage_updated_at = ordTs;
+  order.updated_at = ordTs;
 
   const paySummary = collectedPayments.length
     ? `Finiquito cobrado: $${saldo.toFixed(2)} en ${collectedPayments.length} soporte(s) (${collectedPayments.map((p) => `${p.cuenta_label}: $${p.monto.toFixed(2)}`).join(" + ")}).`
@@ -13709,7 +14208,7 @@ function openWarrantyClaimModal(orderId) {
   Swal.fire({
     title: `Activar Garantía (Reingreso) — Troquel #${order.codigo_troquel}`,
     html: `
-      <p style="font-size:13px; color:#cbd5e1; margin-bottom:12px;">
+      <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">
         Registra el motivo por el cual el cliente <strong>${escapeHtml(order.nombre_cliente)}</strong> reingresa la pieza (${escapeHtml(order.datos_motor.marca)} ${escapeHtml(order.datos_motor.modelo)}) bajo garantía.
       </p>
       <textarea id="swal-warranty-reason" class="swal2-textarea" placeholder="Describe la falla, fuga de compresión, sonido o ajuste requerido..." style="width:90%; font-size:13px;"></textarea>
@@ -16887,6 +17386,7 @@ function saveNewOrder(targetMode = false) {
       if (sp) {
         const cant = Math.max(1, Number(it.cantidad) || Number(it.cantidad_descontar) || 1);
         sp.stock_actual = Math.max(0, (Number(sp.stock_actual) || 0) - cant);
+        sp.updated_at = Math.max(Date.now(), (Number(sp.updated_at) || 0) + 1);
         if (!Array.isArray(db.movimientos_inventario)) db.movimientos_inventario = [];
         db.movimientos_inventario.unshift({
           id_mov: "MOV-" + Date.now() + "-" + idx,
@@ -17102,18 +17602,20 @@ function selectFinCondition(optionKey, montoTotal) {
 
   if (optionKey === "credito") {
     const curAbono = Number(tempFinConditionState.prevAbonado) || 0;
-    const curSaldo = Math.max(0, Number(montoTotal) - curAbono);
+    const curSaldo = Math.max(0, Number((Number(montoTotal) - curAbono).toFixed(2)));
+    const isAdditive = curAbono > 0;
+    tempFinConditionState.isAdditiveMode = isAdditive;
     detailsBox.innerHTML = `
       <div class="form-section-title" style="color:#0284c7;">
         <i class="fas fa-toggle-on"></i> Interruptor Activado: Excepción / Taller Aliado (Crédito Flexible)
       </div>
       <p style="font-size:13px; color:var(--text-muted); margin-bottom:10px;">
-        Esta orden queda autorizada sin exigir pago previo. Si el cliente realiza un abono o liquida el total ahora, indica el monto, cuenta y adjunta la <strong>foto del comprobante</strong> debajo.
+        Esta orden queda autorizada sin exigir pago previo. ${isAdditive ? `Ya tiene <strong>$${curAbono.toFixed(2)}</strong> abonados (Resto actual: <strong>$${curSaldo.toFixed(2)}</strong>). Indica abajo solo el <strong>nuevo monto recibido hoy</strong>.` : `Si el cliente realiza un abono o liquida el total ahora, indica el monto, cuenta y adjunta la <strong>foto del comprobante</strong> debajo.`}
       </p>
       <div class="form-grid-2">
         <div class="form-field">
-          <label>Abono Acumulado / Cobro Recibido ($)</label>
-          <input type="number" id="fin-input-abono" value="${formatInputDecimal(curAbono, 3)}" min="0" max="${montoTotal}" step="0.001" oninput="recalcPendingBalance(${montoTotal})" style="font-weight:900; font-size:16px;" />
+          <label>${isAdditive ? "Nuevo Abono / Pago Recibido Hoy ($)" : "Abono / Cobro Recibido ($)"}</label>
+          <input type="number" id="fin-input-abono" ${isAdditive ? `data-additive-mode="1" data-prev-abono="${curAbono.toFixed(2)}" value="0" max="${curSaldo.toFixed(2)}"` : `value="0" max="${montoTotal}"`} min="0" step="0.001" oninput="recalcPendingBalance(${montoTotal})" style="font-weight:900; font-size:16px;" />
         </div>
         <div class="form-field">
           <label>Resto Pendiente en Cuenta por Cobrar ($)</label>
@@ -17131,32 +17633,48 @@ function selectFinCondition(optionKey, montoTotal) {
     return;
   }
 
-  const defaultAbono = optionKey === "pago_total" ? montoTotal : Math.max(Number(tempFinConditionState.prevAbonado) || 0, Math.round(montoTotal * 0.5));
-  const defaultSaldo = Math.max(0, montoTotal - defaultAbono);
-  const defaultDeltaAbono = Math.max(0, Number((defaultAbono - (Number(tempFinConditionState.prevAbonado) || 0)).toFixed(2)));
+  const prevAb = Math.max(0, Number(tempFinConditionState.prevAbonado) || 0);
+  const curResto = Math.max(0, Number((Number(montoTotal) - prevAb).toFixed(2)));
+  const isAdditiveAbono = optionKey === "abono" && prevAb > 0;
+  tempFinConditionState.isAdditiveMode = isAdditiveAbono;
+  const defaultInputVal = optionKey === "pago_total"
+    ? Number(montoTotal)
+    : (isAdditiveAbono ? curResto : Math.round(montoTotal * 0.5));
+  const defaultAccumulated = optionKey === "pago_total"
+    ? Number(montoTotal)
+    : (isAdditiveAbono ? Number((prevAb + defaultInputVal).toFixed(2)) : defaultInputVal);
+  const defaultSaldo = Math.max(0, Number((Number(montoTotal) - defaultAccumulated).toFixed(2)));
+  const defaultDeltaAbono = Math.max(0, Number((defaultAccumulated - prevAb).toFixed(2)));
   tempPaymentChangePhotos.fin = "";
 
   detailsBox.innerHTML = `
     <div class="form-section-title">
-      <i class="fas fa-receipt"></i> Detalle del ${optionKey === "pago_total" ? "Pago Total (100%)" : "Abono Inicial / Acumulado"} y Soporte Multimedia
+      <i class="fas fa-receipt"></i> Detalle del ${optionKey === "pago_total" ? "Pago Total (100%)" : (isAdditiveAbono ? "Nuevo Abono Adicional" : "Abono Inicial")} y Soporte Multimedia
     </div>
+    ${prevAb > 0 ? `
+      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 12px; margin-bottom:10px; border-radius:10px; background:rgba(22,163,74,0.1); border:1px solid rgba(34,197,94,0.35); font-size:12px;">
+        <span>Total Factura: <strong>$${Number(montoTotal).toFixed(2)}</strong></span>
+        <span>Ya Abonado: <strong style="color:#16a34a;">$${prevAb.toFixed(2)}</strong></span>
+        <span>Resto Actual: <strong style="color:${curResto > 0 ? "#dc2626" : "#16a34a"};">$${curResto.toFixed(2)}</strong></span>
+      </div>
+    ` : ""}
     <div class="form-grid-2">
       <div class="form-field">
-        <label>Monto Recibido Total ($) *</label>
+        <label>${optionKey === "pago_total" ? (prevAb > 0 ? `Total Acumulado (Cobra Hoy: $${curResto.toFixed(2)}) *` : "Monto Recibido Total ($) *") : (isAdditiveAbono ? "Nuevo Abono a Recibir Hoy ($) *" : "Monto del Abono Recibido ($) *")}</label>
         <input
           type="number"
           id="fin-input-abono"
-          value="${defaultAbono}"
+          value="${defaultInputVal}"
           ${optionKey === "pago_total" ? "readonly" : ""}
+          ${isAdditiveAbono ? `data-additive-mode="1" data-prev-abono="${prevAb.toFixed(2)}" max="${curResto.toFixed(2)}"` : `max="${montoTotal}"`}
           min="0.01"
-          max="${montoTotal}"
           step="0.01"
-          oninput="recalcPendingBalance(${montoTotal}); updatePaymentChangePreview('fin', 'fin-input-abono', 'fin-input-cuenta', ${Number(tempFinConditionState.prevAbonado) || 0});"
+          oninput="recalcPendingBalance(${montoTotal}); updatePaymentChangePreview('fin', 'fin-input-abono', 'fin-input-cuenta', ${isAdditiveAbono ? 0 : prevAb});"
           style="font-weight:900; font-size:16px;"
         />
       </div>
       <div class="form-field">
-        <label>Resto Pendiente ($)</label>
+        <label>Resto Pendiente Final ($)</label>
         <input
           type="text"
           id="fin-input-saldo"
@@ -17167,12 +17685,12 @@ function selectFinCondition(optionKey, montoTotal) {
       </div>
       <div class="form-field" style="grid-column:1/-1;">
         <label>Cuenta / Banco de Ingreso *</label>
-        <select id="fin-input-cuenta" style="font-weight:800;" onchange="updatePaymentChangePreview('fin', 'fin-input-abono', 'fin-input-cuenta', ${Number(tempFinConditionState.prevAbonado) || 0})">
+        <select id="fin-input-cuenta" style="font-weight:800;" onchange="updatePaymentChangePreview('fin', 'fin-input-abono', 'fin-input-cuenta', ${isAdditiveAbono ? 0 : prevAb})">
           ${bankOptionsHtml}
         </select>
       </div>
     </div>
-    ${buildPaymentChangeBoxHtml("fin", "fin-input-abono", "fin-input-cuenta", defaultDeltaAbono, Number(tempFinConditionState.prevAbonado) || 0)}
+    ${buildPaymentChangeBoxHtml("fin", "fin-input-abono", "fin-input-cuenta", defaultDeltaAbono, isAdditiveAbono ? 0 : prevAb)}
     ${proofUploadBlockHtml(false)}
   `;
 }
@@ -17181,8 +17699,11 @@ function recalcPendingBalance(montoTotal) {
   const abonoEl = document.getElementById("fin-input-abono");
   const saldoEl = document.getElementById("fin-input-saldo");
   if (!abonoEl || !saldoEl) return;
-  const abono = Math.max(0, Number(abonoEl.value) || 0);
-  const saldo = Math.max(0, montoTotal - abono);
+  const rawVal = Math.max(0, Number(abonoEl.value) || 0);
+  const isAdditive = abonoEl.getAttribute && abonoEl.getAttribute("data-additive-mode") === "1";
+  const prevAb = isAdditive ? (Math.max(0, Number(abonoEl.getAttribute("data-prev-abono")) || 0)) : 0;
+  const totalAbonado = isAdditive ? (prevAb + rawVal) : rawVal;
+  const saldo = Math.max(0, Number((montoTotal - totalAbonado).toFixed(2)));
   saldoEl.value = "$" + saldo.toFixed(2);
   saldoEl.style.color = saldo > 0 ? "#dc2626" : "#16a34a";
 }
@@ -17205,10 +17726,36 @@ function confirmFinancialCondition() {
   const opt = tempFinConditionState.selectedOption;
   const abonoInput = document.getElementById("fin-input-abono");
   const cuentaInput = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("fin-input-cuenta")) || ((_o2) => (_o2 != null ? _o2.id : undefined))(getConfiguredBankAccounts()[0]) || "efectivo";
-  const nuevoAbono = opt === "pago_total" ? Number(order.monto_total) : Math.max(0, Number(((_o0) => (_o0 != null ? _o0.value : undefined))(abonoInput)) || 0);
-  const diferenciaAbono = Math.max(0, Number((nuevoAbono - (Number(order.monto_abonado) || 0)).toFixed(2)));
+  const prevAbonoActual = Math.max(0, Number(order.monto_abonado) || 0);
+  const curRestoActual = Math.max(0, Number(computeOrderPendingBalance(order) || 0));
+  const isAdditiveMode = Boolean(
+    tempFinConditionState.isAdditiveMode ||
+    (abonoInput && abonoInput.getAttribute && abonoInput.getAttribute("data-additive-mode") === "1")
+  );
+  const rawInputVal = Math.max(0, Number(((_o0) => (_o0 != null ? _o0.value : undefined))(abonoInput)) || 0);
 
-  if ((opt === "pago_total" || opt === "abono") && !tempFinConditionState.proofPhotoDataUrl) {
+  let nuevoAbono = prevAbonoActual;
+  let diferenciaAbono = 0;
+  if (opt === "pago_total") {
+    diferenciaAbono = curRestoActual;
+    nuevoAbono = Number((prevAbonoActual + diferenciaAbono).toFixed(2));
+  } else if (isAdditiveMode) {
+    if (rawInputVal > curRestoActual + 0.01) {
+      showToast(`El monto recibido ($${rawInputVal.toFixed(2)}) excede el resto pendiente actual ($${curRestoActual.toFixed(2)}).`, "error");
+      return;
+    }
+    diferenciaAbono = Number(rawInputVal.toFixed(2));
+    nuevoAbono = Number((prevAbonoActual + diferenciaAbono).toFixed(2));
+  } else {
+    if (rawInputVal < prevAbonoActual - 0.01) {
+      showToast(`Esta orden ya tiene $${prevAbonoActual.toFixed(2)} abonados. Para reducir un pago existente, edítalo o elimínalo en Libro Diario.`, "warning");
+      return;
+    }
+    nuevoAbono = Number(rawInputVal.toFixed(2));
+    diferenciaAbono = Math.max(0, Number((nuevoAbono - prevAbonoActual).toFixed(2)));
+  }
+
+  if ((opt === "pago_total" || opt === "abono") && diferenciaAbono > 0 && !tempFinConditionState.proofPhotoDataUrl) {
     showToast("Es obligatorio adjuntar la foto del capture o de los billetes recibidos.", "error");
     return;
   }
@@ -18686,7 +19233,7 @@ function returnOrderToServiceForPendingWork(orderId) {
   const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
   if (!order) return;
   const prevStage = order.estado_actual;
-  const nowTs = Date.now();
+  const nowTs = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
   order.estado_actual = "servicio";
   order.subestado_ejecucion = "pendiente";
   order.qc_aprobado = false;
@@ -18709,6 +19256,7 @@ function returnOrderToServiceForPendingWork(orderId) {
   });
 
   saveDatabase(`Orden #${order.codigo_troquel} movida a 4. Servicio`);
+  flushCloudPush(true, { reason: `Orden #${order.codigo_troquel} movida a 4. Servicio`, actorRole: currentUser ? currentUser.rol : null });
   renderApp();
   showToast(`Troquel #${order.codigo_troquel} movido a 4. Servicio para asignar/completar trabajos pendientes.`, "success");
 }
@@ -19082,33 +19630,85 @@ function moveOrderToTerminado(orderId) {
   showToast(`Orden ${order.id_orden} (Troquel #${order.codigo_troquel}) pasada a 4. Terminado.`);
 }
 
+function finalizeOrderAssignedSubtasksForQuality(order, baseTs, todayIso) {
+  const result = { finalizedCount: 0, unassignedCount: 0, finalizedTechNames: [] };
+  if (!order || !Array.isArray(db.subtareas)) return result;
+  const subs = db.subtareas.filter((s) => s && s.orden_id === order.id_orden);
+  const techNamesSet = new Set();
+  const safeBaseTs = Math.max(Date.now(), Number(baseTs) || 0);
+  const safeDate = todayIso || getLocalIsoDate();
+
+  subs.forEach((s) => {
+    if (!s.tecnico_id) {
+      result.unassignedCount += 1;
+      return;
+    }
+    if (s.estado_subtarea !== "terminado") {
+      try { accumulateSubtaskActiveTime(s); } catch (e) {}
+      if (!s.minutos_acumulados || s.minutos_acumulados === 0) {
+        s.minutos_acumulados = Math.max(1, Math.round((Number(s.segundos_acumulados) || 0) / 60));
+      }
+      s.tiempo_neto_min = Number(s.minutos_acumulados) || 0;
+      s.estado_subtarea = "terminado";
+      s.inicio_activo_ts = null;
+      if (!s.fecha_terminado) s.fecha_terminado = safeDate;
+      if (!s.fecha_fin) s.fecha_fin = s.fecha_terminado;
+      s.updated_at = Math.max(safeBaseTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
+      result.finalizedCount += 1;
+      if (s.nombre_tecnico) techNamesSet.add(s.nombre_tecnico);
+    }
+  });
+
+  order.tiempo_neto_minutos = subs.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
+  result.finalizedTechNames = Array.from(techNamesSet);
+  return result;
+}
+
 function moveOrderToQualityControl(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
-  const nowTs = Date.now();
+  const nowTs = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
   const nowStr = getLocalIsoDateTime();
+  const todayIso = getLocalIsoDate();
+
+  // v52.9.2: Al pasar a 5. Control de Calidad desde Gerencia, cerrar automáticamente las tareas asignadas
+  // que seguían abiertas/en proceso para sacar la pieza de la mesa del técnico y limpiar el aviso de rechazo QC.
+  const finInfo = finalizeOrderAssignedSubtasksForQuality(order, nowTs, todayIso);
+
   order.estado_actual = "control_calidad";
   order.subestado_ejecucion = "terminado";
+  order.devuelto_calidad = false;
+  order.motivo_rechazo_qc = "";
   if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowStr;
   order.stage_updated_at = nowTs;
   order.updated_at = nowTs;
+
+  const closedNote = finInfo.finalizedCount > 0
+    ? ` Se marcaron como finalizadas ${finInfo.finalizedCount} tarea(s) abierta(s) (${finInfo.finalizedTechNames.join(", ") || "técnico asignado"}) y se retiró la pieza de su mesa.`
+    : "";
   db.bitacora.push({
-    id_mensaje: "MSG-" + Date.now(),
+    id_mensaje: "MSG-" + nowTs,
     orden_id: order.id_orden,
     codigo_troquel: order.codigo_troquel,
-    autor_id: currentUser.id_usuario,
-    autor_nombre: currentUser.nombre,
-    autor_rol: currentUser.rol_label,
+    autor_id: currentUser ? currentUser.id_usuario : "USR-SYS",
+    autor_nombre: currentUser ? currentUser.nombre : "Gerencia",
+    autor_rol: currentUser ? currentUser.rol_label : "Gerencia",
     tipo_evento: "control_calidad",
-    mensaje: `Orden en 5. Control de Calidad para evaluación de tolerancia y acabado.`,
+    mensaje: `Orden en 5. Control de Calidad para evaluación de tolerancia y acabado.${closedNote}`,
     foto_adjunta_url: "",
     fecha_hora: nowStr
   });
 
-  saveDatabase();
+  saveDatabase(`Orden #${order.codigo_troquel} pasada a 5. Calidad`);
+  flushCloudPush(true, { reason: `Paso a 5. Calidad Troquel #${order.codigo_troquel}`, actorRole: currentUser ? currentUser.rol : null });
   renderApp();
-  showToast(`Orden ${order.id_orden} en 5. Control de Calidad.`);
+  showToast(
+    finInfo.finalizedCount > 0
+      ? `Troquel #${order.codigo_troquel} en 5. Calidad (${finInfo.finalizedCount} tarea/s cerrada/s y retirada/s de la mesa del técnico).`
+      : `Orden ${order.id_orden} en 5. Control de Calidad.`,
+    "success"
+  );
 }
 
 function renderQualityAndDeliveryScreen() {
@@ -19270,8 +19870,8 @@ function rejectQualityControlAndReturn(orderId) {
     return;
   }
 
-  // Regresar a 4. Servicio y reabrir subtareas seleccionadas con marca qc_reset_ts para el merge 3-Way
-  const nowTs = Date.now();
+  // Regresar a 4. Servicio y reabrir subtareas seleccionadas con marca qc_reset_ts monotónica para el merge 3-Way
+  const nowTs = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
   order.estado_actual = "asignacion_ejecucion";
   order.subestado_ejecucion = "pendiente";
   order.devuelto_calidad = true;
@@ -19280,10 +19880,11 @@ function rejectQualityControlAndReturn(orderId) {
   order.updated_at = nowTs;
 
   subsToReopen.forEach((s) => {
+    const subResetTs = Math.max(nowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
     s.estado_subtarea = "pendiente";
     s.inicio_activo_ts = null;
-    s.qc_reset_ts = nowTs;
-    s.updated_at = nowTs;
+    s.qc_reset_ts = subResetTs;
+    s.updated_at = subResetTs;
   });
 
   const reopenedTechs = [...new Set(subsToReopen.map((s) => s.nombre_tecnico).filter(Boolean))].join(", ") || "Técnico asignado";
@@ -19385,8 +19986,12 @@ function approveAndDeliverOrder(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
-  const nowTs = Date.now();
+  const nowTs = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
   const nowStr = getLocalIsoDateTime();
+  const todayIso = getLocalIsoDate();
+
+  // Cerrar cualquier subtarea asignada que haya quedado abierta para que salga de la mesa del técnico
+  finalizeOrderAssignedSubtasksForQuality(order, nowTs, todayIso);
 
   // Pasar a estación 6. En Entrega SIN crear asientos automáticos en Finanzas, SIN alterar saldo ni activar garantía todavía
   order.estado_actual = "entregado";
@@ -19395,6 +20000,7 @@ function approveAndDeliverOrder(orderId) {
   order.qc_aprobado = true;
   order.factura_bloqueada = false;
   order.devuelto_calidad = false;
+  order.motivo_rechazo_qc = "";
   order.fecha_garantia_hasta = "";
   order.stage_updated_at = nowTs;
   order.updated_at = nowTs;
@@ -19423,6 +20029,7 @@ function approveAndDeliverOrder(orderId) {
   });
 
   saveDatabase(`Calidad aprobada -> 6. En Entrega (#${order.codigo_troquel})`);
+  flushCloudPush(true, { reason: `Calidad aprobada Troquel #${order.codigo_troquel}`, actorRole: currentUser ? currentUser.rol : null });
   closeModal();
   renderApp();
   showToast(`Troquel #${order.codigo_troquel} aprobado en Calidad y ubicado en 6. En Entrega (Resto: $${Number(order.saldo_pendiente || 0).toFixed(2)}).`, "success");
@@ -21169,12 +21776,12 @@ function renderWorkerPanelScreen() {
   const activeScopeIds = getWorkerPanelScopeIds(activeWorkerId);
   const workerObj = db.usuarios.find((u) => u.id_usuario === activeWorkerId) || currentUser;
 
-  // RESTRICCIÓN DE VISIBILIDAD: Solo órdenes que NO estén en 1 ni en 2
+  // RESTRICCIÓN DE VISIBILIDAD: Solo órdenes que NO estén en 1, 2 ni Anuladas
   const visibleSubtasks = db.subtareas.filter((s) => {
     if (!activeScopeIds.includes(s.tecnico_id)) return false;
     const parentOrder = db.ordenes.find((o) => o.id_orden === s.orden_id);
     if (!parentOrder) return false;
-    if (parentOrder.estado_actual === "diagnostico_presupuesto" || parentOrder.estado_actual === "esperando_aprobacion_abono" || parentOrder.estado_actual === "recepcion" || parentOrder.estado_actual === "diagnostico") {
+    if (parentOrder.estado_actual === "anulado" || parentOrder.estado_actual === "diagnostico_presupuesto" || parentOrder.estado_actual === "esperando_aprobacion_abono" || parentOrder.estado_actual === "recepcion" || parentOrder.estado_actual === "diagnostico") {
       return false;
     }
     return true;
@@ -21255,7 +21862,13 @@ function renderWorkerPanelScreen() {
   const doneGroups = [];
   orderGroups.forEach((g) => {
     const allSubsDone = g.subtasks.length > 0 && g.subtasks.every((s) => s.estado_subtarea === "terminado");
-    if (allSubsDone) {
+    const ordStage = g.order ? String(g.order.estado_actual || "") : "";
+    const orderAlreadyPassedProduction =
+      ordStage === "entrega" ||
+      ordStage === "entregado" ||
+      ordStage === "archivado" ||
+      ((ordStage === "calidad" || ordStage === "control_calidad") && !g.order.devuelto_calidad);
+    if (allSubsDone || orderAlreadyPassedProduction) {
       doneGroups.push(g);
     } else {
       pendingGroups.push(g);
@@ -22011,11 +22624,12 @@ function confirmSubtaskCompletion(subtaskId) {
   sub.tiempo_neto_min = sub.minutos_acumulados;
 
   sub.estado_subtarea = "terminado";
+  sub.inicio_activo_ts = null;
   sub.foto_terminado_url = tempFinishSubtaskPhoto;
   sub.foto_evidencia_terminado = tempFinishSubtaskPhoto;
   sub.fecha_terminado = getLocalIsoDate();
   sub.fecha_fin = sub.fecha_terminado;
-  sub.updated_at = nowTs;
+  sub.updated_at = Math.max(nowTs, (Number(sub.updated_at) || 0) + 1, (Number(sub.qc_reset_ts) || 0) + 1);
 
   const ord = db.ordenes.find((o) => o.id_orden === sub.orden_id);
   if (ord) {
@@ -22029,17 +22643,20 @@ function confirmSubtaskCompletion(subtaskId) {
     const allOrderSubs = db.subtareas.filter((s) => s.orden_id === ord.id_orden);
     const allDone = canOrderAutoAdvanceToQuality(ord, allOrderSubs);
     const remainingOpenOrUnassigned = allOrderSubs.filter((s) => !s.tecnico_id || s.estado_subtarea !== "terminado").length;
+    const ordMonotonicTs = Math.max(nowTs, (Number(ord.updated_at) || 0) + 1, (Number(ord.stage_updated_at) || 0) + 1);
     ord.tiempo_neto_minutos = allOrderSubs.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
-    ord.updated_at = nowTs;
+    ord.updated_at = ordMonotonicTs;
 
     const alreadyBeyondQc = ["calidad", "control_calidad", "entrega", "entregado", "archivado", "anulado"].includes(ord.estado_actual);
-    if (allDone && !alreadyBeyondQc) {
+    const isCurrentlyInQc = ord.estado_actual === "calidad" || ord.estado_actual === "control_calidad";
+    if (allDone && (!alreadyBeyondQc || isCurrentlyInQc)) {
       ord.subestado_ejecucion = "terminado";
       if (!ord.fecha_fin_produccion) ord.fecha_fin_produccion = getLocalIsoDateTime();
       // Fase 3 Punto 5: Transfiere la orden al estado de Control de Calidad (jamás retrocede 6. Entrega ni Archivada)
       ord.estado_actual = "control_calidad";
       ord.devuelto_calidad = false;
-      ord.stage_updated_at = nowTs;
+      ord.motivo_rechazo_qc = "";
+      ord.stage_updated_at = ordMonotonicTs;
     }
 
     db.bitacora.push({
@@ -22100,13 +22717,13 @@ function startWorkerTroquelWork(orderId, workerId) {
     s.estado_subtarea = "empezado";
     s.inicio_activo_ts = idx === 0 ? nowTs : null;
     if (!s.fecha_inicio) s.fecha_inicio = nowLocalStr;
-    s.updated_at = nowTs;
+    s.updated_at = Math.max(nowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
   });
 
   if (ord) {
     ord.subestado_ejecucion = "empezado";
     if (!ord.fecha_inicio_produccion) ord.fecha_inicio_produccion = nowLocalStr;
-    ord.updated_at = nowTs;
+    ord.updated_at = Math.max(nowTs, (Number(ord.updated_at) || 0) + 1);
     const summaryLabel = pendingSubs.map((s) => s.descripcion_servicio).join(", ");
     registerWorkerActiveDayProject(
       targetWorkerId,
@@ -22181,7 +22798,7 @@ function confirmPauseWorkerTroquelWithNote(orderId, workerId) {
   pendingSubs.forEach((s) => {
     accumulateSubtaskActiveTime(s);
     s.estado_subtarea = "pausado";
-    s.updated_at = nowTs;
+    s.updated_at = Math.max(nowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
   });
 
   const ord = db.ordenes.find((o) => o.id_orden === orderId);
@@ -22190,7 +22807,7 @@ function confirmPauseWorkerTroquelWithNote(orderId, workerId) {
     ord.tiempo_neto_minutos = db.subtareas
       .filter((s) => s.orden_id === ord.id_orden)
       .reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
-    ord.updated_at = nowTs;
+    ord.updated_at = Math.max(nowTs, (Number(ord.updated_at) || 0) + 1);
 
     db.bitacora.push({
       id_mensaje: "MSG-" + nowTs,
@@ -22340,11 +22957,12 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
     }
     s.tiempo_neto_min = Number(s.minutos_acumulados) || 0;
     s.estado_subtarea = "terminado";
+    s.inicio_activo_ts = null;
     s.foto_terminado_url = tempFinishSubtaskPhoto;
     s.foto_evidencia_terminado = tempFinishSubtaskPhoto;
     s.fecha_terminado = todayIso;
     s.fecha_fin = todayIso;
-    s.updated_at = nowTs;
+    s.updated_at = Math.max(nowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
     totalBatchMinutes += Number(s.minutos_acumulados) || 0;
     totalCommBatch += Number(s.comision_base_tecnico) || 0;
   });
@@ -22364,19 +22982,22 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
     const allOrderSubs = db.subtareas.filter((s) => s.orden_id === ord.id_orden);
     const allDone = canOrderAutoAdvanceToQuality(ord, allOrderSubs);
     const remainingOpenOrUnassigned = allOrderSubs.filter((s) => !s.tecnico_id || s.estado_subtarea !== "terminado").length;
+    const ordMonotonicTs = Math.max(nowTs, (Number(ord.updated_at) || 0) + 1, (Number(ord.stage_updated_at) || 0) + 1);
     ord.tiempo_neto_minutos = allOrderSubs.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
-    ord.updated_at = nowTs;
+    ord.updated_at = ordMonotonicTs;
 
-    // GUARDIA MONOTÓNICA (v46) + ANCLAJE PARCIAL (v50):
-    // Jamás retroceder 6. Entrega/Archivada y jamás saltar a Calidad si quedan tareas sin asignar o pendientes
+    // GUARDIA MONOTÓNICA (v46) + ANCLAJE PARCIAL (v50) + LIMPIEZA QC (v52.9.2):
+    // Jamás retroceder 6. Entrega/Archivada y jamás saltar a Calidad si quedan tareas sin asignar o pendientes.
+    // Si ya estaba en 5. Calidad con bandera devuelto_calidad residual y todas las tareas están listas, limpiar el aviso.
     const alreadyBeyondQc = ["calidad", "control_calidad", "entrega", "entregado", "archivado", "anulado"].includes(ord.estado_actual);
-    if (allDone && !alreadyBeyondQc) {
+    const isCurrentlyInQc = ord.estado_actual === "calidad" || ord.estado_actual === "control_calidad";
+    if (allDone && (!alreadyBeyondQc || isCurrentlyInQc)) {
       ord.subestado_ejecucion = "terminado";
       if (!ord.fecha_fin_produccion) ord.fecha_fin_produccion = getLocalIsoDateTime();
       ord.estado_actual = "control_calidad";
       ord.devuelto_calidad = false;
       ord.motivo_rechazo_qc = "";
-      ord.stage_updated_at = nowTs;
+      ord.stage_updated_at = ordMonotonicTs;
     }
 
     const prefixLabel = wasQcRework ? "CORRECCIÓN DE CALIDAD FINALIZADA" : "TROQUEL FINALIZADO";
@@ -23978,7 +24599,84 @@ function countUniqueTroquelesFromSubtasks(list) {
   return keys.size;
 }
 
+function computePayrollPayablesSummary() {
+  const users = Array.isArray(db && db.usuarios) ? db.usuarios : [];
+  const subsAll = Array.isArray(db && db.subtareas) ? db.subtareas : [];
+
+  // 1) Administrativos / Gerencia / Socios (Nómina Unificada: sueldo activo + trabajos taller vinculados - adelantos)
+  const partners = users.filter((u) => isPartnerInManagementPayroll(u));
+  const unifiedLinkedIds = new Set();
+  let administrativos = 0;
+  let pendingAdminsCount = 0;
+  partners.forEach((p) => {
+    const payrollActive = isPartnerPayrollActive(p);
+    const salarioBase = payrollActive ? getUserWeeklySalary(p) : 0;
+    const linkedIds = getLinkedWorkshopUserIdsForPartner(p);
+    linkedIds.forEach((id) => unifiedLinkedIds.add(id));
+    const extraSubs = subsAll.filter(
+      (s) => linkedIds.includes(s.tecnico_id) && s.estado_subtarea === "terminado" && !s.comision_pagada
+    );
+    const totalExtras = Number(extraSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0).toFixed(2));
+    const advInfoP = getPendingUserAdvancesForIds(linkedIds);
+    const neto = Math.max(0, Number((salarioBase + totalExtras - advInfoP.total).toFixed(2)));
+    administrativos += neto;
+    if (neto > 0.01) pendingAdminsCount += 1;
+  });
+
+  // 2) Técnicos internos independientes (excluyendo los ya unificados dentro de Gerencia para CERO doble conteo)
+  const technicians = users.filter((u) => u.rol === "tecnico" && !u.es_externo && u.rol !== "outsourcing");
+  let tecnicos = 0;
+  let tecnicosEnMesa = 0;
+  let pendingTechsCount = 0;
+  technicians.forEach((t) => {
+    const linkedPartner = getLinkedManagementPartnerForTech(t);
+    if (linkedPartner || unifiedLinkedIds.has(t.id_usuario)) return;
+    const subs = subsAll.filter((s) => s.tecnico_id === t.id_usuario);
+    const completedUnpaid = subs.filter((s) => s.estado_subtarea === "terminado" && !s.comision_pagada);
+    const inProgress = subs.filter((s) => s.estado_subtarea !== "terminado");
+    const totalToPay = completedUnpaid.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+    const advInfo = getPendingUserAdvances(t.id_usuario);
+    const netToPay = Math.max(0, Number((totalToPay - advInfo.total).toFixed(2)));
+    tecnicos += netToPay;
+    tecnicosEnMesa += inProgress.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+    if (netToPay > 0.01) pendingTechsCount += 1;
+  });
+
+  // 3) Talleres Externos / Outsourcing (Solteca, etc.)
+  const outsourcingWorkshops = users.filter((u) => u.rol === "outsourcing" || u.tipo === "taller_externo" || u.es_externo);
+  let externos = 0;
+  let pendingExternalsCount = 0;
+  outsourcingWorkshops.forEach((w) => {
+    const unpaidSubs = subsAll.filter((s) => s.tecnico_id === w.id_usuario && !s.comision_pagada);
+    const totalToPay = unpaidSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+    const advInfo = getPendingUserAdvances(w.id_usuario);
+    const netToPay = Math.max(0, Number((totalToPay - advInfo.total).toFixed(2)));
+    externos += netToPay;
+    if (netToPay > 0.01) pendingExternalsCount += 1;
+  });
+
+  administrativos = Number(administrativos.toFixed(2));
+  tecnicos = Number(tecnicos.toFixed(2));
+  externos = Number(externos.toFixed(2));
+  tecnicosEnMesa = Number(tecnicosEnMesa.toFixed(2));
+  const totalPersonal = Number((administrativos + tecnicos + externos).toFixed(2));
+  const pendingCount = pendingAdminsCount + pendingTechsCount + pendingExternalsCount;
+
+  return {
+    administrativos,
+    tecnicos,
+    externos,
+    totalPersonal,
+    tecnicosEnMesa,
+    pendingAdminsCount,
+    pendingTechsCount,
+    pendingExternalsCount,
+    pendingCount
+  };
+}
+
 function renderCommissionsAndStaffScreen() {
+  const payrollTotals = computePayrollPayablesSummary();
   const technicians = db.usuarios.filter((u) => u.rol === "tecnico" && !u.es_externo && u.rol !== "outsourcing");
   const outsourcingWorkshops = db.usuarios.filter((u) => u.rol === "outsourcing" || u.tipo === "taller_externo" || u.es_externo);
   const managementAndStaff = db.usuarios.filter((u) => u.rol !== "tecnico" && !u.es_externo && u.rol !== "outsourcing");
@@ -24241,7 +24939,10 @@ function renderCommissionsAndStaffScreen() {
           Los trabajadores operan por destajo (sin horario fijo de entrada/salida). Abre la <strong>Ficha / Trabajos y Tiempos</strong> de cualquier técnico para ver en qué Troqueles trabajó, cuánto tiempo tomó en cada pieza y ajustar sus comisiones manualmente.
         </p>
       </div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="btn btn--danger" onclick="forceLogoutAllOtherUsers()" title="Cierra la sesión remota de todos los demás usuarios (técnicos, recepción, etc.) sin cerrar la tuya">
+          <i class="fas fa-user-slash"></i> Cerrar Sesiones (Otros)
+        </button>
         <button type="button" class="btn btn--ghost" onclick="navigateTab('attendance')">
           <i class="fas fa-calendar-check"></i> Días Activos y Proyectos
         </button>
@@ -24249,9 +24950,28 @@ function renderCommissionsAndStaffScreen() {
           <i class="fas fa-user-plus"></i> Agregar Trabajador / Perfil
         </button>
       </div>
+      <!-- SUMATORIA POR PAGAR AL PERSONAL (ADMINISTRATIVOS + TÉCNICOS + EXTERNOS = TOTAL — v53.0) -->
+      <div class="payroll-payables-strip">
+        <button type="button" class="payroll-payable-pill payroll-payable-pill--admin" onclick="const el=document.getElementById('mgmt-payroll-section'); if(el) el.scrollIntoView({behavior:'smooth'});" title="Total neto por pagar a Gerencia / Administrativos (${payrollTotals.pendingAdminsCount} pendiente/s)">
+          <span class="payroll-pill-lbl"><i class="fas fa-user-tie"></i> Administrativos</span>
+          <strong class="payroll-pill-val">$${payrollTotals.administrativos.toFixed(2)}</strong>
+        </button>
+        <button type="button" class="payroll-payable-pill payroll-payable-pill--tech" onclick="const el=document.getElementById('tech-payroll-section'); if(el) el.scrollIntoView({behavior:'smooth'});" title="Total neto listo por liquidar a Técnicos internos (${payrollTotals.pendingTechsCount} pendiente/s${payrollTotals.tecnicosEnMesa > 0 ? ` · +$${payrollTotals.tecnicosEnMesa.toFixed(2)} en mesa` : ""})">
+          <span class="payroll-pill-lbl"><i class="fas fa-wrench"></i> Técnicos</span>
+          <strong class="payroll-pill-val">$${payrollTotals.tecnicos.toFixed(2)}</strong>
+        </button>
+        <button type="button" class="payroll-payable-pill payroll-payable-pill--ext" onclick="const el=document.getElementById('outsourcing-payroll-section'); if(el) el.scrollIntoView({behavior:'smooth'});" title="Total neto por liquidar a Talleres Externos / Outsourcing (${payrollTotals.pendingExternalsCount} pendiente/s)">
+          <span class="payroll-pill-lbl"><i class="fas fa-handshake"></i> Externos</span>
+          <strong class="payroll-pill-val">$${payrollTotals.externos.toFixed(2)}</strong>
+        </button>
+        <div class="payroll-payable-pill payroll-payable-pill--total" title="Sumatoria total neta por pagar al personal (reflejada también en Cuentas por Pagar de Inicio)">
+          <span class="payroll-pill-lbl"><i class="fas fa-coins"></i> TOTAL POR PAGAR ${payrollTotals.pendingCount > 0 ? `<small>(${payrollTotals.pendingCount})</small>` : ""}</span>
+          <strong class="payroll-pill-val">$${payrollTotals.totalPersonal.toFixed(2)}</strong>
+        </div>
+      </div>
     </div>
 
-    <div class="data-table-wrapper" style="margin-bottom:28px;">
+    <div id="tech-payroll-section" class="data-table-wrapper" style="margin-bottom:28px;">
       <table class="renacer-table">
         <thead>
           <tr>
@@ -24270,7 +24990,7 @@ function renderCommissionsAndStaffScreen() {
     </div>
 
     <!-- SECCIÓN DEDICADA: TALLERES EXTERNOS ALIADOS (RECTIFICADORA SOLTECA Y OUTSOURCING) -->
-    <div style="background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:18px; padding:16px 20px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+    <div id="outsourcing-payroll-section" style="background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:18px; padding:16px 20px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
       <div>
         <span style="font-size:11px; font-weight:900; color:#38bdf8; text-transform:uppercase;">
           OUTSOURCING Y TRABAJOS EXTERNOS
@@ -24436,7 +25156,7 @@ function renderCommissionsAndStaffScreen() {
       `;
 
       return `
-      <div class="partner-remun-card" style="margin-top:6px;">
+      <div id="mgmt-payroll-section" class="partner-remun-card" style="margin-top:6px;">
         <div class="partner-remun-header">
           <div>
             <span style="font-size:11px; font-weight:900; color:var(--renacer-gold); text-transform:uppercase; letter-spacing:0.8px;">
@@ -28000,16 +28720,27 @@ function openEditFinanceMovementModal(movId) {
   let curAcc = m.cuenta || ((m.metodo === "pago_movil" || m.metodo === "transferencia") ? "mercantil" : "efectivo");
   if (!configuredBanks.some((b) => b.id === curAcc) && configuredBanks[0]) curAcc = configuredBanks[0].id;
 
+  const isIncomeMov = String(m.tipo || "").toLowerCase() === "ingreso";
   const allCats = [
     ...new Set([
-      ...(((_o1) => (_o1 != null ? _o1.ingresos_automaticos : undefined))(db.finanzas_categorias) || []),
-      ...(((_o1) => (_o1 != null ? _o1.ingresos_extra : undefined))(db.finanzas_categorias) || []),
-      ...(((_o1) => (_o1 != null ? _o1.egresos : undefined))(db.finanzas_categorias) || []),
-      "Saldo Inicial / Arranque de Cuenta",
-      "Adelanto / Abono a Aliado Externo",
-      "Adelanto Socio / Retiro de Jefe",
-      "Adelanto / Vale a Trabajador",
-      "Ajuste / Movimiento de Cuenta",
+      ...(isIncomeMov
+        ? [
+            ...(((_o1) => (_o1 != null ? _o1.ingresos_automaticos : undefined))(db.finanzas_categorias) || []),
+            ...(((_o1) => (_o1 != null ? _o1.ingresos_extra : undefined))(db.finanzas_categorias) || []),
+            "Abono de Orden",
+            "Liquidación Total de Orden",
+            "Cobro de Cuenta por Cobrar (Resto)",
+            "Finiquito en Entrega Final",
+            "Saldo Inicial / Arranque de Cuenta",
+            "Ajuste / Movimiento de Cuenta"
+          ]
+        : [
+            ...(((_o1) => (_o1 != null ? _o1.egresos : undefined))(db.finanzas_categorias) || []),
+            "Adelanto / Abono a Aliado Externo",
+            "Adelanto Socio / Retiro de Jefe",
+            "Adelanto / Vale a Trabajador",
+            "Ajuste / Movimiento de Cuenta"
+          ]),
       m.categoria || ""
     ].filter(Boolean))
   ].sort();
@@ -28262,7 +28993,16 @@ function deleteFinanceMovement(movId) {
     const affectedOrderIds = new Set();
     pairedMovs.forEach((pm) => {
       if (isOrderPaymentMovement(pm)) {
-        affectedOrderIds.add(String(pm.orden_id));
+        const oid = String(pm.orden_id || "").trim();
+        if (oid && oid !== "-" && oid !== "ADELANTO") {
+          affectedOrderIds.add(oid);
+        } else {
+          const mTroq = normalizeTroquelMatchKey(pm.codigo_troquel);
+          if (mTroq) {
+            const matchedOrd = (db.ordenes || []).find((o) => normalizeTroquelMatchKey(o.codigo_troquel) === mTroq);
+            if (matchedOrd && matchedOrd.id_orden) affectedOrderIds.add(String(matchedOrd.id_orden));
+          }
+        }
       }
     });
 
@@ -31300,16 +32040,20 @@ function saveEditedCompleteOrder(orderId) {
 
   // Si Gerencia devolvió manualmente de Calidad/Entrega a 4. Servicio y marcó reabrir trabajos:
   if (shouldReopenSubs && (estado === "servicio" || estado === "asignacion_ejecucion")) {
+    const reopenOrdTs = Math.max(nowTs, (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
     const internalSubs = db.subtareas.filter((s) => s.orden_id === orderId && !isSubtaskExternal(s));
     internalSubs.forEach((s) => {
+      const subTs = Math.max(reopenOrdTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
       s.estado_subtarea = "pendiente";
       s.inicio_activo_ts = null;
-      s.qc_reset_ts = nowTs;
-      s.updated_at = nowTs;
+      s.qc_reset_ts = subTs;
+      s.updated_at = subTs;
     });
     order.subestado_ejecucion = "pendiente";
     order.devuelto_calidad = true;
     order.motivo_rechazo_qc = reopenReason || "Devuelto por Gerencia a 4. Servicio para corrección y nueva foto.";
+    order.stage_updated_at = reopenOrdTs;
+    order.updated_at = reopenOrdTs;
     db.bitacora.push({
       id_mensaje: "MSG-QC-" + nowTs,
       orden_id: order.id_orden,
@@ -33182,8 +33926,13 @@ window.addEventListener("DOMContentLoaded", () => {
       if (hasUnsyncedLocalChanges || cloudPushPending || cloudPushDebounceTimer) {
         sendKeepaliveCloudPushOnExit();
       }
-    } else if (!lastCloudPullDoneTs || Date.now() - lastCloudPullDoneTs >= 3000) {
-      syncFromGoogleSheets(true);
+    } else {
+      const idleMs = lastCloudPullDoneTs ? (Date.now() - lastCloudPullDoneTs) : 999999;
+      if (idleMs >= 45000) {
+        syncFromGoogleSheets(true, { forceFull: true, skipCooldown: true });
+      } else if (idleMs >= 3000) {
+        syncFromGoogleSheets(true);
+      }
     }
   });
   window.addEventListener("pagehide", () => {
