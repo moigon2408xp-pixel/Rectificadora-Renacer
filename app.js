@@ -125,6 +125,10 @@ let sessionClaimInFlight = false;
 let sessionClaimPromise = null;
 let lastSessionClaimStartedTs = 0;
 let lastSessionClaimCompletedTs = 0;
+let lastManualLoginTs = 0;
+let pendingLoginAbsorbForceLogout = false;
+let pendingLoginClaimUserId = "";
+let pendingLoginClaimToken = "";
 
 async function claimCloudUserSession(user, explicitToken = "") {
   if (!user || !user.id_usuario || !GAS_API_URL) return false;
@@ -144,8 +148,17 @@ async function claimCloudUserSession(user, explicitToken = "") {
   sessionClaimInFlight = true;
   lastSessionClaimStartedTs = Date.now();
 
+  const markClaimConfirmed = () => {
+    lastSessionClaimCompletedTs = Date.now();
+    if (String(user.id_usuario) === pendingLoginClaimUserId && String(token) === pendingLoginClaimToken) {
+      pendingLoginClaimUserId = "";
+      pendingLoginClaimToken = "";
+    }
+  };
+
   const runner = (async () => {
-    // Intento 1: POST estándar; Intento 2 y 3: GET fallback (inmune a bloqueadores/VPN de Opera que cortan POST cross-origin)
+    // Intento 1: POST estándar (timeout ágil 7s para caer rápido al fallback GET en redes móviles / Opera);
+    // Intento 2 y 3: GET fallback (inmune a bloqueadores/VPN o redirecciones 302 en móviles)
     const tryPost = async () => {
       const res = await fetchWithTimeout(
         GAS_API_URL,
@@ -154,7 +167,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify(payload)
         },
-        15000
+        7000
       );
       if (!res || !res.ok) return false;
       const json = await res.json();
@@ -170,7 +183,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
         `&userName=${encodeURIComponent(String(payload.userName || ""))}` +
         `&userRol=${encodeURIComponent(String(payload.userRol || ""))}` +
         `&t=${Date.now()}`;
-      const res = await fetchWithTimeout(GAS_API_URL + qs, {}, 15000);
+      const res = await fetchWithTimeout(GAS_API_URL + qs, {}, 12000);
       if (!res || !res.ok) return false;
       const json = await res.json();
       return Boolean(json && json.success && json.data && json.data.claimed);
@@ -178,7 +191,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
 
     try {
       if (await tryPost()) {
-        lastSessionClaimCompletedTs = Date.now();
+        markClaimConfirmed();
         return true;
       }
     } catch (e) {}
@@ -187,7 +200,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
       try {
         if (attempt > 0) await new Promise((r) => setTimeout(r, 700));
         if (await tryGetFallback()) {
-          lastSessionClaimCompletedTs = Date.now();
+          markClaimConfirmed();
           return true;
         }
       } catch (e) {}
@@ -235,9 +248,16 @@ function handleSessionKicked(info = {}) {
     cloudPushPending = false;
     cloudPushInFlight = false;
     hasUnsyncedLocalChanges = false;
-    setActiveSessionTokenForUser(prevUser.id_usuario, "");
+    pendingLoginAbsorbForceLogout = false;
+    pendingLoginClaimUserId = "";
+    pendingLoginClaimToken = "";
+    const latestStoredTok = getActiveSessionTokenForUser(prevUser.id_usuario);
+    const hasNewerLocalToken = Boolean(info && info.kickedToken && latestStoredTok && latestStoredTok !== String(info.kickedToken));
+    if (!hasNewerLocalToken) {
+      setActiveSessionTokenForUser(prevUser.id_usuario, "");
+      try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+    }
     currentUser = null;
-    try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
     try { closeModal(); } catch (e) {}
     const ws = document.getElementById("workspace");
     const lv = document.getElementById("login-view");
@@ -329,27 +349,56 @@ async function kickRemoteUserSessionOnServer(targetUser, triggeredByName, kickSt
   return false;
 }
 
-function checkRemoteForceLogoutBroadcast(cloudData, metaFromCloud, cfgTabFromCloud) {
+function checkRemoteForceLogoutBroadcast(cloudData, metaFromCloud, cfgTabFromCloud, pullStartTs = 0) {
   try {
     const ev =
       (cfgTabFromCloud && cfgTabFromCloud.config_taller && cfgTabFromCloud.config_taller.force_logout_all_event) ||
       (metaFromCloud && metaFromCloud.config_taller && metaFromCloud.config_taller.force_logout_all_event) ||
       (cloudData && cloudData.config_taller && cloudData.config_taller.force_logout_all_event) ||
       null;
-    if (!ev || !ev.id) return false;
+    const isFreshPostLoginPull = !pullStartTs || !lastManualLoginTs || pullStartTs >= lastManualLoginTs;
+    if (!ev || !ev.id) {
+      if (pendingLoginAbsorbForceLogout && isFreshPostLoginPull) {
+        pendingLoginAbsorbForceLogout = false;
+      }
+      return false;
+    }
     const evId = String(ev.id).trim();
     if (!evId) return false;
     const lastSeen = safeLocalStorageGet("RENACER_LAST_FORCE_LOGOUT_ID") || "";
-    if (lastSeen === evId) return false;
+    if (lastSeen === evId) {
+      if (pendingLoginAbsorbForceLogout && isFreshPostLoginPull) {
+        pendingLoginAbsorbForceLogout = false;
+      }
+      return false;
+    }
     safeLocalStorageSet("RENACER_LAST_FORCE_LOGOUT_ID", evId);
     if (!currentUser || !currentUser.id_usuario) return false;
-    const isExemptTrigger =
-      String(ev.exempt_user_id || "") === String(currentUser.id_usuario) &&
-      (!ev.exempt_device_id || String(ev.exempt_device_id) === String(getOrCreateDeviceId()));
-    if (isExemptTrigger) return false;
-    // Si el usuario inició sesión fresca DESPUÉS de que se emitió la orden masiva, no expulsarlo
+
+    // 1) El perfil que emitió "Cerrar Sesión a Todos (Menos a Mí)" SIEMPRE queda exento en cualquiera de sus equipos
+    //    (teléfono, PWA o PC). La sesión única controla limpiamente el cambio entre sus dispositivos.
+    const isExemptTrigger = String(ev.exempt_user_id || "") === String(currentUser.id_usuario);
+    if (isExemptTrigger) {
+      if (pendingLoginAbsorbForceLogout && isFreshPostLoginPull) {
+        pendingLoginAbsorbForceLogout = false;
+      }
+      return false;
+    }
+
+    // 2) Si este equipo acaba de iniciar sesión manualmente (PIN o Huella) o este sync arrancó antes del login,
+    //    absorber la señal vieja en silencio sin expulsar al usuario recién autenticado (100% inmune a desfases de reloj).
+    const startedBeforeManualLogin = Boolean(pullStartTs && lastManualLoginTs && pullStartTs < lastManualLoginTs);
+    if (pendingLoginAbsorbForceLogout || sessionClaimInFlight || startedBeforeManualLogin) {
+      if (!startedBeforeManualLogin) {
+        pendingLoginAbsorbForceLogout = false;
+      }
+      return false;
+    }
+
+    // 3) Si el usuario inició sesión fresca DESPUÉS de que se emitió la orden masiva, no expulsarlo
     const evTs = Number(ev.ts) || 0;
     if (evTs > 0 && lastSessionClaimCompletedTs > evTs) return false;
+
     handleSessionKicked({
       isRemoteAdminReset: true,
       kickedByDevice: `Cierre remoto por ${String(ev.triggered_by_name || "Gerencia")}`,
@@ -418,7 +467,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.06.v53.0";
+const CURRENT_APP_VERSION = "2026.12.07.v53.1";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -5015,8 +5064,15 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         isPartial = true;
       }
 
+      if (sessionClaimInFlight && sessionClaimPromise) {
+        try { await sessionClaimPromise; } catch (e) {}
+      }
       const activeUid = currentUser ? currentUser.id_usuario : "";
       const activeTok = activeUid ? getActiveSessionTokenForUser(activeUid) : "";
+      if (activeUid && activeTok && pendingLoginClaimUserId === activeUid && pendingLoginClaimToken === activeTok) {
+        try { await claimCloudUserSession(currentUser, activeTok); } catch (e) {}
+      }
+      const isPushTokenUnclaimed = Boolean(activeUid && activeTok && pendingLoginClaimUserId === activeUid && pendingLoginClaimToken === activeTok);
       const requestBody = {
         action: "push_state",
         payload: payloadToSend,
@@ -5026,8 +5082,8 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         force: Boolean(opts.force),
         forceBackup: Boolean(opts.forceBackup),
         isAutoRecovery: Boolean(opts.isAutoRecovery),
-        sessionUserId: activeUid,
-        sessionToken: activeTok,
+        sessionUserId: isPushTokenUnclaimed ? "" : activeUid,
+        sessionToken: isPushTokenUnclaimed ? "" : activeTok,
         explicitDeletedIds: getExplicitDeletionTombstoneIdsPayload(),
         reason: opts.reason || "Actualización del taller",
         actor: opts.actor || (currentUser ? currentUser.nombre : "Sistema")
@@ -5069,7 +5125,7 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
           const isStalePushKick = sessionClaimInFlight || (activeTok && curTokNow && curTokNow !== activeTok);
           if (!isStalePushKick) {
             lastOk = false;
-            handleSessionKicked(data);
+            handleSessionKicked({ ...data, kickedToken: activeTok });
             break;
           }
           lastOk = false;
@@ -5348,6 +5404,19 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
     try { await sessionClaimPromise; } catch (e) {}
   }
 
+  // v53.1: Si el reclamo de sesión tras login manual falló por red móvil lenta, reintentar ANTES de validar token en sync_all
+  if (
+    currentUser &&
+    pendingLoginClaimUserId &&
+    pendingLoginClaimToken &&
+    String(currentUser.id_usuario) === pendingLoginClaimUserId &&
+    getActiveSessionTokenForUser(currentUser.id_usuario) === pendingLoginClaimToken
+  ) {
+    try {
+      await claimCloudUserSession(currentUser, pendingLoginClaimToken);
+    } catch (e) {}
+  }
+
   const pullStartTs = Date.now();
   if (!silent) updateCloudSyncBadge("syncing");
   const pullPromise = (async () => {
@@ -5356,8 +5425,14 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
     const useSinceRev = silent && !forceFull && hasSyncedFromCloudOnce && lastKnownCloudRevision > 0;
     const reqUserId = currentUser ? String(currentUser.id_usuario || "") : "";
     const reqSessionToken = currentUser ? getActiveSessionTokenForUser(currentUser.id_usuario) : "";
-    const pollUid = reqUserId ? encodeURIComponent(reqUserId) : "";
-    const pollTok = reqSessionToken ? encodeURIComponent(reqSessionToken) : "";
+    const isUnclaimedFreshLoginToken = Boolean(
+      reqUserId &&
+      reqSessionToken &&
+      pendingLoginClaimUserId === reqUserId &&
+      pendingLoginClaimToken === reqSessionToken
+    );
+    const pollUid = reqUserId && !isUnclaimedFreshLoginToken ? encodeURIComponent(reqUserId) : "";
+    const pollTok = reqSessionToken && !isUnclaimedFreshLoginToken ? encodeURIComponent(reqSessionToken) : "";
     const sessQs = pollUid && pollTok ? `&sessionUserId=${pollUid}&sessionToken=${pollTok}` : "";
     const syncUrl = useSinceRev
       ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${sessQs}&t=${Date.now()}`
@@ -5380,10 +5455,11 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
         const isStalePreClaimKick =
           sessionClaimInFlight ||
           (lastSessionClaimStartedTs > pullStartTs) ||
+          (lastManualLoginTs > pullStartTs) ||
           (reqUserId && activeUidNow && reqUserId !== activeUidNow) ||
           (reqSessionToken && activeTokNow && reqSessionToken !== activeTokNow);
         if (!isStalePreClaimKick) {
-          handleSessionKicked(json.data);
+          handleSessionKicked({ ...json.data, kickedToken: reqSessionToken });
         }
         return false;
       }
@@ -5404,7 +5480,7 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       // Verificar cierre masivo remoto de sesiones emitido por Gerencia ANTES de la guardia de cambios locales
       const metaFromCloudEarly = extractCloudMetaState(json.data);
       const cfgTabFromCloudEarly = extractCloudConfigSistemaMap(json.data);
-      if (checkRemoteForceLogoutBroadcast(json.data, metaFromCloudEarly, cfgTabFromCloudEarly)) {
+      if (checkRemoteForceLogoutBroadcast(json.data, metaFromCloudEarly, cfgTabFromCloudEarly, pullStartTs)) {
         return false;
       }
 
@@ -6831,11 +6907,11 @@ async function handleManualLogin(e) {
   // 1. Búsqueda inteligente y flexible de usuario
   let user = findUserForLoginInput(normInput);
 
-  // v52.3: Si el usuario es nuevo en Google Sheets (ej. Rodolfo Marquez en equipo recién abierto)
-  // o aún no sincronizó desde la nube y el PIN no coincide con caché local, sincronizar en vivo antes de rechazar.
+  // v52.3 / v53.1: Si el usuario es nuevo en Google Sheets (ej. Rodolfo Marquez) o su PIN cambió en otro equipo,
+  // sincronizar en vivo antes de rechazar la credencial.
   const needsCloudRefresh =
     !user ||
-    (!hasSyncedFromCloudOnce && pinInput && String(user.pin || "").trim() !== pinInput);
+    (pinInput && String(user.pin || "").trim() !== pinInput && (!hasSyncedFromCloudOnce || !lastCloudPullDoneTs || (Date.now() - lastCloudPullDoneTs > 15000)));
   if (needsCloudRefresh && typeof syncFromGoogleSheets === "function") {
     setLoginInlineFeedback("Consultando usuarios actualizados en la nube...", "info");
     try {
@@ -6924,7 +7000,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.0 · Motor listo";
+      st.textContent = "v53.1 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -7878,6 +7954,9 @@ async function enrollBiometrics(userId) {
 
 function loginSuccess(user) {
   try {
+    sessionKickInProgress = false;
+    lastManualLoginTs = Date.now();
+    pendingLoginAbsorbForceLogout = true;
     const prevUserId = currentUser ? currentUser.id_usuario : "";
     const prevToken = prevUserId ? getActiveSessionTokenForUser(prevUserId) : "";
     if (prevUserId && prevUserId !== user.id_usuario && prevToken) {
@@ -7885,13 +7964,15 @@ function loginSuccess(user) {
       setActiveSessionTokenForUser(prevUserId, "");
     }
     const newSessionToken = buildFreshSessionToken(user.id_usuario);
+    pendingLoginClaimUserId = String(user.id_usuario);
+    pendingLoginClaimToken = newSessionToken;
     if (db && db.config_taller && db.config_taller.force_logout_all_event && db.config_taller.force_logout_all_event.id) {
       safeLocalStorageSet("RENACER_LAST_FORCE_LOGOUT_ID", String(db.config_taller.force_logout_all_event.id));
     }
     currentUser = user;
     localStorage.setItem(SESSION_KEY, user.id_usuario);
     // Reclamar sesión única en la nube PRIMERO y solo después bajar snapshot completo de Google Sheets
-    // (evita la condición de carrera donde sync_all llegaba antes de claim_user_session y cerraba la PC nueva)
+    // (evita la condición de carrera donde sync_all llegaba antes de claim_user_session y cerraba la PC/teléfono nuevo)
     const claimPromise = claimCloudUserSession(user, newSessionToken);
 
     // Asistencia presencial: El inicio de sesión NO registra asistencia automática.
@@ -7930,11 +8011,18 @@ function loginSuccess(user) {
 
     renderApp();
     showToast(`Sesión iniciada: ${user.nombre} (${user.rol_label || user.rol})`, "success");
-    // Al iniciar o cambiar de perfil, esperar a que termine claim_user_session y traer estado fresco completo desde Sheets
+    // Al iniciar o cambiar de perfil, esperar a que termine claim_user_session (con 1 reintento en red móvil) y traer estado fresco completo desde Sheets
     if (!hasUnsyncedLocalChanges && !cloudPushInFlight) {
       Promise.resolve(claimPromise)
         .catch(() => false)
-        .then(() => {
+        .then(async (claimedOk) => {
+          if (!currentUser || currentUser.id_usuario !== user.id_usuario) return;
+          if (!claimedOk && pendingLoginClaimToken === newSessionToken) {
+            await new Promise((r) => setTimeout(r, 800));
+            if (currentUser && currentUser.id_usuario === user.id_usuario && getActiveSessionTokenForUser(user.id_usuario) === newSessionToken) {
+              await claimCloudUserSession(user, newSessionToken).catch(() => false);
+            }
+          }
           if (currentUser && currentUser.id_usuario === user.id_usuario && !hasUnsyncedLocalChanges && !cloudPushInFlight) {
             syncFromGoogleSheets(true, { forceFull: true, skipCooldown: true });
           }
@@ -7954,6 +8042,9 @@ function logout() {
   // Asegurar que cualquier cambio pendiente del perfil saliente se despache antes de cerrar sesión
   const outgoingUser = currentUser;
   const outgoingToken = outgoingUser ? getActiveSessionTokenForUser(outgoingUser.id_usuario) : "";
+  pendingLoginAbsorbForceLogout = false;
+  pendingLoginClaimUserId = "";
+  pendingLoginClaimToken = "";
   if (hasUnsyncedLocalChanges || cloudPushDebounceTimer) {
     flushCloudPush(true, {
       actor: outgoingUser ? outgoingUser.nombre : "Sistema",
@@ -11844,6 +11935,9 @@ function getOrderExitDateIso(order) {
   if (direct) return direct;
   if (order.estado_actual === "anulado") {
     return cleanDateISO(order.fecha_anulacion || order.ultima_actualizacion || order.fecha_ingreso || "", false);
+  }
+  if (order.estado_actual === "entregado" || order.estado_actual === "entrega") {
+    return cleanDateISO(order.fecha_fin_produccion || order.ultima_actualizacion || order.fecha_ingreso || "", false);
   }
   if (order.estado_actual === "archivado") {
     const garIso = cleanDateISO(order.fecha_garantia_hasta || "", false);
@@ -34040,6 +34134,8 @@ let activeReportTab = "rentabilidad";
 let reportDateFrom = "";
 let reportDateTo = "";
 let reportPeriodPreset = "semana";
+let reportDateMode = "entrada"; // "entrada" | "salida" (filtro global Fecha de Entrada / Fecha de Salida en Informes)
+let reportProfitDateMode = "auto"; // "auto" | "entrada" | "salida" (permite que Solo Archivadas / Salidas use Fecha de Salida sin alterar Corrido de Ventas)
 let reportProfitSubView = "items"; // "items" | "ordenes"
 let reportSelectedItemKeys = [];
 let reportActiveGroupId = "";
@@ -34174,9 +34270,22 @@ function getOrderProfitStageKey(order) {
   if (est === "aprobacion" || est === "esperando_aprobacion_abono") return "aprobacion";
   if (est === "servicio" || est === "asignacion_ejecucion" || est === "terminado") return "servicio";
   if (est === "calidad" || est === "control_calidad") return "calidad";
-  if (est === "entrega" || est === "entregado") return "entrega";
-  if (est === "archivado") return "archivado";
+  if (est === "entrega" || est === "entregado" || est === "entregada") return "entrega";
+  if (est === "archivado" || est === "archivada") return "archivado";
   return "recepcion";
+}
+
+function setReportDateMode(mode) {
+  const clean = mode === "salida" ? "salida" : "entrada";
+  reportDateMode = clean;
+  reportProfitDateMode = clean;
+  renderScreen();
+}
+
+function getEffectiveProfitDateMode() {
+  if (reportProfitDateMode === "salida") return "salida";
+  if (reportProfitDateMode === "entrada") return "entrada";
+  return reportDateMode === "salida" ? "salida" : "entrada";
 }
 
 function toggleReportProfitStage(stageKey) {
@@ -34191,12 +34300,19 @@ function toggleReportProfitStage(stageKey) {
 function setReportProfitStagePreset(preset) {
   if (preset === "confirmados") {
     reportProfitStages = ["servicio", "calidad", "entrega", "archivado"];
+    if (getEffectiveProfitDateMode() === "salida") reportProfitDateMode = "entrada";
   } else if (preset === "terminados") {
     reportProfitStages = ["calidad", "entrega", "archivado"];
+  } else if (preset === "salidas") {
+    reportProfitStages = ["entrega", "archivado"];
+    reportProfitDateMode = "salida";
   } else if (preset === "archivado") {
     reportProfitStages = ["archivado"];
+    reportProfitDateMode = "salida";
   } else {
     reportProfitStages = PROFIT_STAGE_DEFS.map((s) => s.key);
+    reportProfitDateMode = "auto";
+    if (reportDateMode === "salida") reportProfitDateMode = "entrada";
   }
   renderScreen();
 }
@@ -34210,16 +34326,26 @@ function getReportProfitStageSummaryLabel() {
     .join(", ");
 }
 
-function renderProfitStageFilterBarHtml(baseOrdersForCounts) {
+function renderProfitStageFilterBarHtml(baseOrdersForCounts, exitOrdersForCounts) {
+  const effProfitMode = getEffectiveProfitDateMode();
   const countsMap = {};
   PROFIT_STAGE_DEFS.forEach((s) => { countsMap[s.key] = 0; });
   (Array.isArray(baseOrdersForCounts) ? baseOrdersForCounts : []).forEach((o) => {
     const k = getOrderProfitStageKey(o);
     if (countsMap[k] !== undefined) countsMap[k]++;
   });
-  const isAll = reportProfitStages.length === PROFIT_STAGE_DEFS.length;
+  const exitPool = Array.isArray(exitOrdersForCounts) ? exitOrdersForCounts : [];
+  const exitTotalCount = exitPool.length;
+  const exitArchCount = exitPool.filter((o) => getOrderProfitStageKey(o) === "archivado").length;
+  const isAll = reportProfitStages.length === PROFIT_STAGE_DEFS.length && effProfitMode !== "salida";
   const isConf = reportProfitStages.length === 4 && ["servicio", "calidad", "entrega", "archivado"].every((k) => reportProfitStages.includes(k));
+  const isSalidas = reportProfitStages.length === 2 && ["entrega", "archivado"].every((k) => reportProfitStages.includes(k)) && effProfitMode === "salida";
   const isArchOnly = reportProfitStages.length === 1 && reportProfitStages[0] === "archivado";
+  const hasMoreExitedThanEntered =
+    effProfitMode !== "salida" &&
+    exitTotalCount > 0 &&
+    (exitArchCount > (countsMap.archivado || 0) || exitTotalCount > ((countsMap.entrega || 0) + (countsMap.archivado || 0)));
+
   return `
     <div class="profit-stage-filter-bar no-print-in-report">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
@@ -34229,14 +34355,24 @@ function renderProfitStageFilterBarHtml(baseOrdersForCounts) {
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button type="button" class="btn ${isAll ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('todos')">Todas (${PROFIT_STAGE_DEFS.length})</button>
           <button type="button" class="btn ${isConf ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('confirmados')">Confirmadas (4–Arch.)</button>
-          <button type="button" class="btn ${isArchOnly ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('archivado')">Solo Archivadas</button>
+          <button type="button" class="btn ${isSalidas ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('salidas')" title="Ver órdenes que pasaron a 6. Entrega o Archivado según su Fecha de Salida">
+            <i class="fas fa-calendar-check"></i> Entregadas + Arch. (${exitTotalCount})
+          </button>
+          <button type="button" class="btn ${isArchOnly ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('archivado')" title="Ver únicamente órdenes Archivadas filtradas por su Fecha de Salida">
+            <i class="fas fa-box-archive"></i> Solo Archivadas (${exitArchCount})
+          </button>
         </div>
       </div>
       <div class="profit-stage-chips-row">
         ${PROFIT_STAGE_DEFS.map((st) => {
           const checked = reportProfitStages.includes(st.key);
+          const isPreExitStage = st.key !== "entrega" && st.key !== "archivado";
+          const dimStyle = effProfitMode === "salida" && isPreExitStage ? "opacity:0.5;" : "";
+          const tip = effProfitMode === "salida" && isPreExitStage
+            ? "Las etapas 1–5 aún no tienen Fecha de Salida; cambia a Fecha de Entrada para verlas."
+            : "";
           return `
-            <button type="button" class="profit-stage-chip ${checked ? "is-selected" : ""}" onclick="toggleReportProfitStage('${st.key}')">
+            <button type="button" class="profit-stage-chip ${checked ? "is-selected" : ""}" style="${dimStyle}" title="${tip}" onclick="toggleReportProfitStage('${st.key}')">
               <i class="fas ${checked ? "fa-check-square" : "fa-square"}" style="font-size:12px;"></i>
               <span>${st.label}</span>
               <span style="opacity:0.75;">(${countsMap[st.key] || 0})</span>
@@ -34244,6 +34380,21 @@ function renderProfitStageFilterBarHtml(baseOrdersForCounts) {
           `;
         }).join("")}
       </div>
+      ${effProfitMode === "salida" ? `
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:7px 10px; border-radius:10px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); font-size:11.5px;">
+          <span><i class="fas fa-calendar-check" style="color:#16a34a;"></i> <strong>Modo Fecha de Salida activo:</strong> contando órdenes que pasaron a <strong>6. Entrega</strong> o <strong>Archivado</strong> dentro del rango elegido (${exitTotalCount} salida(s), ${exitArchCount} archivada(s)).</span>
+          <button type="button" class="btn btn--ghost btn--xs" onclick="setReportDateMode('entrada')">
+            <i class="fas fa-calendar-plus"></i> Cambiar a Fecha de Entrada
+          </button>
+        </div>
+      ` : (hasMoreExitedThanEntered ? `
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:7px 10px; border-radius:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(217,119,6,0.38); font-size:11.5px;">
+          <span><i class="fas fa-lightbulb" style="color:#d97706;"></i> Hay <strong>${exitTotalCount} orden(es) entregada(s)/archivada(s)</strong> (<strong>${exitArchCount} archivada(s)</strong>) que salieron en este rango pero entraron antes.</span>
+          <button type="button" class="btn btn--gold btn--xs" onclick="setReportProfitStagePreset('salidas')">
+            <i class="fas fa-calendar-check"></i> Ver Salidas por Fecha de Salida (${exitTotalCount})
+          </button>
+        </div>
+      ` : "")}
     </div>
   `;
 }
@@ -34731,10 +34882,16 @@ function buildItemProfitabilityModel(periodOrders, invCostById) {
       entry.ventaBruta = Number((entry.ventaBruta + la.venta).toFixed(2));
       entry.costoDirecto = Number((entry.costoDirecto + totalDirect).toFixed(2));
       entry.costoRepuestos = Number((entry.costoRepuestos + la.repCost).toFixed(2));
+      const ingIso = cleanDateISO(o.fecha_ingreso, false);
+      const salIso = getOrderExitDateIso(o);
+      const effProfitMode = getEffectiveProfitDateMode();
       entry.occurrences.push({
         orderId: o.id_orden,
         troquel: o.codigo_troquel,
-        fecha: cleanDateISO(o.fecha_ingreso, false),
+        fecha: effProfitMode === "salida" ? (salIso || ingIso) : ingIso,
+        fechaIngreso: ingIso,
+        fechaSalida: salIso,
+        estado: o.estado_actual || "",
         cliente: o.nombre_cliente || "Cliente",
         motor: `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""}`.trim(),
         itemKey: entry.key,
@@ -34889,14 +35046,27 @@ function buildExecutiveReportsModel() {
   const totalSaldosIniciales = Number(saldosInicialesMovs.reduce((a, m) => a + (Number(m.monto) || 0), 0).toFixed(2));
 
   // Órdenes del período (excluyendo anuladas; para ventas/rentabilidad excluye entidades ocultas de migración histórica)
+  // Soporta filtro por Fecha de Entrada O por Fecha de Salida (6. Entrega y Archivado)
   const validOrders = (db.ordenes || []).filter((o) => o && o.estado_actual !== "anulado");
-  const periodOrders = validOrders
-    .filter((o) => !isOrderMigrationEntity(o) && isDateInReportRange(o.fecha_ingreso))
-    .slice()
-    .sort((a, b) => cleanDateISO(b.fecha_ingreso, false).localeCompare(cleanDateISO(a.fecha_ingreso, false)));
+  const nonMigOrders = validOrders.filter((o) => !isOrderMigrationEntity(o));
+  const entryRangeOrders = nonMigOrders.filter((o) => isDateInReportRange(o.fecha_ingreso));
+  const exitRangeOrders = nonMigOrders.filter((o) => {
+    const exitIso = getOrderExitDateIso(o);
+    return Boolean(exitIso) && isDateInReportRange(exitIso);
+  });
+  const activeDateMode = reportDateMode === "salida" ? "salida" : "entrada";
+  const sortOrdersByMode = (list, mode) => list.slice().sort((a, b) => {
+    const da = mode === "salida" ? (getOrderExitDateIso(a) || cleanDateISO(a.fecha_ingreso, false)) : cleanDateISO(a.fecha_ingreso, false);
+    const dbIso = mode === "salida" ? (getOrderExitDateIso(b) || cleanDateISO(b.fecha_ingreso, false)) : cleanDateISO(b.fecha_ingreso, false);
+    return dbIso.localeCompare(da);
+  });
+  const periodOrders = sortOrdersByMode(activeDateMode === "salida" ? exitRangeOrders : entryRangeOrders, activeDateMode);
 
   // Filtro multi-etapa exclusivo para Rentabilidad (Ítems / Grupos / Metas + Por Orden)
-  const profitPeriodOrders = periodOrders.filter((o) => reportProfitStages.includes(getOrderProfitStageKey(o)));
+  // Respeta Fecha de Salida automáticamente al elegir Solo Archivadas / Entregadas+Arch sin alterar Corrido de Ventas
+  const activeProfitDateMode = getEffectiveProfitDateMode();
+  const profitBaseOrders = sortOrdersByMode(activeProfitDateMode === "salida" ? exitRangeOrders : entryRangeOrders, activeProfitDateMode);
+  const profitPeriodOrders = profitBaseOrders.filter((o) => reportProfitStages.includes(getOrderProfitStageKey(o)));
 
   // Mapa costo unitario de inventario para calcular costo real de repuestos usados en órdenes
   const invCostById = new Map();
@@ -35098,6 +35268,15 @@ function buildExecutiveReportsModel() {
     totalSaldosIniciales,
     trfCount: trfMovs.length,
     periodOrders,
+    entryRangeOrders,
+    exitRangeOrders,
+    entryRangeOrdersCount: entryRangeOrders.length,
+    exitRangeOrdersCount: exitRangeOrders.length,
+    reportDateMode: activeDateMode,
+    reportDateModeLabel: activeDateMode === "salida" ? "Fecha de Salida (Entregadas / Archivadas)" : "Fecha de Entrada",
+    profitDateMode: activeProfitDateMode,
+    profitDateModeLabel: activeProfitDateMode === "salida" ? "Fecha de Salida (Entregadas / Archivadas)" : "Fecha de Entrada",
+    profitBaseOrders,
     profitPeriodOrders,
     profitStageLabel: getReportProfitStageSummaryLabel(),
     profitabilityOrders,
@@ -35165,7 +35344,7 @@ function renderReportsCenterScreen() {
           <i class="fas fa-circle-info"></i> ${reportProfitSubView === "items" ? "Selecciona 1 o varios servicios para cruzar ventas vs destajos directos." : "Vista global de rentabilidad por cada orden emitida."}
         </span>
       </div>
-      ${renderProfitStageFilterBarHtml(m.periodOrders)}
+      ${renderProfitStageFilterBarHtml(m.profitBaseOrders, m.exitRangeOrders)}
     `;
 
     if (reportProfitSubView === "items") {
@@ -35250,7 +35429,10 @@ function renderReportsCenterScreen() {
           <div>
             <span style="font-size:10.5px; font-weight:900; color:var(--gold-readable); text-transform:uppercase;">ALCANCE ACTIVO DEL INFORME</span>
             <div style="font-size:14.5px; font-weight:900; color:var(--text-main);">${escapeHtml(scopeLabel)}</div>
-            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;"><i class="fas fa-layer-group"></i> ${escapeHtml(m.profitStageLabel || "Todas las etapas")} (${m.profitPeriodOrders.length} orden(es))</div>
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+              <i class="fas fa-layer-group"></i> ${escapeHtml(m.profitStageLabel || "Todas las etapas")} (${m.profitPeriodOrders.length} orden(es)) ·
+              <i class="fas fa-calendar-${m.profitDateMode === "salida" ? "check" : "plus"}"></i> <strong>${escapeHtml(m.profitDateModeLabel || "Fecha de Entrada")}</strong>
+            </div>
           </div>
           ${metaTarget > 0 ? `
             <div style="min-width:230px; flex:0 1 320px;">
@@ -35372,7 +35554,9 @@ function renderReportsCenterScreen() {
                 <tr>
                   <td style="white-space:nowrap;">
                     <strong>#${escapeHtml(oc.troquel)}</strong>
-                    <div style="font-size:10.5px; color:var(--text-muted);">${formatDateHuman(oc.fecha, false)}</div>
+                    ${m.profitDateMode === "salida" && oc.fechaSalida
+                      ? `<div style="font-size:10.5px; color:#16a34a; font-weight:800;">Sal: ${formatDateHuman(oc.fechaSalida, false)}</div><div style="font-size:10px; color:var(--text-muted);">Ent: ${formatDateHuman(oc.fechaIngreso || oc.fecha, false)}</div>`
+                      : `<div style="font-size:10.5px; color:var(--text-muted);">Ent: ${formatDateHuman(oc.fechaIngreso || oc.fecha, false)}</div>${oc.fechaSalida ? `<div style="font-size:10px; color:#16a34a; font-weight:700;">Sal: ${formatDateHuman(oc.fechaSalida, false)}</div>` : ""}`}
                   </td>
                   <td>
                     <div style="font-weight:800;">${escapeHtml(oc.cliente)}</div>
@@ -35448,15 +35632,19 @@ function renderReportsCenterScreen() {
             </tr>
           </thead>
           <tbody>
-            ${m.profitabilityOrders.length ? m.profitabilityOrders.map((r) => `
+            ${m.profitabilityOrders.length ? m.profitabilityOrders.map((r) => {
+              const exitIso = getOrderExitDateIso(r.order);
+              return `
               <tr>
-                <td>
+                <td style="white-space:nowrap;">
                   <strong>#${escapeHtml(r.order.codigo_troquel)}</strong>
-                  <div style="font-size:11px; color:var(--text-muted);">${formatDateHuman(r.order.fecha_ingreso, false)}</div>
+                  ${m.profitDateMode === "salida" && exitIso
+                    ? `<div style="font-size:11px; color:#16a34a; font-weight:800;">Sal: ${formatDateHuman(exitIso, false)}</div><div style="font-size:10px; color:var(--text-muted);">Ent: ${formatDateHuman(r.order.fecha_ingreso, false)}</div>`
+                    : `<div style="font-size:11px; color:var(--text-muted);">Ent: ${formatDateHuman(r.order.fecha_ingreso, false)}</div>${exitIso ? `<div style="font-size:10px; color:#16a34a; font-weight:700;">Sal: ${formatDateHuman(exitIso, false)}</div>` : ""}`}
                 </td>
                 <td>
                   <div style="font-weight:800;">${escapeHtml(r.order.nombre_cliente)}</div>
-                  <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(((_o2) => (_o2 != null ? _o2.modelo : undefined))(r.order.datos_motor) || "")} ${escapeHtml(((_o2) => (_o2 != null ? _o2.marca : undefined))(r.order.datos_motor) || "")}</div>
+                  <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(((_o2) => (_o2 != null ? _o2.modelo : undefined))(r.order.datos_motor) || "")} ${escapeHtml(((_o2) => (_o2 != null ? _o2.marca : undefined))(r.order.datos_motor) || "")} · <span style="font-weight:700;">${escapeHtml(formatStageName(r.order.estado_actual))}</span></div>
                 </td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">$${r.facturado.toFixed(2)}</td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#d97706;">$${r.costoDestajo.toFixed(2)}</td>
@@ -35464,7 +35652,7 @@ function renderReportsCenterScreen() {
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:900; color:${r.gananciaOrden >= 0 ? "#16a34a" : "#dc2626"};">$${r.gananciaOrden.toFixed(2)}</td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">${r.margenPct.toFixed(1)}%</td>
               </tr>
-            `).join("") : `<tr><td colspan="7" style="text-align:center; padding:24px; color:var(--text-muted);">No hay órdenes registradas en el período seleccionado.</td></tr>`}
+            `; }).join("") : `<tr><td colspan="7" style="text-align:center; padding:24px; color:var(--text-muted);">No hay órdenes registradas en el período seleccionado.</td></tr>`}
           </tbody>
           ${m.profitabilityOrders.length ? `
           <tfoot>
@@ -35656,9 +35844,14 @@ function renderReportsCenterScreen() {
           <tbody>
             ${m.periodOrders.length ? m.periodOrders.map((o) => {
               const srvs = getOrderClientServices(o).map((s) => formatServiceDisplayLabel(s)).join(", ");
+              const exitIso = getOrderExitDateIso(o);
               return `
                 <tr>
-                  <td style="white-space:nowrap;">${formatDateHuman(o.fecha_ingreso, false)}</td>
+                  <td style="white-space:nowrap;">
+                    ${m.reportDateMode === "salida" && exitIso
+                      ? `<div style="font-weight:800; color:#16a34a;">Sal: ${formatDateHuman(exitIso, false)}</div><div style="font-size:10.5px; color:var(--text-muted);">Ent: ${formatDateHuman(o.fecha_ingreso, false)}</div>`
+                      : `<div>${formatDateHuman(o.fecha_ingreso, false)}</div>${exitIso ? `<div style="font-size:10.5px; color:#16a34a; font-weight:700;">Sal: ${formatDateHuman(exitIso, false)}</div>` : ""}`}
+                  </td>
                   <td><strong style="font-family:'JetBrains Mono',monospace;">#${escapeHtml(o.codigo_troquel)}</strong></td>
                   <td>
                     <div style="font-weight:800;">${escapeHtml(o.nombre_cliente)}</div>
@@ -35862,6 +36055,9 @@ function renderReportsCenterScreen() {
     `;
   }
 
+  const headerEffectiveDateMode = activeReportTab === "rentabilidad" ? m.profitDateMode : m.reportDateMode;
+  const headerEffectiveDateLabel = activeReportTab === "rentabilidad" ? m.profitDateModeLabel : m.reportDateModeLabel;
+
   return `
     <div style="display:flex; flex-direction:column; gap:14px;">
       <div style="background:var(--bg-card); border:1.5px solid var(--gold-readable-bdr); border-radius:18px; padding:16px 20px;">
@@ -35872,7 +36068,7 @@ function renderReportsCenterScreen() {
             </span>
             <h2 style="font-size:20px; font-weight:900; margin-top:2px;">Reportes Financieros, Rentabilidad, Ventas y Nómina</h2>
             <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">
-              Período activo: <strong>${escapeHtml(m.periodText)}</strong> · ${isManualWorkshopRateActive() ? "Tasa Taller (Manual)" : "Tasa BCV €"}: <strong>Bs. ${m.tasaBcv.toFixed(2)}</strong>
+              Período activo: <strong>${escapeHtml(m.periodText)}</strong> · Base órdenes: <strong>${escapeHtml(headerEffectiveDateLabel || "Fecha de Entrada")}</strong> · ${isManualWorkshopRateActive() ? "Tasa Taller (Manual)" : "Tasa BCV €"}: <strong>Bs. ${m.tasaBcv.toFixed(2)}</strong>
             </p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -35896,6 +36092,23 @@ function renderReportsCenterScreen() {
             <span style="font-size:11px; font-weight:800; color:var(--text-muted);">Hasta:</span>
             <input type="date" value="${reportDateTo}" onchange="setReportDateRange('to', this.value)" style="padding:5px 8px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-input); color:var(--text-main); font-size:11.5px;" />
           </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:10px; padding-top:10px; border-top:1px dashed var(--border-subtle);">
+          <span style="font-size:11px; font-weight:900; color:var(--text-muted); text-transform:uppercase;">
+            <i class="fas fa-calendar-days"></i> Filtrar Órdenes por:
+          </span>
+          <button type="button" id="btn-report-date-entrada" class="btn ${headerEffectiveDateMode === "entrada" ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportDateMode('entrada')">
+            <i class="fas fa-calendar-plus"></i> Fecha de Entrada (${m.entryRangeOrdersCount})
+          </button>
+          <button type="button" id="btn-report-date-salida" class="btn ${headerEffectiveDateMode === "salida" ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportDateMode('salida')">
+            <i class="fas fa-calendar-check"></i> Fecha de Salida / Entregadas (${m.exitRangeOrdersCount})
+          </button>
+          <span style="font-size:11px; color:var(--text-muted); margin-left:auto;">
+            ${headerEffectiveDateMode === "salida"
+              ? "Incluye órdenes que pasaron a <strong>6. Entrega</strong> o <strong>Archivado</strong> en estas fechas."
+              : "Incluye órdenes que ingresaron al taller en estas fechas."}
+          </span>
         </div>
       </div>
 
@@ -35966,7 +36179,7 @@ function printActiveExecutiveReport() {
     <div class="hdr">
       <div>
         <h1>RECTIFICADORA RENACER (JOB 8:7)</h1>
-        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}${activeReportTab === "financiero" && m.finCategoriesFiltered ? ` · ${escapeHtml(m.finCategoriesSummaryLabel)}` : ""}</small>
+        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitDateModeLabel ? ` · Base: ${escapeHtml(m.profitDateModeLabel)}` : (activeReportTab === "ventas" && m.reportDateModeLabel ? ` · Base: ${escapeHtml(m.reportDateModeLabel)}` : "")}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}${activeReportTab === "financiero" && m.finCategoriesFiltered ? ` · ${escapeHtml(m.finCategoriesSummaryLabel)}` : ""}</small>
       </div>
       <div style="text-align:right;font-size:11px;">
         <div><strong>Emitido:</strong> ${new Date().toLocaleString("es-VE")}</div>
@@ -36016,11 +36229,12 @@ function exportActiveExecutiveReportCsv() {
         ip.margenPct.toFixed(1) + "%"
       ]);
       rows.push([]);
-      rows.push(["Seccion", "Fecha", "Troquel", "Cliente", "Vehiculo", "Item_Vendido", "Unidades", "Venta_USD", "Desglose_Costos_Directos", "Costo_Directo_USD", "Ganancia_Neta_USD", "Margen_Pct"]);
+      rows.push(["Seccion", "Fecha_Entrada", "Fecha_Salida", "Troquel", "Cliente", "Vehiculo", "Item_Vendido", "Unidades", "Venta_USD", "Desglose_Costos_Directos", "Costo_Directo_USD", "Ganancia_Neta_USD", "Margen_Pct"]);
       ip.activeOccurrences.forEach((oc) => {
         rows.push([
           "SALIDA_DETALLE",
-          oc.fecha,
+          oc.fechaIngreso || oc.fecha,
+          oc.fechaSalida || "",
           "#" + oc.troquel,
           oc.cliente,
           oc.motor,
@@ -36034,11 +36248,13 @@ function exportActiveExecutiveReportCsv() {
         ]);
       });
     } else {
-      rows.push(["Troquel", "Fecha", "Cliente", "Vehiculo", "Facturado_USD", "Destajo_ListaB_USD", "Costo_Repuestos_USD", "Ganancia_Orden_USD", "Margen_Pct"]);
+      rows.push(["Troquel", "Fecha_Entrada", "Fecha_Salida", "Estado", "Cliente", "Vehiculo", "Facturado_USD", "Destajo_ListaB_USD", "Costo_Repuestos_USD", "Ganancia_Orden_USD", "Margen_Pct"]);
       m.profitabilityOrders.forEach((r) => {
         rows.push([
           "#" + r.order.codigo_troquel,
           cleanDateISO(r.order.fecha_ingreso, false),
+          getOrderExitDateIso(r.order) || "",
+          formatStageName(r.order.estado_actual),
           r.order.nombre_cliente,
           `${((_o2) => (_o2 != null ? _o2.modelo : undefined))(r.order.datos_motor) || ""} ${((_o2) => (_o2 != null ? _o2.marca : undefined))(r.order.datos_motor) || ""}`.trim(),
           r.facturado.toFixed(2),
@@ -36070,10 +36286,11 @@ function exportActiveExecutiveReportCsv() {
       ]);
     });
   } else if (activeReportTab === "ventas") {
-    rows.push(["Fecha", "Troquel", "Cliente", "Vehiculo", "Servicios", "Total_USD", "Abonado_USD", "Saldo_USD", "Estado"]);
+    rows.push(["Fecha_Entrada", "Fecha_Salida", "Troquel", "Cliente", "Vehiculo", "Servicios", "Total_USD", "Abonado_USD", "Saldo_USD", "Estado"]);
     m.periodOrders.forEach((o) => {
       rows.push([
         cleanDateISO(o.fecha_ingreso, false),
+        getOrderExitDateIso(o) || "",
         "#" + o.codigo_troquel,
         o.nombre_cliente,
         `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""}`.trim(),
