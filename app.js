@@ -467,7 +467,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.08.v53.3";
+const CURRENT_APP_VERSION = "2026.12.08.v53.4";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -7059,7 +7059,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.3 · Motor listo";
+      st.textContent = "v53.4 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -12296,15 +12296,11 @@ function getOrderEntryDateIso(order) {
 
 function getOrderExitDateIso(order) {
   if (!order) return "";
-  const direct = cleanDateISO(order.fecha_entrega || order.fecha_archivado || "", false);
-  if (direct) return direct;
-  if (order.estado_actual === "anulado") {
-    return cleanDateISO(order.fecha_anulacion || order.ultima_actualizacion || order.fecha_ingreso || "", false);
-  }
-  if (order.estado_actual === "entregado" || order.estado_actual === "entrega") {
-    return cleanDateISO(order.fecha_fin_produccion || order.ultima_actualizacion || order.fecha_ingreso || "", false);
-  }
+  // v53.4: La Fecha de Salida / Entrega REAL solo aplica cuando la orden fue retirada físicamente y Archivada.
+  // "6. En Entrega" (entrega / entregado) significa pieza lista DENTRO del taller esperando retiro -> sin fecha de salida.
   if (order.estado_actual === "archivado") {
+    const direct = cleanDateISO(order.fecha_entrega || order.fecha_archivado || "", false);
+    if (direct) return direct;
     const garIso = cleanDateISO(order.fecha_garantia_hasta || "", false);
     if (garIso && /^\d{4}-\d{2}-\d{2}$/.test(garIso)) {
       const entIso = cleanDateISO(order.fecha_ingreso || "", false);
@@ -12318,6 +12314,9 @@ function getOrderExitDateIso(order) {
       return addDaysToIsoDate(garIso, -WARRANTY_DAYS_RENACER);
     }
     return cleanDateISO(order.ultima_actualizacion || order.fecha_ingreso || "", false);
+  }
+  if (order.estado_actual === "anulado") {
+    return cleanDateISO(order.fecha_anulacion || "", false);
   }
   return "";
 }
@@ -20760,10 +20759,11 @@ function approveAndDeliverOrder(orderId) {
   // Cerrar cualquier subtarea asignada que haya quedado abierta para que salga de la mesa del técnico
   finalizeOrderAssignedSubtasksForQuality(order, nowTs, todayIso);
 
-  // Pasar a estación 6. En Entrega SIN crear asientos automáticos en Finanzas, SIN alterar saldo ni activar garantía todavía
+  // Pasar a estación 6. En Entrega SIN crear asientos automáticos en Finanzas, SIN alterar saldo, SIN fecha_entrega ni garantía todavía
   order.estado_actual = "entregado";
   order.subestado_ejecucion = "terminado";
   if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowStr;
+  order.fecha_entrega = "";
   order.qc_aprobado = true;
   order.factura_bloqueada = false;
   order.devuelto_calidad = false;
@@ -28012,15 +28012,329 @@ function deleteWorker(userId) {
 }
 
 /* ---------- MONITOREO DE HORARIOS, ENTRADA, ALMUERZO Y SALIDA (9:00 AM – 6:00 PM · 1H ALMUERZO) ---------- */
+function getAttendanceDayMatchedTroqueles(a, isTechnicianView = false) {
+  if (!a) return [];
+  const aDate = cleanDateISO(a.fecha, false);
+  const uId = String(a.usuario_id || "").trim();
+  const uNorm = normalizeTextPlain(a.nombre || a.nombre_usuario || "");
+  const matchedOrderIds = [];
+  const seen = new Set();
+
+  // 1) Filtrar subtareas trabajadas/asignadas/terminadas ESE MISMO DÍA (jamás volcar todo el histórico en una fila)
+  (db.subtareas || []).forEach((s) => {
+    if (!s || !s.orden_id) return;
+    const sameTech =
+      (uId && String(s.tecnico_id || "").trim() === uId) ||
+      (uNorm && normalizeTextPlain(s.nombre_tecnico || "") === uNorm);
+    if (!sameTech) return;
+    if (aDate) {
+      const subDates = [
+        cleanDateISO(s.fecha_terminado || s.fecha_fin || "", false),
+        cleanDateISO(s.fecha_inicio || "", false),
+        cleanDateISO(s.fecha_asignacion || "", false)
+      ].filter(Boolean);
+      if (!subDates.includes(aDate)) return;
+    }
+    if (!seen.has(s.orden_id)) {
+      seen.add(s.orden_id);
+      matchedOrderIds.push(s.orden_id);
+    }
+  });
+
+  // 2) Respaldo: troqueles mencionados explícitamente en la observación del día (ej. "#1580")
+  const obsMatches = String(a.observacion || "").match(/#([A-Za-z0-9-]+)/g) || [];
+  obsMatches.forEach((tok) => {
+    const code = tok.replace(/^#/, "").trim();
+    const ord = (db.ordenes || []).find((o) => o && String(o.codigo_troquel || "").trim() === code);
+    if (ord && !seen.has(ord.id_orden)) {
+      seen.add(ord.id_orden);
+      matchedOrderIds.push(ord.id_orden);
+    }
+  });
+
+  return matchedOrderIds.map((ordId) => {
+    const ord = (db.ordenes || []).find((o) => o && o.id_orden === ordId);
+    const label = ord
+      ? `#${ord.codigo_troquel}${ord.datos_motor && ord.datos_motor.modelo ? ` ${ord.datos_motor.modelo}` : (ord.datos_motor && ord.datos_motor.marca ? ` ${ord.datos_motor.marca}` : "")}`
+      : ordId;
+    return { ordId, label, isTechnicianView };
+  });
+}
+
+function getAttendanceStatusBadgeSpec(rec) {
+  const code = getAttendanceSicsCode(rec);
+  if (code === "T") {
+    return { code: "T", label: "Tardanza", icon: "fa-clock", cls: "att-badge--T" };
+  }
+  if (code === "F") {
+    return { code: "F", label: "Falta", icon: "fa-times-circle", cls: "att-badge--F" };
+  }
+  if (code === "J") {
+    return { code: "J", label: "Permiso", icon: "fa-file-medical", cls: "att-badge--J" };
+  }
+  if (code === "D") {
+    return { code: "D", label: "Diligencia", icon: "fa-briefcase", cls: "att-badge--D" };
+  }
+  if (code === "L") {
+    return { code: "L", label: "Libre", icon: "fa-umbrella-beach", cls: "att-badge--L" };
+  }
+  return { code: "P", label: "Puntual", icon: "fa-check-circle", cls: "att-badge--P" };
+}
+
+function formatIsoWeekdayShort(iso) {
+  const clean = cleanDateISO(iso, false);
+  if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(clean)) return "";
+  const d = new Date(clean + "T12:00:00");
+  const names = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+  return names[d.getDay()] || "";
+}
+
+function renderTechnicianAttendanceMobileView(todayIso) {
+  const pres = getWorkerCurrentPresence(currentUser.id_usuario);
+  const todayRec = findBestAttendanceRecordForUserDay(currentUser, todayIso);
+  const weekDays = getSicsWeekDays(0);
+  const weekRangeLabel = `${weekDays[0].dayNum} al ${weekDays[6].dayNum}`;
+
+  // Estado visual de Hoy
+  let heroStateCls = "worker-att-status--none";
+  let heroIcon = "fa-circle";
+  if (pres.status === "en_taller") {
+    heroStateCls = "worker-att-status--in";
+    heroIcon = "fa-check-circle";
+  } else if (pres.status === "en_almuerzo") {
+    heroStateCls = "worker-att-status--lunch";
+    heroIcon = "fa-utensils";
+  } else if (pres.status === "salida_final") {
+    heroStateCls = "worker-att-status--out";
+    heroIcon = "fa-flag-checkered";
+  }
+
+  const todayEntryTxt = todayRec && isRealAttendanceEntryTime(todayRec.hora_entrada, todayRec.estado)
+    ? cleanTimeHuman(todayRec.hora_entrada)
+    : "--";
+  const todayLunchTxt = todayRec && (todayRec.hora_salida_almuerzo || todayRec.hora_regreso_almuerzo)
+    ? `${todayRec.hora_salida_almuerzo || "--"} / ${todayRec.hora_regreso_almuerzo || "--"}`
+    : "—";
+  const todayExitTxt = todayRec && todayRec.hora_salida && todayRec.hora_salida !== "Por Pieza"
+    ? cleanTimeHuman(todayRec.hora_salida)
+    : (todayEntryTxt !== "--" ? "En jornada" : "--");
+
+  // Resumen Semanal (Lun–Dom) estilo SICS compacto
+  let wkActive = 0;
+  let wkPuntual = 0;
+  let wkTardFaltas = 0;
+  const weekStripHtml = weekDays
+    .map((d) => {
+      const rec = findBestAttendanceRecordForUserDay(currentUser, d.iso);
+      const code = rec ? getAttendanceSicsCode(rec) : "";
+      if (code === "P") { wkActive++; wkPuntual++; }
+      else if (code === "T") { wkActive++; wkTardFaltas++; }
+      else if (code === "D") { wkActive++; }
+      else if (code === "F") { wkTardFaltas++; }
+      const pillCls = code ? `worker-att-daypill--${code}` : "worker-att-daypill--empty";
+      const timeHint = rec && isRealAttendanceEntryTime(rec.hora_entrada, rec.estado)
+        ? cleanTimeHuman(rec.hora_entrada).replace(/\s*(AM|PM)/i, "$1").slice(0, 5)
+        : "";
+      return `
+        <div class="worker-att-week-cell ${d.isToday ? "is-today" : ""}">
+          <span class="worker-att-week-dow">${d.shortName}</span>
+          <span class="worker-att-week-num">${d.dayNum.slice(0, 2)}</span>
+          <span class="worker-att-daypill ${pillCls}">${code || "—"}</span>
+          <span class="worker-att-week-time">${escapeHtml(timeHint || " ")}</span>
+        </div>
+      `;
+    })
+    .join("");
+
+  // Historial personal deduplicado por fecha (mejor registro real de cada día, más reciente primero)
+  const rawMine = (db.asistencias || []).filter(
+    (a) =>
+      a &&
+      (String(a.usuario_id || "") === String(currentUser.id_usuario || "") ||
+        normalizeTextPlain(a.nombre || a.nombre_usuario || "") === normalizeTextPlain(currentUser.nombre || ""))
+  );
+  const byDateMap = new Map();
+  rawMine.forEach((a) => {
+    const iso = cleanDateISO(a.fecha, false);
+    if (!iso) return;
+    if (dateFilterFrom && iso < dateFilterFrom) return;
+    if (dateFilterTo && iso > dateFilterTo) return;
+    const prev = byDateMap.get(iso);
+    if (!prev || scoreAttendanceRecordPriority(a) > scoreAttendanceRecordPriority(prev)) {
+      byDateMap.set(iso, a);
+    }
+  });
+  const sortedMine = Array.from(byDateMap.entries())
+    .sort((a, b) => String(b[0]).localeCompare(String(a[0])))
+    .map((entry) => entry[1]);
+
+  const historyCardsHtml = sortedMine.length
+    ? sortedMine
+        .map((a) => {
+          const iso = cleanDateISO(a.fecha, false);
+          const dow = formatIsoWeekdayShort(iso);
+          const badge = getAttendanceStatusBadgeSpec(a);
+          const entTxt = isRealAttendanceEntryTime(a.hora_entrada, a.estado)
+            ? cleanTimeHuman(a.hora_entrada)
+            : (a.hora_entrada || a.hora_registro || "--");
+          const lunchTxt = (a.hora_salida_almuerzo || a.hora_regreso_almuerzo)
+            ? `${a.hora_salida_almuerzo || "--"} / ${a.hora_regreso_almuerzo || "--"}`
+            : "—";
+          const outTxt = a.hora_salida && a.hora_salida !== "Por Pieza"
+            ? cleanTimeHuman(a.hora_salida)
+            : (iso === todayIso && isRealAttendanceEntryTime(a.hora_entrada, a.estado) ? "En jornada" : "—");
+          const dayTroqueles = getAttendanceDayMatchedTroqueles(a, true);
+          const visibleChips = dayTroqueles.slice(0, 4);
+          const extraCount = Math.max(0, dayTroqueles.length - visibleChips.length);
+          const noteTxt = String(a.motivo_ausencia || a.observacion || "").trim();
+          const showNote = noteTxt && noteTxt.toLowerCase() !== "jornada completa" && noteTxt.toLowerCase() !== "producción por trabajo realizado";
+
+          return `
+            <div class="worker-att-day-card ${iso === todayIso ? "is-today" : ""}">
+              <div class="worker-att-day-card__top">
+                <div class="worker-att-day-card__date">
+                  <i class="far fa-calendar-alt" style="color:var(--renacer-gold);"></i>
+                  <span>${dow ? `${dow} · ` : ""}${formatDateHuman(iso, false)}</span>
+                  ${iso === todayIso ? `<span class="worker-att-today-chip">HOY</span>` : ""}
+                </div>
+                <span class="worker-att-status-badge ${badge.cls}">
+                  <i class="fas ${badge.icon}"></i> ${badge.label}
+                </span>
+              </div>
+
+              <div class="worker-att-times-grid">
+                <div class="worker-att-time-slot">
+                  <span class="worker-att-time-label"><i class="fas fa-sign-in-alt" style="color:#22c55e;"></i> Entrada</span>
+                  <strong class="worker-att-time-val">${escapeHtml(entTxt)}</strong>
+                </div>
+                <div class="worker-att-time-slot">
+                  <span class="worker-att-time-label"><i class="fas fa-utensils" style="color:#f59e0b;"></i> Almuerzo</span>
+                  <strong class="worker-att-time-val">${escapeHtml(lunchTxt)}</strong>
+                </div>
+                <div class="worker-att-time-slot">
+                  <span class="worker-att-time-label"><i class="fas fa-sign-out-alt" style="color:#38bdf8;"></i> Salida</span>
+                  <strong class="worker-att-time-val" style="color:${outTxt === "En jornada" ? "#38bdf8" : "var(--text-main)"};">${escapeHtml(outTxt)}</strong>
+                </div>
+              </div>
+
+              ${
+                visibleChips.length || showNote
+                  ? `
+                    <div class="worker-att-day-card__foot">
+                      ${
+                        visibleChips.length
+                          ? `<div class="worker-att-troquel-row">
+                              ${visibleChips.map((c) => `<span class="worker-att-troquel-chip">${escapeHtml(c.label)}</span>`).join("")}
+                              ${extraCount > 0 ? `<span class="worker-att-troquel-chip">+${extraCount} más</span>` : ""}
+                            </div>`
+                          : ""
+                      }
+                      ${showNote ? `<div class="worker-att-note">${escapeHtml(noteTxt)}</div>` : ""}
+                    </div>
+                  `
+                  : ""
+              }
+            </div>
+          `;
+        })
+        .join("")
+    : `
+      <div class="worker-att-empty">
+        <i class="fas fa-calendar-check" style="font-size:28px; color:var(--renacer-gold); opacity:0.85;"></i>
+        <div style="font-weight:900; font-size:14px; margin-top:6px;">Sin asistencias registradas aún</div>
+        <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">Escanea el código QR en Recepción al iniciar tu jornada y aparecerán aquí tus días activos.</div>
+      </div>
+    `;
+
+  const initials = String(currentUser.nombre || "T").trim().split(/\s+/).slice(0, 2).map((p) => p[0] || "").join("").toUpperCase();
+
+  return `
+    <div id="worker-attendance-mobile-dashboard" class="worker-att-shell">
+      <!-- 1. TARJETA PRINCIPAL DE HOY + BOTÓN QR -->
+      <div class="worker-att-hero">
+        <div class="worker-att-hero__head">
+          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+            <div class="worker-att-avatar">${escapeHtml(initials)}</div>
+            <div style="min-width:0;">
+              <div class="worker-att-eyebrow"><i class="fas fa-shield-alt"></i> MI ASISTENCIA · 9:00 AM – 6:00 PM</div>
+              <h2 class="worker-att-name">${escapeHtml(currentUser.nombre)}</h2>
+              <div class="worker-att-sub">Hoy ${formatIsoWeekdayShort(todayIso)} ${formatDateHuman(todayIso, false)} · Puntual hasta 9:15 AM</div>
+            </div>
+          </div>
+          <span class="worker-att-status-pill ${heroStateCls}">
+            <i class="fas ${heroIcon}"></i> ${escapeHtml(pres.label)}
+          </span>
+        </div>
+
+        <div class="worker-att-times-grid worker-att-times-grid--hero">
+          <div class="worker-att-time-slot">
+            <span class="worker-att-time-label"><i class="fas fa-sign-in-alt" style="color:#22c55e;"></i> Entrada Hoy</span>
+            <strong class="worker-att-time-val">${escapeHtml(todayEntryTxt)}</strong>
+          </div>
+          <div class="worker-att-time-slot">
+            <span class="worker-att-time-label"><i class="fas fa-utensils" style="color:#f59e0b;"></i> Almuerzo</span>
+            <strong class="worker-att-time-val">${escapeHtml(todayLunchTxt)}</strong>
+          </div>
+          <div class="worker-att-time-slot">
+            <span class="worker-att-time-label"><i class="fas fa-sign-out-alt" style="color:#38bdf8;"></i> Salida</span>
+            <strong class="worker-att-time-val" style="color:${todayExitTxt === "En jornada" ? "#38bdf8" : "var(--text-main)"};">${escapeHtml(todayExitTxt)}</strong>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn--gold worker-att-qr-cta" onclick="openTechnicianQrScanModal()">
+          <i class="fas fa-qrcode"></i> Marcar mi Asistencia (Escanear QR)
+        </button>
+      </div>
+
+      <!-- 2. RESUMEN SEMANAL (KPIs + TIRA LUN-DOM) -->
+      <div class="worker-att-week-card">
+        <div class="worker-att-section-title">
+          <span><i class="fas fa-calendar-week" style="color:var(--renacer-gold);"></i> Mi Semana (${weekRangeLabel})</span>
+          <span class="worker-att-legend-mini">P=Puntual · T=Tarde · F=Falta</span>
+        </div>
+
+        <div class="worker-att-kpi-row">
+          <div class="worker-att-kpi-pill">
+            <span class="worker-att-kpi-num" style="color:#38bdf8;">${wkActive}</span>
+            <span class="worker-att-kpi-lbl">Días Activos</span>
+          </div>
+          <div class="worker-att-kpi-pill">
+            <span class="worker-att-kpi-num" style="color:#22c55e;">${wkPuntual}</span>
+            <span class="worker-att-kpi-lbl">Puntuales</span>
+          </div>
+          <div class="worker-att-kpi-pill">
+            <span class="worker-att-kpi-num" style="color:${wkTardFaltas > 0 ? "#f59e0b" : "var(--text-muted)"};">${wkTardFaltas}</span>
+            <span class="worker-att-kpi-lbl">Tard. / Faltas</span>
+          </div>
+        </div>
+
+        <div class="worker-att-week-strip">
+          ${weekStripHtml}
+        </div>
+      </div>
+
+      <!-- 3. HISTORIAL DE DÍAS ACTIVOS (TARJETAS SIN SCROLL HORIZONTAL) -->
+      <div class="worker-att-history-head">
+        <span><i class="fas fa-history" style="color:#38bdf8;"></i> Historial de Mis Días Activos (${sortedMine.length})</span>
+      </div>
+      <div class="worker-att-history-list">
+        ${historyCardsHtml}
+      </div>
+    </div>
+  `;
+}
+
 function renderAttendanceMonitorWidget(options = {}) {
   const embedded = Boolean(options && options.embeddedInDashboard);
   const todayIso = getLocalIsoDate();
   const isTechnician = currentUser && currentUser.rol === "tecnico";
 
-  // PRIVACIDAD POR ROL: Los técnicos de taller solo ven su propio registro de presencia e historial
-  const activeWorkers = isTechnician
-    ? [currentUser]
-    : (db.usuarios || []).filter((u) => u.activo && u.rol === "tecnico");
+  // v53.4: Vista móvil-first limpia y sin recortes para trabajadores en pestaña "Días"
+  if (isTechnician) {
+    return renderTechnicianAttendanceMobileView(todayIso);
+  }
+
+  const activeWorkers = (db.usuarios || []).filter((u) => u.activo && u.rol === "tecnico");
 
   // Tarjetas de Presencia Hoy
   const presenceCardsHtml = activeWorkers
@@ -28070,9 +28384,9 @@ function renderAttendanceMonitorWidget(options = {}) {
     })
     .join("");
 
-  let filteredAttendanceList = isTechnician
-    ? (db.asistencias || []).filter((a) => a.usuario_id === currentUser.id_usuario || a.nombre === currentUser.nombre)
-    : (db.asistencias || []);
+  let filteredAttendanceList = (db.asistencias || []).slice().sort((a, b) =>
+    String(cleanDateISO(b && b.fecha, false)).localeCompare(String(cleanDateISO(a && a.fecha, false)))
+  );
 
   if (dateFilterFrom || dateFilterTo) {
     filteredAttendanceList = filteredAttendanceList.filter((a) => {
@@ -28087,41 +28401,25 @@ function renderAttendanceMonitorWidget(options = {}) {
   const rowsHtml = displayList.length
     ? displayList
         .map((a) => {
-          const workerSubs = db.subtareas.filter(
-            (s) => s.tecnico_id === a.usuario_id || s.nombre_tecnico === a.nombre
-          );
-          const troquelesBadges = Array.from(
-            new Set(
-              workerSubs.map((s) => {
-                const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
-                return ord ? ord.id_orden : s.orden_id;
-              })
-            )
-          ).map((ordId) => {
-            const ord = db.ordenes.find((o) => o.id_orden === ordId);
-            const label = ord ? `#${ord.codigo_troquel} (${ord.datos_motor.marca})` : ordId;
-            if (isTechnician) {
-              return `<span class="btn-troquel-clickable" style="cursor:default; pointer-events:none;">${escapeHtml(label)}</span>`;
-            }
-            return `<button type="button" class="btn-troquel-clickable" onclick="quickViewOrderDetails('${ordId}')" title="Ver ficha técnica">${escapeHtml(label)}</button>`;
-          }).join(" ");
+          const dayTroqs = getAttendanceDayMatchedTroqueles(a, false);
+          const visibleTroqs = dayTroqs.slice(0, 4);
+          const extraTroqs = Math.max(0, dayTroqs.length - visibleTroqs.length);
+          const troquelesBadges = visibleTroqs
+            .map((t) => `<button type="button" class="btn-troquel-clickable" onclick="quickViewOrderDetails('${t.ordId}')" title="Ver ficha técnica">${escapeHtml(t.label)}</button>`)
+            .join(" ") + (extraTroqs > 0 ? ` <span style="font-size:10.5px; color:var(--text-muted); font-weight:800;">+${extraTroqs}</span>` : "");
 
-          const isLate = a.estado === "Tardanza" || (a.observacion && a.observacion.includes("Tardanza"));
-          const statusBadge = isLate
-            ? `<span style="font-size:11px; font-weight:800; background:rgba(239, 68, 68, 0.14); color:#ef4444; padding:3px 8px; border-radius:6px;"><i class="fas fa-exclamation-triangle"></i> Tardanza</span>`
-            : `<span style="font-size:11px; font-weight:800; background:rgba(34, 197, 94, 0.14); color:#22c55e; padding:3px 8px; border-radius:6px;"><i class="fas fa-check"></i> Puntual</span>`;
+          const badge = getAttendanceStatusBadgeSpec(a);
+          const statusBadge = `<span class="worker-att-status-badge ${badge.cls}"><i class="fas ${badge.icon}"></i> ${badge.label}</span>`;
 
           const lunchInfo = (a.hora_salida_almuerzo || a.hora_regreso_almuerzo)
             ? `${a.hora_salida_almuerzo || '--'} / ${a.hora_regreso_almuerzo || '--'}`
             : `<span style="color:var(--text-muted);">-</span>`;
 
-          const actionBtn = isTechnician
-            ? `<span style="color:var(--text-muted); font-size:11px;">Registrado</span>`
-            : `
-              <button type="button" class="btn btn--ghost" style="padding:4px 8px; font-size:11px; color:#dc2626;" onclick="deleteAttendanceRecord('${a.id_asist}')" title="Eliminar registro">
-                <i class="fas fa-trash-alt"></i>
-              </button>
-            `;
+          const actionBtn = `
+            <button type="button" class="btn btn--ghost" style="padding:4px 8px; font-size:11px; color:#dc2626;" onclick="deleteAttendanceRecord('${a.id_asist}')" title="Eliminar registro">
+              <i class="fas fa-trash-alt"></i>
+            </button>
+          `;
 
           return `
             <tr>
@@ -28148,7 +28446,39 @@ function renderAttendanceMonitorWidget(options = {}) {
           `;
         })
         .join("")
-    : `<tr><td colspan="8" style="text-align:center; padding:26px; color:var(--text-muted);">${isTechnician ? 'No tienes registros de asistencia guardados aún.' : 'No hay registros de asistencia guardados aún.'}</td></tr>`;
+    : `<tr><td colspan="8" style="text-align:center; padding:26px; color:var(--text-muted);">No hay registros de asistencia guardados aún.</td></tr>`;
+
+  const mobileAdminCardsHtml = displayList.length
+    ? displayList
+        .map((a) => {
+          const badge = getAttendanceStatusBadgeSpec(a);
+          const entTxt = a.hora_entrada || a.hora_registro || "--";
+          const lunchTxt = (a.hora_salida_almuerzo || a.hora_regreso_almuerzo)
+            ? `${a.hora_salida_almuerzo || "--"} / ${a.hora_regreso_almuerzo || "--"}`
+            : "—";
+          const outTxt = a.hora_salida || "En jornada";
+          return `
+            <div class="worker-att-day-card">
+              <div class="worker-att-day-card__top">
+                <div>
+                  <div style="font-weight:900; font-size:13.5px; color:var(--text-main);">${escapeHtml(a.nombre)}</div>
+                  <div style="font-size:11px; color:var(--text-muted);"><i class="far fa-calendar-alt"></i> ${formatDateHuman(a.fecha, false)}</div>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="worker-att-status-badge ${badge.cls}"><i class="fas ${badge.icon}"></i> ${badge.label}</span>
+                  <button type="button" class="btn btn--ghost btn--xs" style="color:#dc2626;" onclick="deleteAttendanceRecord('${a.id_asist}')" title="Eliminar"><i class="fas fa-trash-alt"></i></button>
+                </div>
+              </div>
+              <div class="worker-att-times-grid">
+                <div class="worker-att-time-slot"><span class="worker-att-time-label">Entrada</span><strong class="worker-att-time-val">${escapeHtml(entTxt)}</strong></div>
+                <div class="worker-att-time-slot"><span class="worker-att-time-label">Almuerzo</span><strong class="worker-att-time-val">${escapeHtml(lunchTxt)}</strong></div>
+                <div class="worker-att-time-slot"><span class="worker-att-time-label">Salida</span><strong class="worker-att-time-val" style="color:${outTxt === "En jornada" ? "#38bdf8" : "var(--text-main)"};">${escapeHtml(outTxt)}</strong></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="worker-att-empty">No hay registros de asistencia guardados aún.</div>`;
 
   // Botones de acción según rol
   const actionButtonsHtml = isTechnician
@@ -28238,8 +28568,8 @@ function renderAttendanceMonitorWidget(options = {}) {
       </div>
     </div>
 
-    <!-- TABLA DETALLADA DE HISTORIAL DE ASISTENCIA -->
-    <div class="data-table-wrapper">
+    <!-- TABLA DETALLADA DE HISTORIAL DE ASISTENCIA (DESKTOP) + TARJETAS COMPACTAS (MÓVIL) -->
+    <div class="ledger-desktop-view data-table-wrapper">
       <table class="renacer-table">
         <thead>
           <tr>
@@ -28257,6 +28587,9 @@ function renderAttendanceMonitorWidget(options = {}) {
           ${rowsHtml}
         </tbody>
       </table>
+    </div>
+    <div class="ledger-mobile-view">
+      ${mobileAdminCardsHtml}
     </div>
   `;
 }
@@ -32500,7 +32833,7 @@ function openEditCompleteOrderModal(orderId) {
               <input type="date" id="edit-ord-fecha-ingreso" value="${escapeHtml(getOrderEntryDateIso(order))}" />
             </div>
             <div class="form-field">
-              <label><i class="fas fa-calendar-check"></i> Fecha de Salida / Entrega <span style="font-size:10px; font-weight:700; color:var(--text-muted);">(Si ya salió)</span></label>
+              <label><i class="fas fa-calendar-check"></i> Fecha de Salida / Entrega <span style="font-size:10px; font-weight:700; color:var(--text-muted);">(Solo al Archivar)</span></label>
               <input type="date" id="edit-ord-fecha-entrega" value="${escapeHtml(getOrderExitDateIso(order))}" />
             </div>
           </div>
@@ -33107,27 +33440,31 @@ function saveEditedCompleteOrder(orderId) {
     const prevTimeMatch = String(order.fecha_ingreso || "").match(/\s(\d{2}:\d{2}(?::\d{2})?)$/);
     order.fecha_ingreso = prevTimeMatch ? `${editFechaIngreso} ${prevTimeMatch[1]}` : editFechaIngreso;
   }
-  if (editFechaEntrega !== null) {
-    order.fecha_entrega = /^\d{4}-\d{2}-\d{2}$/.test(editFechaEntrega) ? editFechaEntrega : "";
-  }
   order.updated_at = nowTs;
   if (estado !== prevEstado) {
     order.stage_updated_at = nowTs;
   }
   if (estado === "archivado") {
     order.factura_bloqueada = true;
-    if (!order.fecha_entrega) order.fecha_entrega = getLocalIsoDate();
+    if (editFechaEntrega !== null) {
+      order.fecha_entrega = /^\d{4}-\d{2}-\d{2}$/.test(editFechaEntrega) ? editFechaEntrega : (order.fecha_entrega || getLocalIsoDate());
+    } else if (!order.fecha_entrega) {
+      order.fecha_entrega = getLocalIsoDate();
+    }
     if (!order.fecha_garantia_hasta) {
       order.fecha_garantia_hasta = addDaysToIsoDate(order.fecha_entrega, WARRANTY_DAYS_RENACER);
     }
-  } else if (["recepcion", "diagnostico_presupuesto", "diagnostico", "aprobacion", "esperando_aprobacion_abono"].includes(estado)) {
-    order.factura_bloqueada = false;
-    order.qc_aprobado = false;
-    order.devuelto_calidad = false;
-    order.motivo_rechazo_qc = "";
-    order.subestado_ejecucion = "pendiente";
-  } else if (estado === "entrega" || estado === "entregado") {
-    order.factura_bloqueada = false;
+  } else {
+    order.fecha_entrega = "";
+    if (["recepcion", "diagnostico_presupuesto", "diagnostico", "aprobacion", "esperando_aprobacion_abono"].includes(estado)) {
+      order.factura_bloqueada = false;
+      order.qc_aprobado = false;
+      order.devuelto_calidad = false;
+      order.motivo_rechazo_qc = "";
+      order.subestado_ejecucion = "pendiente";
+    } else if (estado === "entrega" || estado === "entregado") {
+      order.factura_bloqueada = false;
+    }
   }
 
   // Si Gerencia devolvió manualmente de Calidad/Entrega a 4. Servicio y marcó reabrir trabajos:
@@ -35323,7 +35660,7 @@ function setReportProfitStagePreset(preset) {
     reportProfitStages = ["calidad", "entrega", "archivado"];
   } else if (preset === "salidas") {
     reportProfitStages = ["entrega", "archivado"];
-    reportProfitDateMode = "salida";
+    reportProfitDateMode = "entrada";
   } else if (preset === "archivado") {
     reportProfitStages = ["archivado"];
     reportProfitDateMode = "salida";
@@ -35357,12 +35694,12 @@ function renderProfitStageFilterBarHtml(baseOrdersForCounts, exitOrdersForCounts
   const exitArchCount = exitPool.filter((o) => getOrderProfitStageKey(o) === "archivado").length;
   const isAll = reportProfitStages.length === PROFIT_STAGE_DEFS.length && effProfitMode !== "salida";
   const isConf = reportProfitStages.length === 4 && ["servicio", "calidad", "entrega", "archivado"].every((k) => reportProfitStages.includes(k));
-  const isSalidas = reportProfitStages.length === 2 && ["entrega", "archivado"].every((k) => reportProfitStages.includes(k)) && effProfitMode === "salida";
+  const isSalidas = reportProfitStages.length === 2 && ["entrega", "archivado"].every((k) => reportProfitStages.includes(k)) && effProfitMode !== "salida";
   const isArchOnly = reportProfitStages.length === 1 && reportProfitStages[0] === "archivado";
   const hasMoreExitedThanEntered =
     effProfitMode !== "salida" &&
-    exitTotalCount > 0 &&
-    (exitArchCount > (countsMap.archivado || 0) || exitTotalCount > ((countsMap.entrega || 0) + (countsMap.archivado || 0)));
+    exitArchCount > 0 &&
+    exitArchCount > (countsMap.archivado || 0);
 
   return `
     <div class="profit-stage-filter-bar no-print-in-report">
@@ -35373,10 +35710,10 @@ function renderProfitStageFilterBarHtml(baseOrdersForCounts, exitOrdersForCounts
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button type="button" class="btn ${isAll ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('todos')">Todas (${PROFIT_STAGE_DEFS.length})</button>
           <button type="button" class="btn ${isConf ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('confirmados')">Confirmadas (4–Arch.)</button>
-          <button type="button" class="btn ${isSalidas ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('salidas')" title="Ver órdenes que pasaron a 6. Entrega o Archivado según su Fecha de Salida">
-            <i class="fas fa-calendar-check"></i> Entregadas + Arch. (${exitTotalCount})
+          <button type="button" class="btn ${isSalidas ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('salidas')" title="Ver órdenes listas en 6. Entrega + Archivadas por Fecha de Entrada">
+            <i class="fas fa-clipboard-check"></i> En Entrega + Arch. (${(countsMap.entrega || 0) + (countsMap.archivado || 0)})
           </button>
-          <button type="button" class="btn ${isArchOnly ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('archivado')" title="Ver únicamente órdenes Archivadas filtradas por su Fecha de Salida">
+          <button type="button" class="btn ${isArchOnly ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportProfitStagePreset('archivado')" title="Ver únicamente órdenes Archivadas (entregadas físicamente al cliente) filtradas por su Fecha de Salida real">
             <i class="fas fa-box-archive"></i> Solo Archivadas (${exitArchCount})
           </button>
         </div>
@@ -35384,10 +35721,10 @@ function renderProfitStageFilterBarHtml(baseOrdersForCounts, exitOrdersForCounts
       <div class="profit-stage-chips-row">
         ${PROFIT_STAGE_DEFS.map((st) => {
           const checked = reportProfitStages.includes(st.key);
-          const isPreExitStage = st.key !== "entrega" && st.key !== "archivado";
+          const isPreExitStage = st.key !== "archivado";
           const dimStyle = effProfitMode === "salida" && isPreExitStage ? "opacity:0.5;" : "";
           const tip = effProfitMode === "salida" && isPreExitStage
-            ? "Las etapas 1–5 aún no tienen Fecha de Salida; cambia a Fecha de Entrada para verlas."
+            ? "Solo las órdenes Archivadas (entregadas físicamente al cliente) tienen Fecha de Salida; las etapas 1–6 siguen en taller."
             : "";
           return `
             <button type="button" class="profit-stage-chip ${checked ? "is-selected" : ""}" style="${dimStyle}" title="${tip}" onclick="toggleReportProfitStage('${st.key}')">
@@ -35400,16 +35737,16 @@ function renderProfitStageFilterBarHtml(baseOrdersForCounts, exitOrdersForCounts
       </div>
       ${effProfitMode === "salida" ? `
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:7px 10px; border-radius:10px; background:rgba(22,163,74,0.12); border:1px solid rgba(22,163,74,0.35); font-size:11.5px;">
-          <span><i class="fas fa-calendar-check" style="color:#16a34a;"></i> <strong>Modo Fecha de Salida activo:</strong> contando órdenes que pasaron a <strong>6. Entrega</strong> o <strong>Archivado</strong> dentro del rango elegido (${exitTotalCount} salida(s), ${exitArchCount} archivada(s)).</span>
+          <span><i class="fas fa-calendar-check" style="color:#16a34a;"></i> <strong>Modo Fecha de Salida activo:</strong> contando únicamente órdenes <strong>Archivadas</strong> (entregadas físicamente al cliente) dentro del rango elegido (${exitArchCount} salida(s) real(es)).</span>
           <button type="button" class="btn btn--ghost btn--xs" onclick="setReportDateMode('entrada')">
             <i class="fas fa-calendar-plus"></i> Cambiar a Fecha de Entrada
           </button>
         </div>
       ` : (hasMoreExitedThanEntered ? `
         <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:7px 10px; border-radius:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(217,119,6,0.38); font-size:11.5px;">
-          <span><i class="fas fa-lightbulb" style="color:#d97706;"></i> Hay <strong>${exitTotalCount} orden(es) entregada(s)/archivada(s)</strong> (<strong>${exitArchCount} archivada(s)</strong>) que salieron en este rango pero entraron antes.</span>
-          <button type="button" class="btn btn--gold btn--xs" onclick="setReportProfitStagePreset('salidas')">
-            <i class="fas fa-calendar-check"></i> Ver Salidas por Fecha de Salida (${exitTotalCount})
+          <span><i class="fas fa-lightbulb" style="color:#d97706;"></i> Hay <strong>${exitArchCount} orden(es) archivada(s)</strong> que se entregaron en este rango pero entraron antes.</span>
+          <button type="button" class="btn btn--gold btn--xs" onclick="setReportProfitStagePreset('archivado')">
+            <i class="fas fa-calendar-check"></i> Ver Archivadas por Fecha de Salida (${exitArchCount})
           </button>
         </div>
       ` : "")}
