@@ -8373,6 +8373,110 @@ html[data-theme="light"] .worker-inline-photo-chip {
 [data-theme="light"] .payroll-payable-pill--total .payroll-pill-lbl { color: #991b1b; }
 [data-theme="light"] .payroll-payable-pill--total .payroll-pill-val { color: #b91c1c; }
 
+/* v53.2: Selector rápido de Hora (Asistencia Manual SICS) con flechitas ▲/▼ y reloj nativo */
+.sics-time-preview-pill {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--gold-readable);
+  background: rgba(245, 223, 0, 0.14);
+  border: 1px solid rgba(245, 223, 0, 0.35);
+  padding: 1px 7px;
+  border-radius: 99px;
+}
+[data-theme="light"] .sics-time-preview-pill {
+  color: #182254;
+  background: #fef9c3;
+  border-color: #eab308;
+}
+.sics-time-picker-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+.sics-time-input {
+  flex: 1;
+  min-width: 0;
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 800;
+  font-size: 15px;
+  text-align: center;
+  color-scheme: light;
+}
+[data-theme="dark"] .sics-time-input {
+  color-scheme: dark;
+}
+.sics-time-step-btn {
+  width: 40px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.sics-time-step-btn:hover,
+.sics-time-step-btn:active {
+  border-color: var(--renacer-gold);
+  background: rgba(245, 223, 0, 0.18);
+  color: var(--gold-readable);
+}
+[data-theme="light"] .sics-time-step-btn:hover,
+[data-theme="light"] .sics-time-step-btn:active {
+  background: #fef9c3;
+  color: #182254;
+}
+.sics-time-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.sics-time-chip {
+  padding: 4px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.sics-time-chip:hover,
+.sics-time-chip:active {
+  border-color: var(--renacer-gold);
+  background: rgba(245, 223, 0, 0.18);
+  color: var(--text-main);
+}
+.sics-time-chip--now {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #38bdf8;
+}
+[data-theme="light"] .sics-time-chip--now {
+  color: #0369a1;
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+.sics-time-chip--clear {
+  margin-left: auto;
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.4);
+  padding: 4px 9px;
+}
+[data-theme="light"] .sics-time-chip--clear {
+  color: #dc2626;
+  background: #fef2f2;
+}
+
 
 
 
