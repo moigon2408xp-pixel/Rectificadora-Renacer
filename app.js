@@ -467,7 +467,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.07.v53.1";
+const CURRENT_APP_VERSION = "2026.12.08.v53.3";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -2489,6 +2489,7 @@ function normalizeDatabaseSchema(d) {
     }
     if (o.repuestos_comprados_taller === undefined) o.repuestos_comprados_taller = false;
     if (!Array.isArray(o.items_repuestos)) o.items_repuestos = [];
+    if (!Array.isArray(o.galeria_comprobantes_pago)) o.galeria_comprobantes_pago = [];
     if (o.updated_at === undefined) o.updated_at = 0;
     if (o.fin_updated_at === undefined) o.fin_updated_at = 0;
     if (o.stage_updated_at === undefined) o.stage_updated_at = 0;
@@ -2574,6 +2575,13 @@ function prepareSheetsPayload(sourceDb) {
   const d = normalizeDatabaseSchema(sourceDb || db);
   const nowStr = new Date().toISOString().slice(0, 19).replace("T", " ");
 
+  const safeSecondaryMediaRef = (val, maxInlineChars = 16000) => {
+    const s = String(val || "").trim();
+    if (!s) return "";
+    if (!s.startsWith("data:")) return s;
+    return s.length <= maxInlineChars ? s : "";
+  };
+
   const clientes = (d.clientes || []).map((c) => ({
     id_cliente: c.id_cliente || "",
     documento_identidad: c.documento_identidad || "",
@@ -2604,7 +2612,29 @@ function prepareSheetsPayload(sourceDb) {
       garantia_gastos_taller_usd: Math.max(0, Number(o.garantia_gastos_taller_usd) || 0),
       garantia_movimientos: Array.isArray(o.garantia_movimientos) ? o.garantia_movimientos.slice(-40) : [],
       garantia_fotos: Array.isArray(o.garantia_fotos) ? o.garantia_fotos.map((u) => safeSecondaryMediaRef(u, 16000)).filter(Boolean).slice(-12) : [],
+      galeria_comprobantes_pago: Array.isArray(o.galeria_comprobantes_pago)
+        ? o.galeria_comprobantes_pago
+            .map((it) => {
+              const rawFoto = typeof it === "string" ? it : (it && it.foto);
+              const foto = safeSecondaryMediaRef(rawFoto, 16000);
+              if (!foto) return null;
+              if (typeof it === "string") return { foto };
+              return {
+                id: String(it.id || ""),
+                foto,
+                monto: Number(it.monto) || 0,
+                cuenta: String(it.cuenta || ""),
+                metodo: String(it.metodo || ""),
+                fecha: String(it.fecha || ""),
+                concepto: String(it.concepto || ""),
+                mov_id: String(it.mov_id || "")
+              };
+            })
+            .filter(Boolean)
+            .slice(-16)
+        : [],
       repuestos_comprados_taller: Boolean(o.repuestos_comprados_taller),
+      repuestos_conciliados_manual: Boolean(o.repuestos_conciliados_manual),
       items_repuestos: Array.isArray(o.items_repuestos) ? o.items_repuestos : [],
       monto_repuestos: Number(o.monto_repuestos) || 0,
       servicios_cliente: Array.isArray(o.servicios_cliente) ? o.servicios_cliente : undefined,
@@ -2733,30 +2763,20 @@ function prepareSheetsPayload(sourceDb) {
     }
   });
 
-  const safeSecondaryMediaRef = (val, maxInlineChars = 16000) => {
-    const s = String(val || "").trim();
-    if (!s) return "";
-    if (!s.startsWith("data:")) return s;
-    return s.length <= maxInlineChars ? s : "";
-  };
-
+  // v53.3: Compactación de extras en Config_Sistema — omitir campos vacíos/falsos y columnas ya nativas
+  // en Finanzas y Asistencia (cuenta, referencia, usuario_id, voucher_id, liquidado_en_nomina, hora_salida*)
+  // para reducir ~75-85% el peso de la celda y escalar a miles de movimientos sin topar el límite de 48 KB.
   const finanzasExtras = {};
   (d.finanzas_movimientos || []).forEach((m) => {
     const mid = m.id_mov || m.id_movimiento;
     if (!mid) return;
     const rawPhoto2 = m.comprobante_foto_2 || (Array.isArray(m.comprobantes_fotos) && m.comprobantes_fotos[1]) || "";
     const safePhoto2 = safeSecondaryMediaRef(rawPhoto2, 16000);
-    const entry = {
-      cuenta: m.cuenta || "",
-      hora: m.hora || "",
-      referencia: m.referencia || "",
-      usuario_id: m.usuario_id || "",
-      voucher_id: m.voucher_id || "",
-      liquidado_en_nomina: Boolean(m.liquidado_en_nomina)
-    };
+    const entry = {};
+    if (m.hora) entry.hora = String(m.hora);
     if (m.es_transferencia || m.transfer_group_id) {
       entry.es_transferencia = true;
-      entry.transfer_group_id = String(m.transfer_group_id || "");
+      if (m.transfer_group_id) entry.transfer_group_id = String(m.transfer_group_id);
     }
     if (m.es_saldo_inicial || isInitialBalanceMovement(m)) {
       entry.es_saldo_inicial = true;
@@ -2764,22 +2784,21 @@ function prepareSheetsPayload(sourceDb) {
     if (safePhoto2) {
       entry.comprobante_foto_2 = safePhoto2;
     }
-    finanzasExtras[mid] = entry;
+    if (Object.keys(entry).length > 0) {
+      finanzasExtras[mid] = entry;
+    }
   });
 
   const asistenciaExtras = {};
   (d.asistencias || []).forEach((a) => {
     const aid = a.id_asist || a.id_asistencia;
     if (!aid) return;
-    asistenciaExtras[aid] = {
-      hora_salida: a.hora_salida || "",
-      hora_salida_almuerzo: a.hora_salida_almuerzo || "",
-      hora_regreso_almuerzo: a.hora_regreso_almuerzo || "",
-      es_tardanza: Boolean(a.es_tardanza),
-      metodo_registro: a.metodo_registro || "",
-      codigo_sics: a.codigo_sics || "",
-      motivo_ausencia: a.motivo_ausencia || ""
-    };
+    const entry = {};
+    if (a.codigo_sics) entry.codigo_sics = String(a.codigo_sics);
+    if (a.motivo_ausencia) entry.motivo_ausencia = String(a.motivo_ausencia);
+    if (Object.keys(entry).length > 0) {
+      asistenciaExtras[aid] = entry;
+    }
   });
 
   const safeCxp = Array.isArray(d.cuentas_por_pagar)
@@ -3258,6 +3277,7 @@ function hydrateDatabaseFromSheets(cloudData) {
       galeria_fotos_pieza: Array.isArray(fotosPieza) && (fotosPieza.length || Number(qcMeta.photos_updated_at) > 0) ? fotosPieza : [DEMO_PHOTOS.camaraCorsa],
       galeria_fotos_repuestos: Array.isArray(fotosRep) ? fotosRep : [],
       repuestos_comprados_taller: Boolean(motorObj.repuestos_comprados_taller),
+      repuestos_conciliados_manual: Boolean(motorObj.repuestos_conciliados_manual),
       items_repuestos: Array.isArray(motorObj.items_repuestos) ? motorObj.items_repuestos : [],
       monto_repuestos: Number(motorObj.monto_repuestos) || 0,
       servicios_cliente: Array.isArray(motorObj.servicios_cliente) ? motorObj.servicios_cliente : undefined,
@@ -3289,6 +3309,7 @@ function hydrateDatabaseFromSheets(cloudData) {
       garantia_gastos_taller_usd: Math.max(0, Number(motorObj.garantia_gastos_taller_usd) || 0),
       garantia_movimientos: Array.isArray(motorObj.garantia_movimientos) ? motorObj.garantia_movimientos : [],
       garantia_fotos: Array.isArray(motorObj.garantia_fotos) ? motorObj.garantia_fotos : [],
+      galeria_comprobantes_pago: Array.isArray(motorObj.galeria_comprobantes_pago) ? motorObj.galeria_comprobantes_pago : [],
       foto_entrega_final: String(o.foto_entrega_final || ""),
       pdf_drive_url: String(o.pdf_drive_url || motorObj.pdf_drive_url || ""),
       tiempo_neto_minutos: Number(o.tiempo_neto_minutos) || 0,
@@ -3791,6 +3812,8 @@ function countInlineBase64PhotosInDb(sourceDb) {
     if (!o) return;
     (Array.isArray(o.galeria_fotos_pieza) ? o.galeria_fotos_pieza : []).forEach(check);
     (Array.isArray(o.galeria_fotos_repuestos) ? o.galeria_fotos_repuestos : []).forEach(check);
+    (Array.isArray(o.galeria_comprobantes_pago) ? o.galeria_comprobantes_pago : []).forEach((it) => check(typeof it === "string" ? it : (it && it.foto)));
+    (Array.isArray(o.garantia_fotos) ? o.garantia_fotos : []).forEach(check);
     check(o.comprobante_pago_foto);
     check(o.foto_entrega_final);
   });
@@ -3921,6 +3944,22 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
       o.photos_updated_at = Math.max(Date.now(), (Number(o.photos_updated_at) || 0) + 1);
     }
     if (o.comprobante_pago_foto === oldDataUrl) { o.comprobante_pago_foto = newDriveUrl; changedDb = true; }
+    if (Array.isArray(o.galeria_comprobantes_pago)) {
+      o.galeria_comprobantes_pago.forEach((it, idx) => {
+        if (typeof it === "string" && it === oldDataUrl) {
+          o.galeria_comprobantes_pago[idx] = { foto: newDriveUrl };
+          changedDb = true;
+        } else if (it && it.foto === oldDataUrl) {
+          it.foto = newDriveUrl;
+          changedDb = true;
+        }
+      });
+    }
+    if (Array.isArray(o.garantia_fotos)) {
+      o.garantia_fotos.forEach((u, idx) => {
+        if (u === oldDataUrl) { o.garantia_fotos[idx] = newDriveUrl; changedDb = true; }
+      });
+    }
     if (o.foto_entrega_final === oldDataUrl) { o.foto_entrega_final = newDriveUrl; changedDb = true; }
   });
   (db.subtareas || []).forEach((s) => {
@@ -4410,12 +4449,31 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
 
   const metaWinner = (Number(l.updated_at) || 0) >= (Number(s.updated_at) || 0) ? l : s;
 
+  const mergedPaymentReceipts = (() => {
+    const out = [];
+    const seen = new Set();
+    const pushList = (arr) => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach((it) => {
+        const foto = String(typeof it === "string" ? it : ((it && it.foto) || "")).trim();
+        if (!foto || seen.has(foto)) return;
+        seen.add(foto);
+        out.push(typeof it === "string" ? { foto } : { ...it, foto });
+      });
+    };
+    pushList(s.galeria_comprobantes_pago);
+    pushList(l.galeria_comprobantes_pago);
+    return out.slice(-16);
+  })();
+
   return {
     ...s,
     ...metaWinner,
     notas_tecnicas: metaWinner.notas_tecnicas !== undefined ? String(metaWinner.notas_tecnicas || "") : String(s.notas_tecnicas || ""),
     // Dominio financiero protegido
     servicios_cliente: finWinner.servicios_cliente !== undefined ? finWinner.servicios_cliente : s.servicios_cliente,
+    repuestos_comprados_taller: finWinner.repuestos_comprados_taller !== undefined ? Boolean(finWinner.repuestos_comprados_taller) : Boolean(s.repuestos_comprados_taller),
+    repuestos_conciliados_manual: Boolean(s.repuestos_conciliados_manual || l.repuestos_conciliados_manual),
     items_repuestos: finWinner.items_repuestos !== undefined ? finWinner.items_repuestos : s.items_repuestos,
     monto_repuestos: finWinner.monto_repuestos !== undefined ? finWinner.monto_repuestos : s.monto_repuestos,
     monto_total: Number(finWinner.monto_total) || 0,
@@ -4425,6 +4483,7 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     cuenta_pago: finWinner.cuenta_pago || s.cuenta_pago || "",
     metodo_pago: finWinner.metodo_pago || s.metodo_pago || "n/a",
     comprobante_pago_foto: finWinner.comprobante_pago_foto || s.comprobante_pago_foto || l.comprobante_pago_foto || "",
+    galeria_comprobantes_pago: mergedPaymentReceipts,
     fin_updated_at: Math.max(sFinTs, lFinTs),
     // Dominio de etapa / calidad / entrega protegido
     estado_actual: stageWinner.estado_actual,
@@ -7000,7 +7059,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.1 · Motor listo";
+      st.textContent = "v53.3 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -8658,6 +8717,265 @@ function getOrphanedInventoryOrderExits() {
   );
 }
 
+function findInventorySpareMatch(repuestoId, repuestoNombre) {
+  const list = Array.isArray(db.inventario_repuestos) ? db.inventario_repuestos : [];
+  const rid = String(repuestoId || "").trim();
+  if (rid) {
+    const byId = list.find((r) => r && String(r.id_repuesto || r.id || "").trim() === rid);
+    if (byId) return byId;
+  }
+  const cleanName = normalizeTextPlain(String(repuestoNombre || "").replace(/^repuesto:\s*/i, ""));
+  if (cleanName) {
+    const byName = list.find((r) => r && normalizeTextPlain(r.nombre || "") === cleanName);
+    if (byName) return byName;
+  }
+  return null;
+}
+
+function getOrderRecordedInventoryExitQtyMap(order) {
+  const qtyBySpareId = new Map();
+  const movsBySpareId = new Map();
+  if (!order) return { qtyBySpareId, movsBySpareId };
+  const orderIdStr = String(order.id_orden || "").trim();
+  const troqStr = String(order.codigo_troquel || "").trim();
+  (db.movimientos_inventario || []).forEach((m) => {
+    if (!m || m.tipo !== "salida_orden") return;
+    const matchOrder =
+      (orderIdStr && String(m.orden_id || "").trim() === orderIdStr) ||
+      (troqStr && String(m.codigo_troquel || "").trim() === troqStr);
+    if (!matchOrder) return;
+    const sp = findInventorySpareMatch(m.repuesto_id, m.repuesto_nombre);
+    const key = sp ? String(sp.id_repuesto) : String(m.repuesto_id || "").trim();
+    if (!key) return;
+    const qty = Math.max(0, Number(m.cantidad) || 0);
+    qtyBySpareId.set(key, (qtyBySpareId.get(key) || 0) + qty);
+    if (!movsBySpareId.has(key)) movsBySpareId.set(key, []);
+    movsBySpareId.get(key).push(m);
+  });
+  return { qtyBySpareId, movsBySpareId };
+}
+
+function reconcileOrderInventorySparesOnSave(order, nextSparesList, comproTaller, prevSparesList = null, prevComproTaller = null) {
+  if (!order) return { deductedUnits: 0, restoredUnits: 0, changes: [] };
+  if (!Array.isArray(db.movimientos_inventario)) db.movimientos_inventario = [];
+
+  const sumSpareListToMap = (list, activeFlag) => {
+    const map = new Map();
+    if (!activeFlag || !Array.isArray(list)) return map;
+    list.forEach((it) => {
+      if (!it) return;
+      const qty = Math.max(0, Number(it.cantidad) || 0);
+      if (qty <= 0) return;
+      const sp = findInventorySpareMatch(it.id_repuesto, it.nombre);
+      const key = sp ? String(sp.id_repuesto) : String(it.id_repuesto || "").trim();
+      if (!key) return;
+      map.set(key, (map.get(key) || 0) + qty);
+    });
+    return map;
+  };
+
+  const nextItemsMap = sumSpareListToMap(nextSparesList, Boolean(comproTaller));
+  const prevItemsMap = sumSpareListToMap(prevSparesList, Boolean(prevComproTaller));
+
+  // Sumar también repuestos que vengan marcados en servicios_cliente (creados desde Nueva Orden)
+  const targetMap = new Map(nextItemsMap);
+  const serviceSpareLegacyNames = new Set();
+  (Array.isArray(order.servicios_cliente) ? order.servicios_cliente : []).forEach((sv) => {
+    if (!sv) return;
+    if (sv.es_repuesto_inventario && sv.id_repuesto) {
+      const sp = findInventorySpareMatch(sv.id_repuesto, sv.descripcion);
+      const key = sp ? String(sp.id_repuesto) : String(sv.id_repuesto).trim();
+      const qty = Math.max(0, Number(sv.cantidad) || 1);
+      if (key && qty > 0) {
+        targetMap.set(key, (targetMap.get(key) || 0) + qty);
+      }
+    } else if (/^repuesto:/i.test(String(sv.descripcion || "").trim())) {
+      serviceSpareLegacyNames.add(normalizeTextPlain(String(sv.descripcion || "").replace(/^repuesto:\s*/i, "")));
+    }
+  });
+
+  const { qtyBySpareId, movsBySpareId } = getOrderRecordedInventoryExitQtyMap(order);
+  const allKeys = new Set([...targetMap.keys(), ...qtyBySpareId.keys()]);
+
+  let deductedUnits = 0;
+  let restoredUnits = 0;
+  const changes = [];
+  const nowTs = Date.now();
+  const nowStr = getLocalIsoDateTime();
+  const actorName = currentUser ? currentUser.nombre : "Gerencia";
+  const troqClean = String(order.codigo_troquel || "");
+
+  allKeys.forEach((rid) => {
+    const sp = findInventorySpareMatch(rid, "");
+    const targetQty = targetMap.get(rid) || 0;
+    const recordedQty = qtyBySpareId.get(rid) || 0;
+    const prevItemsQty = prevItemsMap.get(rid) || 0;
+    const nextItemsQty = nextItemsMap.get(rid) || 0;
+
+    // Si la orden fue marcada previamente como conciliada manualmente (ej. #1564 ajustada a mano),
+    // respetar el baseline previo y solo aplicar deltas de nuevos cambios en edición.
+    const effectiveBaseline = order.repuestos_conciliados_manual
+      ? Math.max(recordedQty, prevItemsQty)
+      : recordedQty;
+
+    let delta = targetQty - effectiveBaseline;
+
+    // Protección legado: no revertir una salida hecha en Recepción (servicios_cliente sin id_repuesto guardado)
+    // si esa línea "Repuesto: ..." sigue intacta en servicios_cliente y items_repuestos no tenía ese repuesto.
+    if (delta < 0 && prevItemsQty === 0 && nextItemsQty === 0) {
+      const spNormName = sp ? normalizeTextPlain(sp.nombre || "") : "";
+      const movs = movsBySpareId.get(rid) || [];
+      const hasReceptionOrigin = movs.some((m) => m && m.origen === "recepcion_presupuesto");
+      if (hasReceptionOrigin || (spNormName && serviceSpareLegacyNames.has(spNormName))) {
+        delta = 0;
+      }
+    }
+
+    if (delta === 0) return;
+
+    if (delta > 0) {
+      const stockBefore = sp ? (Number(sp.stock_actual) || 0) : 0;
+      const stockAfter = Math.max(0, stockBefore - delta);
+      if (sp) {
+        sp.stock_actual = stockAfter;
+        sp.updated_at = Math.max(nowTs, (Number(sp.updated_at) || 0) + 1);
+      }
+      db.movimientos_inventario.unshift({
+        id_mov: "MOV-ORD-" + nowTs + "-" + Math.random().toString(36).slice(2, 6),
+        repuesto_id: rid,
+        repuesto_nombre: sp ? sp.nombre : rid,
+        tipo: "salida_orden",
+        origen: "edicion_repuestos",
+        orden_id: order.id_orden,
+        codigo_troquel: troqClean,
+        cantidad: delta,
+        stock_anterior: stockBefore,
+        stock_nuevo: stockAfter,
+        fecha: nowStr,
+        responsable: actorName,
+        nota: `Salida automática por Orden #${troqClean}`
+      });
+      deductedUnits += delta;
+      changes.push({ repuesto_id: rid, nombre: sp ? sp.nombre : rid, delta: -delta });
+    } else if (delta < 0) {
+      let toRestore = Math.abs(delta);
+      const restoreTotal = toRestore;
+      if (sp) {
+        sp.stock_actual = (Number(sp.stock_actual) || 0) + restoreTotal;
+        sp.updated_at = Math.max(nowTs, (Number(sp.updated_at) || 0) + 1);
+      }
+      const movs = (movsBySpareId.get(rid) || []).slice();
+      const idsToDelete = new Set();
+      for (let i = 0; i < movs.length && toRestore > 0; i++) {
+        const mv = movs[i];
+        const mvQty = Math.max(0, Number(mv.cantidad) || 0);
+        if (mvQty <= toRestore) {
+          if (mv.id_mov) {
+            recordExplicitDeletionTombstone("movimientos_inventario", mv.id_mov);
+            idsToDelete.add(mv.id_mov);
+          }
+          toRestore -= mvQty;
+        } else {
+          mv.cantidad = mvQty - toRestore;
+          mv.nota = `Ajustado por edición Orden #${troqClean} (-${toRestore} uds.)`;
+          toRestore = 0;
+        }
+      }
+      if (idsToDelete.size > 0) {
+        db.movimientos_inventario = db.movimientos_inventario.filter((m) => !idsToDelete.has(m.id_mov));
+      }
+      restoredUnits += restoreTotal;
+      changes.push({ repuesto_id: rid, nombre: sp ? sp.nombre : rid, delta: restoreTotal });
+    }
+  });
+
+  return { deductedUnits, restoredUnits, changes };
+}
+
+function getPendingUnrecordedOrderSpares() {
+  const pending = [];
+  (db.ordenes || []).forEach((order) => {
+    if (!order || order.estado_actual === "anulado") return;
+    if (order.repuestos_conciliados_manual) return;
+    if (!order.repuestos_comprados_taller || !Array.isArray(order.items_repuestos) || order.items_repuestos.length === 0) return;
+
+    const targetBySpare = new Map();
+    order.items_repuestos.forEach((it) => {
+      if (!it) return;
+      const qty = Math.max(0, Number(it.cantidad) || 0);
+      if (qty <= 0) return;
+      const sp = findInventorySpareMatch(it.id_repuesto, it.nombre);
+      if (!sp) return;
+      targetBySpare.set(sp.id_repuesto, (targetBySpare.get(sp.id_repuesto) || 0) + qty);
+    });
+    if (targetBySpare.size === 0) return;
+
+    const { qtyBySpareId } = getOrderRecordedInventoryExitQtyMap(order);
+    const missingItems = [];
+    let totalMissingUnits = 0;
+    targetBySpare.forEach((targetQty, rid) => {
+      const recorded = qtyBySpareId.get(rid) || 0;
+      const missingQty = targetQty - recorded;
+      if (missingQty > 0) {
+        const sp = findInventorySpareMatch(rid, "");
+        if (!sp) return;
+        const stockActual = Math.max(0, Number(sp.stock_actual) || 0);
+        missingItems.push({
+          repuesto_id: sp.id_repuesto,
+          nombre: sp.nombre,
+          missingQty,
+          stockActual,
+          stockAfter: Math.max(0, stockActual - missingQty),
+          alreadyZero: stockActual === 0
+        });
+        totalMissingUnits += missingQty;
+      }
+    });
+
+    if (missingItems.length > 0) {
+      pending.push({
+        order,
+        items: missingItems,
+        totalMissingUnits,
+        isArchived: order.estado_actual === "archivado",
+        allAlreadyZero: missingItems.every((x) => x.alreadyZero)
+      });
+    }
+  });
+  return pending;
+}
+
+async function applyPendingOrderSpareDeduction(orderId) {
+  const order = (db.ordenes || []).find((o) => o && o.id_orden === orderId);
+  if (!order) return;
+  const res = reconcileOrderInventorySparesOnSave(order, order.items_repuestos || [], Boolean(order.repuestos_comprados_taller), [], false);
+  if (res.deductedUnits <= 0) {
+    showToast("Esta orden ya tiene sus repuestos descontados en el inventario.", "info");
+    renderApp();
+    return;
+  }
+  order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+  saveDatabase(`Conciliación inventario Orden #${order.codigo_troquel} (-${res.deductedUnits} uds.)`);
+  renderApp();
+  if (typeof flushCloudPush === "function") {
+    await Promise.resolve(flushCloudPush(true, { reason: `Conciliación inventario #${order.codigo_troquel}` })).catch(() => {});
+  }
+  showToast(`Stock descontado para Orden #${order.codigo_troquel}: -${res.deductedUnits} unidad(es) registradas en Historial.`, "success");
+}
+
+async function dismissPendingOrderSpareDeduction(orderId) {
+  const order = (db.ordenes || []).find((o) => o && o.id_orden === orderId);
+  if (!order) return;
+  order.repuestos_conciliados_manual = true;
+  order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+  saveDatabase(`Repuestos Orden #${order.codigo_troquel} marcados como ajustados manualmente`);
+  renderApp();
+  if (typeof flushCloudPush === "function") {
+    await Promise.resolve(flushCloudPush(true, { reason: `Conciliación manual #${order.codigo_troquel}` })).catch(() => {});
+  }
+  showToast(`Orden #${order.codigo_troquel} marcada como ya ajustada manualmente (sin volver a descontar stock).`, "info");
+}
+
 function reintegrateOrderInventory(orderOrId, mode = "delete") {
   const ord = typeof orderOrId === "string"
     ? (db.ordenes || []).find((o) => o.id_orden === orderOrId)
@@ -8903,6 +9221,52 @@ function renderInventoryScreen() {
     `
     : "";
 
+  // Detectar órdenes con repuestos facturados desde Modificar Factura que aún no tienen salida registrada en inventario (pre-v53.3)
+  const pendingOrderSpares = getPendingUnrecordedOrderSpares();
+  const pendingSparesBannerHtml = pendingOrderSpares.length > 0
+    ? `
+      <div id="inventory-pending-reconcile-banner" style="background:rgba(56, 189, 248, 0.10); border:1.5px solid rgba(56, 189, 248, 0.55); border-radius:14px; padding:14px 16px; display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <i class="fas fa-clipboard-check" style="font-size:20px; color:#38bdf8; flex-shrink:0;"></i>
+          <div style="font-size:12.5px; line-height:1.4;">
+            <strong style="color:#38bdf8;">Repuestos facturados en órdenes sin descuento previo en Inventario (${pendingOrderSpares.length} orden(es))</strong>
+            <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+              A partir de ahora cada edición descuenta el stock automáticamente. Reconcilia estas órdenes anteriores con 1 clic (o márcalas como ya ajustadas a mano si ya las descontaste manualmente):
+            </div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          ${pendingOrderSpares.map((entry) => {
+            const ord = entry.order;
+            const itemsSummary = entry.items.map((it) => `<strong>${it.missingQty}x ${escapeHtml(it.nombre)}</strong> (Stock: ${it.stockActual} → ${it.stockAfter})`).join(" · ");
+            return `
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:10px; padding:10px 12px;">
+                <div style="font-size:12px; flex:1; min-width:220px;">
+                  <div style="font-weight:900; color:var(--text-main);">
+                    Orden #${escapeHtml(ord.codigo_troquel)} — ${escapeHtml(ord.nombre_cliente || "Cliente")}
+                    ${entry.isArchived ? `<span style="margin-left:6px; font-size:10px; padding:2px 6px; border-radius:999px; background:rgba(148,163,184,0.2); color:var(--text-muted);">ARCHIVADA</span>` : ""}
+                    ${entry.allAlreadyZero ? `<span style="margin-left:6px; font-size:10px; padding:2px 6px; border-radius:999px; background:rgba(245,158,11,0.2); color:#f59e0b;">⚠️ Stock ya está en 0 (posible ajuste manual)</span>` : ""}
+                  </div>
+                  <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">${itemsSummary}</div>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  ${entry.allAlreadyZero ? "" : `
+                    <button type="button" class="btn btn--gold btn--xs" style="font-weight:900;" onclick="applyPendingOrderSpareDeduction('${escapeHtml(ord.id_orden)}')">
+                      <i class="fas fa-minus-circle"></i> Descontar Stock (-${entry.totalMissingUnits} uds.)
+                    </button>
+                  `}
+                  <button type="button" class="btn btn--ghost btn--xs" onclick="dismissPendingOrderSpareDeduction('${escapeHtml(ord.id_orden)}')" title="Marcar como ya descontado manualmente sin alterar el stock actual">
+                    <i class="fas fa-check"></i> Ya ajustado manual
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `
+    : "";
+
   return `
     <div style="display:flex; flex-direction:column; gap:16px;">
       <!-- CABECERA DE INVENTARIO -->
@@ -8926,6 +9290,7 @@ function renderInventoryScreen() {
       </div>
 
       ${orphanBannerHtml}
+      ${pendingSparesBannerHtml}
 
       <!-- TARJETAS DE MÉTRICAS FINANCIERAS Y STOCK PARA JAVIER (v48) -->
       <div class="kpi-strip" style="grid-template-columns:repeat(auto-fit, minmax(185px, 1fr)); margin-bottom:0;">
@@ -13290,11 +13655,58 @@ function sendQuickInlineChatMessage(orderId) {
 }
 
 function formatMinutes(mins) {
-  const m = Number(mins) || 0;
+  const m = Math.max(0, Math.round(Number(mins) || 0));
   if (m === 0) return "0 min";
+  if (m >= 1440) {
+    const days = Math.floor(m / 1440);
+    const hrs = Math.floor((m % 1440) / 60);
+    if (hrs > 0) return `${days}d ${hrs}h`;
+    return days === 1 ? "1 día" : `${days} días`;
+  }
   const h = Math.floor(m / 60);
   const rem = m % 60;
   return h > 0 ? `${h}h ${rem}m` : `${rem} min`;
+}
+
+function getSubtaskStartReferenceTs(sub, orderOpt = null) {
+  if (!sub) return 0;
+  if (Number(sub.inicio_activo_ts) > 0) return Number(sub.inicio_activo_ts);
+  if (sub.fecha_asignacion) {
+    const t = Date.parse(String(sub.fecha_asignacion));
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  if (sub.fecha_inicio) {
+    const t = Date.parse(String(sub.fecha_inicio).replace(" ", "T"));
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  const idMatch = String(sub.id_subtarea || "").match(/(\d{13})/);
+  if (idMatch) {
+    const t = Number(idMatch[1]);
+    if (Number.isFinite(t) && t > 1600000000000) return t;
+  }
+  const ord = orderOpt || (db.ordenes || []).find((o) => o && o.id_orden === sub.orden_id);
+  if (ord && ord.fecha_ingreso) {
+    const raw = String(ord.fecha_ingreso).trim();
+    const t = Date.parse(raw.includes(" ") ? raw.replace(" ", "T") : (raw.length === 10 ? raw + "T09:00:00" : raw));
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  return 0;
+}
+
+function getSubtaskEffectiveElapsedMinutes(sub, orderOpt = null) {
+  if (!sub || isSubtaskExternal(sub)) return 0;
+  const savedMin = Math.max(0, Number(sub.minutos_acumulados) || Number(sub.tiempo_neto_min) || 0);
+  if (sub.estado_subtarea === "terminado") return savedMin;
+  if (Number(sub.inicio_activo_ts) > 0) {
+    const liveMin = Math.max(0, Math.floor((Date.now() - Number(sub.inicio_activo_ts)) / 60000));
+    return savedMin + liveMin;
+  }
+  if (savedMin > 0) return savedMin;
+  const refTs = getSubtaskStartReferenceTs(sub, orderOpt);
+  if (refTs > 0 && Date.now() > refTs) {
+    return Math.max(0, Math.floor((Date.now() - refTs) / 60000));
+  }
+  return 0;
 }
 
 function unassignTechnicianFromOrderCard(subtaskId, orderId) {
@@ -13506,6 +13918,7 @@ function saveAssignSubtask(subtaskId, orderId) {
     sub.comision_base_tecnico = commVal;
   }
 
+  const prevTechId = sub.tecnico_id || null;
   if (userId) {
     const user = db.usuarios.find((u) => u.id_usuario === userId);
     sub.tecnico_id = user.id_usuario;
@@ -13523,7 +13936,25 @@ function saveAssignSubtask(subtaskId, orderId) {
   } else if (newStatus === "terminado") {
     sub.inicio_activo_ts = null;
     if (!sub.minutos_acumulados || sub.minutos_acumulados <= 0) {
-      sub.minutos_acumulados = 15;
+      sub.minutos_acumulados = Math.max(1, getSubtaskEffectiveElapsedMinutes(sub, order) || 15);
+    }
+  } else if (sub.tecnico_id) {
+    const changedTech = prevTechId !== sub.tecnico_id;
+    if (!sub.fecha_asignacion || changedTech) {
+      sub.fecha_asignacion = new Date().toISOString();
+    }
+    if (changedTech) {
+      sub.minutos_acumulados = 0;
+      sub.segundos_acumulados = 0;
+      sub.tiempo_neto_min = 0;
+    }
+    sub.estado_subtarea = "empezado";
+    if (!sub.fecha_inicio || changedTech) sub.fecha_inicio = getLocalIsoDateTime();
+    const workerAlreadyHasActiveTimer = (db.subtareas || []).some(
+      (other) => other && other.orden_id === orderId && other.id_subtarea !== sub.id_subtarea && other.tecnico_id === sub.tecnico_id && other.estado_subtarea === "empezado" && Number(other.inicio_activo_ts) > 0
+    );
+    if (!workerAlreadyHasActiveTimer && !sub.inicio_activo_ts) {
+      sub.inicio_activo_ts = Date.now();
     }
   }
 
@@ -14202,8 +14633,9 @@ function confirmDeliverAndArchiveOrder(orderId) {
     // Asentar cada pago en Libro Diario con su propia cuenta, método y foto de comprobante
     collectedPayments.forEach((p, idx) => {
       const partTxt = collectedPayments.length > 1 ? ` [Parte ${idx + 1}/${collectedPayments.length} · ${p.metodo_label}]` : "";
+      const movId = "MOV-ENT-" + Date.now() + "-" + (idx + 1);
       db.finanzas_movimientos.unshift({
-        id_mov: "MOV-ENT-" + Date.now() + "-" + (idx + 1),
+        id_mov: movId,
         fecha: todayIso,
         hora: timeStr,
         tipo: "ingreso",
@@ -14220,6 +14652,17 @@ function confirmDeliverAndArchiveOrder(orderId) {
         codigo_troquel: order.codigo_troquel,
         registrado_por: currentUser ? currentUser.nombre : "Sistema"
       });
+      if (p.comprobante_foto) {
+        appendOrderPaymentReceipt(order, {
+          foto: p.comprobante_foto,
+          monto: p.monto,
+          cuenta: p.cuenta_label || p.cuenta,
+          metodo: p.metodo,
+          fecha: nowStr,
+          concepto: `Finiquito entrega #${order.codigo_troquel}${partTxt}`,
+          mov_id: movId
+        });
+      }
     });
 
     order.monto_abonado = Number((Number(order.monto_abonado || 0) + check.totalPaid).toFixed(2));
@@ -14228,7 +14671,7 @@ function confirmDeliverAndArchiveOrder(orderId) {
       order.saldo_pendiente = 0;
       order.tipo_condicion_pago = "pago_total";
     }
-    if (collectedPayments[0] && collectedPayments[0].comprobante_foto) {
+    if (!order.comprobante_pago_foto && collectedPayments[0] && collectedPayments[0].comprobante_foto) {
       order.comprobante_pago_foto = collectedPayments[0].comprobante_foto;
     }
   } else if (saldo > 0 && deliverOnCredit) {
@@ -15121,7 +15564,7 @@ function quickViewOrderDetails(orderId) {
                 <div>
                   <strong style="font-size:12.5px;">${s.descripcion_servicio}</strong>
                   <div style="font-size:11px; color:var(--text-muted);">
-                    <i class="fas fa-user-circle"></i> ${s.nombre_tecnico || "Sin asignar"} · ⏱️ ${formatMinutes(s.minutos_acumulados || 0)}
+                    <i class="fas fa-user-circle"></i> ${s.nombre_tecnico || "Sin asignar"} · ⏱️ ${formatMinutes(getSubtaskEffectiveElapsedMinutes(s, order))}${s.estado_subtarea !== "terminado" && s.tecnico_id && !isSubtaskExternal(s) ? " (desde asignación)" : ""}
                   </div>
                 </div>
                 <div style="text-align:right;">
@@ -17479,7 +17922,9 @@ function saveNewOrder(targetMode = false) {
       const sp = (db.inventario_repuestos || []).find((r) => r.id_repuesto === it.id_repuesto);
       if (sp) {
         const cant = Math.max(1, Number(it.cantidad) || Number(it.cantidad_descontar) || 1);
-        sp.stock_actual = Math.max(0, (Number(sp.stock_actual) || 0) - cant);
+        const stockBefore = Number(sp.stock_actual) || 0;
+        const stockAfter = Math.max(0, stockBefore - cant);
+        sp.stock_actual = stockAfter;
         sp.updated_at = Math.max(Date.now(), (Number(sp.updated_at) || 0) + 1);
         if (!Array.isArray(db.movimientos_inventario)) db.movimientos_inventario = [];
         db.movimientos_inventario.unshift({
@@ -17487,11 +17932,15 @@ function saveNewOrder(targetMode = false) {
           repuesto_id: sp.id_repuesto,
           repuesto_nombre: sp.nombre,
           tipo: "salida_orden",
+          origen: "recepcion_presupuesto",
           orden_id: newOrderId,
           codigo_troquel: cleanTroquel,
           cantidad: cant,
+          stock_anterior: stockBefore,
+          stock_nuevo: stockAfter,
           fecha: nowStr,
-          responsable: currentUser.nombre
+          responsable: currentUser.nombre,
+          nota: `Salida automática al crear Orden #${cleanTroquel}`
         });
       }
     }
@@ -17509,7 +17958,9 @@ function saveNewOrder(targetMode = false) {
       cantidad: itemQty,
       precio_unitario: itemUnitPrice,
       monto: itemTotal,
-      es_item_extra: false
+      es_item_extra: false,
+      es_repuesto_inventario: Boolean(it.es_repuesto_inventario),
+      id_repuesto: it.id_repuesto || ""
     });
   });
 
@@ -17578,6 +18029,148 @@ let tempFinConditionState = {
   proofPhotoDataUrl: ""
 };
 
+function appendOrderPaymentReceipt(order, receiptObj) {
+  if (!order || !receiptObj) return;
+  const foto = String(typeof receiptObj === "string" ? receiptObj : (receiptObj.foto || "")).trim();
+  if (!foto) return;
+  if (!Array.isArray(order.galeria_comprobantes_pago)) order.galeria_comprobantes_pago = [];
+
+  // Preservar comprobante anterior si existía en comprobante_pago_foto antes de v53.3
+  const prevSingle = String(order.comprobante_pago_foto || "").trim();
+  if (prevSingle && prevSingle !== foto) {
+    const alreadySavedPrev = order.galeria_comprobantes_pago.some(
+      (it) => String(typeof it === "string" ? it : ((it && it.foto) || "")).trim() === prevSingle
+    );
+    if (!alreadySavedPrev) {
+      order.galeria_comprobantes_pago.push({
+        id: "REC-PREV-" + Date.now(),
+        foto: prevSingle,
+        monto: Number(order.monto_abonado) || 0,
+        cuenta: String(order.cuenta_pago || ""),
+        metodo: String(order.metodo_pago || ""),
+        fecha: String(order.fecha_ingreso || ""),
+        concepto: `Comprobante previo #${order.codigo_troquel || ""}`,
+        mov_id: ""
+      });
+    }
+  }
+
+  const existing = order.galeria_comprobantes_pago.find(
+    (it) => String(typeof it === "string" ? it : ((it && it.foto) || "")).trim() === foto
+  );
+  if (!existing) {
+    order.galeria_comprobantes_pago.push({
+      id: "REC-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+      foto,
+      monto: Number(receiptObj.monto) || 0,
+      cuenta: String(receiptObj.cuenta || ""),
+      metodo: String(receiptObj.metodo || ""),
+      fecha: String(receiptObj.fecha || getLocalIsoDateTime()),
+      concepto: String(receiptObj.concepto || `Pago Orden #${order.codigo_troquel || ""}`),
+      mov_id: String(receiptObj.mov_id || "")
+    });
+    if (order.galeria_comprobantes_pago.length > 16) {
+      order.galeria_comprobantes_pago = order.galeria_comprobantes_pago.slice(-16);
+    }
+  }
+  order.comprobante_pago_foto = foto;
+}
+
+function getOrderAllPaymentReceipts(order) {
+  if (!order) return [];
+  const receipts = [];
+  const seenUrls = new Set();
+  const addReceipt = (entry) => {
+    if (!entry) return;
+    const foto = String(entry.foto || "").trim();
+    if (!foto || seenUrls.has(foto)) return;
+    seenUrls.add(foto);
+    receipts.push({
+      foto,
+      monto: Number(entry.monto) || 0,
+      cuenta: String(entry.cuenta || ""),
+      metodo: String(entry.metodo || ""),
+      fecha: String(entry.fecha || ""),
+      concepto: String(entry.concepto || ""),
+      mov_id: String(entry.mov_id || "")
+    });
+  };
+
+  // 1. Galería persistente propia de la orden (v53.3+)
+  if (Array.isArray(order.galeria_comprobantes_pago)) {
+    order.galeria_comprobantes_pago.forEach((it) => {
+      if (typeof it === "string") addReceipt({ foto: it });
+      else if (it && it.foto) addReceipt(it);
+    });
+  }
+
+  // 2. Movimientos financieros de ingreso vinculados a esta orden (recupera automáticamente abonos múltiples previos!)
+  const ordId = String(order.id_orden || "").trim();
+  const troq = String(order.codigo_troquel || "").trim();
+  const linkedMovs = (db.finanzas_movimientos || [])
+    .filter((m) => {
+      if (!m) return false;
+      const tipo = String(m.tipo || m.tipo_movimiento || "").toLowerCase();
+      if (tipo !== "ingreso") return false;
+      return (
+        (ordId && String(m.orden_id || "").trim() === ordId) ||
+        (troq && String(m.codigo_troquel || "").trim() === troq)
+      );
+    })
+    .slice()
+    .reverse();
+
+  linkedMovs.forEach((m) => {
+    const photos = [];
+    if (m.comprobante_foto) photos.push(m.comprobante_foto);
+    if (m.comprobante_foto_2) photos.push(m.comprobante_foto_2);
+    if (Array.isArray(m.comprobantes_fotos)) {
+      m.comprobantes_fotos.forEach((u) => { if (u) photos.push(u); });
+    }
+    photos.forEach((u) => {
+      addReceipt({
+        foto: u,
+        monto: Number(m.monto) || Number(m.monto_usd) || 0,
+        cuenta: m.cuenta ? (typeof getBankAccountLabel === "function" ? getBankAccountLabel(m.cuenta) : m.cuenta) : "",
+        metodo: String(m.metodo || m.metodo_pago || ""),
+        fecha: String(m.fecha || m.fecha_hora || ""),
+        concepto: String(m.concepto || m.categoria || "Abono / Pago"),
+        mov_id: String(m.id_mov || m.id_movimiento || "")
+      });
+    });
+  });
+
+  // 3. Eventos de bitácora financiera con foto adjunta (respaldo histórico)
+  (db.bitacora || []).forEach((b) => {
+    if (!b || !b.foto_adjunta_url) return;
+    if (ordId && String(b.orden_id || "").trim() !== ordId) return;
+    if (b.tipo_evento === "finanzas" || b.tipo_evento === "cobro" || b.tipo_evento === "pago") {
+      addReceipt({
+        foto: b.foto_adjunta_url,
+        monto: 0,
+        cuenta: "",
+        metodo: "",
+        fecha: String(b.fecha_hora || ""),
+        concepto: "Soporte registrado en Bitácora"
+      });
+    }
+  });
+
+  // 4. Campo legacy único de la orden
+  if (order.comprobante_pago_foto) {
+    addReceipt({
+      foto: order.comprobante_pago_foto,
+      monto: Number(order.monto_abonado) || 0,
+      cuenta: order.cuenta_pago || "",
+      metodo: order.metodo_pago || "",
+      fecha: "",
+      concepto: `Comprobante principal #${troq}`
+    });
+  }
+
+  return receipts;
+}
+
 function openFinancialApprovalModal(orderId) {
   if (currentUser && currentUser.rol === "tecnico") {
     showToast("Acceso restringido a Gerencia y Administración.", "warning");
@@ -17586,11 +18179,15 @@ function openFinancialApprovalModal(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
+  const existingReceipts = getOrderAllPaymentReceipts(order);
+  const hasPreviousPayment = (Number(order.monto_abonado) || 0) > 0 || existingReceipts.length > 0;
+
   tempFinConditionState = {
     orderId: order.id_orden,
     selectedOption: order.tipo_condicion_pago !== "pendiente_definir" ? order.tipo_condicion_pago : "abono",
-    proofPhotoDataUrl: order.comprobante_pago_foto || "",
-    prevAbonado: Number(order.monto_abonado) || 0
+    proofPhotoDataUrl: hasPreviousPayment ? "" : (order.comprobante_pago_foto || ""),
+    prevAbonado: Number(order.monto_abonado) || 0,
+    existingReceiptsCount: existingReceipts.length
   };
 
   openModal({
@@ -17668,16 +18265,37 @@ function selectFinCondition(optionKey, montoTotal) {
     .join("");
   const previewSrc = tempFinConditionState.proofPhotoDataUrl || DEMO_PHOTOS.comprobantePago;
   const hasRealPhoto = Boolean(tempFinConditionState.proofPhotoDataUrl);
+  const curOrderForProofs = (db.ordenes || []).find((o) => o.id_orden === tempFinConditionState.orderId);
+  const prevReceiptsList = curOrderForProofs ? getOrderAllPaymentReceipts(curOrderForProofs) : [];
+  const prevReceiptsUrls = prevReceiptsList.map((r) => r.foto);
+  const prevReceiptsStripHtml = prevReceiptsList.length > 0
+    ? `
+      <div style="margin-top:10px; padding:10px 12px; border-radius:10px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.35);">
+        <div style="font-size:11.5px; font-weight:800; color:#22c55e; margin-bottom:6px;">
+          <i class="fas fa-images"></i> Comprobantes previos guardados (${prevReceiptsList.length}) — el nuevo pago se sumará a la galería sin borrar los anteriores:
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          ${prevReceiptsList.map((rec, rIdx) => `
+            <div style="display:flex; flex-direction:column; align-items:center; gap:2px; cursor:zoom-in;" onclick="openPhotoLightbox('${String(rec.foto).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Comprobante #${rIdx + 1}${rec.monto > 0 ? ` ($${rec.monto.toFixed(2)})` : ""} · Troquel #${escapeHtml(curOrderForProofs ? curOrderForProofs.codigo_troquel : "")}', ${JSON.stringify(prevReceiptsUrls).replace(/"/g, "&quot;")}, ${rIdx})">
+              <img src="${rec.foto}" alt="Comprobante previo ${rIdx + 1}" style="width:52px; height:42px; object-fit:cover; border-radius:6px; border:1.5px solid rgba(34,197,94,0.6);" />
+              <span style="font-size:9.5px; font-weight:800; color:var(--text-muted);">#${rIdx + 1}${rec.monto > 0 ? ` · $${rec.monto.toFixed(0)}` : ""}</span>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `
+    : "";
 
   const proofUploadBlockHtml = (isOptional) => `
+    ${prevReceiptsStripHtml}
     <div style="margin-top:12px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; background:var(--bg-card); padding:12px; border-radius:12px; border:1.5px dashed var(--border-color);">
       <div>
         <div style="font-size:13px; font-weight:900;">
-          <i class="fas fa-camera"></i> Soporte Multimedia ${isOptional ? "(Comprobante si registra pago / abono)" : "Obligatorio (Capture o Foto de Billetes)"}
+          <i class="fas fa-camera"></i> ${prevReceiptsList.length > 0 ? "Comprobante del NUEVO Pago / Abono" : "Soporte Multimedia"} ${isOptional ? "(Comprobante si registra pago / abono)" : "Obligatorio (Capture o Foto de Billetes)"}
         </div>
         <div style="font-size:11.5px; color:var(--text-muted);">
-          Adjunta la captura de la transferencia/Pago Móvil o la foto de los billetes recibidos en efectivo.
-          ${hasRealPhoto ? `<span style="color:#22c55e; font-weight:800;"> ✓ Comprobante cargado</span>` : ""}
+          Adjunta la captura de la transferencia/Pago Móvil o la foto de los billetes recibidos en este pago.
+          ${hasRealPhoto ? `<span style="color:#22c55e; font-weight:800;"> ✓ Nuevo comprobante cargado</span>` : ""}
         </div>
       </div>
       <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -17855,12 +18473,12 @@ function confirmFinancialCondition() {
   }
 
   const nowTs = Date.now();
+  const nowStr = getLocalIsoDateTime();
   order.monto_abonado = Number(nuevoAbono.toFixed(2));
   order.saldo_pendiente = computeOrderPendingBalance(order);
   order.tipo_condicion_pago = order.saldo_pendiente <= 0.01 && Number(order.monto_total) > 0 ? "pago_total" : opt;
   order.metodo_pago = opt === "credito" && nuevoAbono === 0 ? "n/a" : suggestMethodForBankAccount(cuentaInput);
   order.cuenta_pago = opt === "credito" && nuevoAbono === 0 ? "" : cuentaInput;
-  order.comprobante_pago_foto = opt === "credito" && nuevoAbono === 0 ? (order.comprobante_pago_foto || "") : (tempFinConditionState.proofPhotoDataUrl || order.comprobante_pago_foto || "");
   order.prioridad_alta = order.tipo_condicion_pago === "pago_total";
   order.fin_updated_at = nowTs;
   order.updated_at = nowTs;
@@ -17870,11 +18488,12 @@ function confirmFinancialCondition() {
     order.stage_updated_at = nowTs;
   }
 
-  const nowStr = getLocalIsoDateTime();
   let changeSummaryNote = "";
+  let createdMovId = "";
   if (diferenciaAbono > 0) {
+    createdMovId = "MOV-" + nowTs;
     const mainMov = {
-      id_mov: "MOV-" + nowTs,
+      id_mov: createdMovId,
       fecha: getLocalIsoDate(),
       tipo: "ingreso",
       categoria: order.saldo_pendiente === 0 ? "Liquidación Total de Orden" : "Abono de Orden",
@@ -17899,6 +18518,18 @@ function confirmFinancialCondition() {
     if (changeResult && changeResult.note) {
       changeSummaryNote = " " + changeResult.note;
     }
+  }
+
+  if (tempFinConditionState.proofPhotoDataUrl && !(opt === "credito" && nuevoAbono === 0)) {
+    appendOrderPaymentReceipt(order, {
+      foto: tempFinConditionState.proofPhotoDataUrl,
+      monto: diferenciaAbono > 0 ? diferenciaAbono : nuevoAbono,
+      cuenta: typeof getBankAccountLabel === "function" ? getBankAccountLabel(cuentaInput) : cuentaInput,
+      metodo: order.metodo_pago,
+      fecha: nowStr,
+      concepto: order.saldo_pendiente === 0 ? `Pago Total #${order.codigo_troquel}` : `Abono #${order.codigo_troquel}`,
+      mov_id: createdMovId
+    });
   }
 
   db.bitacora.push({
@@ -19171,6 +19802,21 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   }
 
   let assignedCount = 0;
+  const assignNowTs = Date.now();
+  const assignNowIso = new Date(assignNowTs).toISOString();
+  const assignNowLocal = getLocalIsoDateTime();
+  const activeTimerClaimedByWorker = new Set();
+
+  // Detectar si un técnico ya tiene reloj activo en otra subtarea conservada de esta orden
+  draftSubs.forEach((s) => {
+    if (s && s.tecnico_id && s.estado_subtarea === "empezado" && Number(s.inicio_activo_ts) > 0) {
+      const prevSub = (db.subtareas || []).find((orig) => orig.id_subtarea === s.id_subtarea);
+      if (prevSub && prevSub.tecnico_id === s.tecnico_id) {
+        activeTimerClaimedByWorker.add(String(s.tecnico_id));
+      }
+    }
+  });
+
   for (let idx = 0; idx < draftSubs.length; idx++) {
     const s = draftSubs[idx];
     if (s.es_repuesto_externo && !String(s.descripcion_servicio || "").trim()) {
@@ -19185,15 +19831,41 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
     if (s.tecnico_id) {
       const prevSub = (db.subtareas || []).find((orig) => orig.id_subtarea === s.id_subtarea);
       const tech = db.usuarios.find((u) => u.id_usuario === s.tecnico_id);
+      const isNewOrReassigned = !prevSub || prevSub.tecnico_id !== s.tecnico_id;
       s.nombre_tecnico = tech ? tech.nombre : (s.nombre_tecnico || "Asignado");
       s.es_outsourcing = Boolean((tech && isExternalUser(tech)) || s.es_repuesto_externo);
-      if (!s.fecha_asignacion || !prevSub || prevSub.tecnico_id !== s.tecnico_id) {
-        s.fecha_asignacion = new Date().toISOString();
+      if (!s.fecha_asignacion || isNewOrReassigned) {
+        s.fecha_asignacion = assignNowIso;
       }
       if (s.es_outsourcing) {
         enforceExternalSubtaskDirectState(s);
-      } else if (!s.estado_subtarea) {
-        s.estado_subtarea = "pendiente";
+      } else if (s.estado_subtarea !== "terminado") {
+        // v53.3: Conteo automático de tiempo desde el momento de asignación/reasignación (sin botón "Iniciar Trabajo")
+        if (isNewOrReassigned) {
+          s.minutos_acumulados = 0;
+          s.segundos_acumulados = 0;
+          s.tiempo_neto_min = 0;
+          s.fecha_inicio = assignNowLocal;
+          s.estado_subtarea = "empezado";
+          const wKey = String(s.tecnico_id);
+          if (!activeTimerClaimedByWorker.has(wKey)) {
+            s.inicio_activo_ts = assignNowTs;
+            activeTimerClaimedByWorker.add(wKey);
+          } else {
+            s.inicio_activo_ts = null;
+          }
+        } else if (!s.estado_subtarea) {
+          s.estado_subtarea = "empezado";
+          if (!s.fecha_inicio) s.fecha_inicio = assignNowLocal;
+          const wKey = String(s.tecnico_id);
+          if (!activeTimerClaimedByWorker.has(wKey)) {
+            s.inicio_activo_ts = assignNowTs;
+            activeTimerClaimedByWorker.add(wKey);
+          }
+        }
+        if (!order.fecha_inicio_produccion) {
+          order.fecha_inicio_produccion = assignNowLocal;
+        }
       }
       assignedCount++;
     } else {
@@ -19209,6 +19881,7 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
       s.tecnico_id = null;
       s.nombre_tecnico = "Sin asignar";
       s.es_outsourcing = false;
+      s.inicio_activo_ts = null;
     }
   }
 
@@ -21673,14 +22346,12 @@ function confirmCollectReceivable(orderId) {
   }
 
   const nowTs = Date.now();
+  const nowStr = getLocalIsoDateTime();
   order.monto_abonado = Number((Number(order.monto_abonado || 0) + amount).toFixed(2));
   order.saldo_pendiente = computeOrderPendingBalance(order);
   order.cuenta_pago = cuenta;
   order.fin_updated_at = nowTs;
   order.updated_at = nowTs;
-  if (tempArCollectPhoto) {
-    order.comprobante_pago_foto = tempArCollectPhoto;
-  }
   if (order.saldo_pendiente <= 0.01) {
     order.saldo_pendiente = 0;
     order.tipo_condicion_pago = "pago_total";
@@ -21692,7 +22363,6 @@ function confirmCollectReceivable(orderId) {
     order.stage_updated_at = nowTs;
   }
 
-  const nowStr = getLocalIsoDateTime();
   const mainMov = {
     id_mov: "MOV-" + nowTs,
     fecha: getLocalIsoDate(),
@@ -21708,6 +22378,18 @@ function confirmCollectReceivable(orderId) {
     registrado_por: currentUser ? currentUser.nombre : "Sistema"
   };
   db.finanzas_movimientos.unshift(mainMov);
+
+  if (tempArCollectPhoto) {
+    appendOrderPaymentReceipt(order, {
+      foto: tempArCollectPhoto,
+      monto: amount,
+      cuenta: typeof getBankAccountLabel === "function" ? getBankAccountLabel(cuenta) : cuenta,
+      metodo: method,
+      fecha: nowStr,
+      concepto: mainMov.concepto,
+      mov_id: mainMov.id_mov
+    });
+  }
 
   const changeResult = applyPaymentChangeAccounting({
     prefix: "ar",
@@ -21813,18 +22495,52 @@ function getWorkerGroupSortTimestamp(group) {
   return Number(group.order && group.order.codigo_troquel) || 0;
 }
 
-function formatLiveWorkerTroquelTimer(orderId, workerId) {
+function getWorkerTroquelElapsedSeconds(orderId, workerId) {
   const scopeIds = getWorkerPanelScopeIds(workerId);
   const subs = (db.subtareas || []).filter((s) => s.orden_id === orderId && scopeIds.includes(s.tecnico_id));
+  if (!subs.length) return 0;
+  const ord = (db.ordenes || []).find((o) => o && o.id_orden === orderId) || null;
+  const pendingSubs = subs.filter((s) => s.estado_subtarea !== "terminado");
+
   let totalSec = 0;
   let activeElapsedAdded = false;
   subs.forEach((s) => {
     totalSec += Number(s.segundos_acumulados) || ((Number(s.minutos_acumulados) || Number(s.tiempo_neto_min) || 0) * 60);
-    if (!activeElapsedAdded && s.estado_subtarea === "empezado" && s.inicio_activo_ts) {
+    if (!activeElapsedAdded && s.estado_subtarea === "empezado" && Number(s.inicio_activo_ts) > 0) {
       totalSec += Math.max(0, Math.floor((Date.now() - Number(s.inicio_activo_ts)) / 1000));
       activeElapsedAdded = true;
     }
   });
+
+  // Si aún está pendiente y ningún reloj activo arrancó (tareas legado pre-v53.3 o reabiertas por Calidad),
+  // contar automáticamente desde la fecha de asignación más antigua del técnico en este troquel.
+  if (pendingSubs.length > 0 && !activeElapsedAdded && totalSec === 0) {
+    let earliestAssignTs = 0;
+    pendingSubs.forEach((s) => {
+      const refTs = getSubtaskStartReferenceTs(s, ord);
+      if (refTs > 0 && (earliestAssignTs === 0 || refTs < earliestAssignTs)) {
+        earliestAssignTs = refTs;
+      }
+    });
+    if (earliestAssignTs > 0 && Date.now() > earliestAssignTs) {
+      totalSec = Math.max(0, Math.floor((Date.now() - earliestAssignTs) / 1000));
+    }
+  }
+
+  return Math.max(0, totalSec);
+}
+
+function getWorkerTroquelElapsedMinutes(orderId, workerId) {
+  return Math.max(0, Math.floor(getWorkerTroquelElapsedSeconds(orderId, workerId) / 60));
+}
+
+function formatLiveWorkerTroquelTimer(orderId, workerId) {
+  const totalSec = getWorkerTroquelElapsedSeconds(orderId, workerId);
+  if (totalSec >= 86400) {
+    const days = Math.floor(totalSec / 86400);
+    const hrs = Math.floor((totalSec % 86400) / 3600);
+    return hrs > 0 ? `${days}d ${hrs}h` : (days === 1 ? "1 día" : `${days} días`);
+  }
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const sec = totalSec % 60;
@@ -21845,11 +22561,11 @@ function tickLiveSubtaskTimers() {
     const ordId = el.getAttribute("data-live-troquel-order");
     const wId = el.getAttribute("data-live-troquel-worker");
     const wScope = getWorkerPanelScopeIds(wId);
-    const hasActive = (db.subtareas || []).some(
-      (s) => s.orden_id === ordId && wScope.includes(s.tecnico_id) && s.estado_subtarea === "empezado"
+    const hasPending = (db.subtareas || []).some(
+      (s) => s.orden_id === ordId && wScope.includes(s.tecnico_id) && s.estado_subtarea !== "terminado"
     );
-    if (hasActive) {
-      el.innerHTML = `<i class="fas fa-stopwatch"></i> ${formatLiveWorkerTroquelTimer(ordId, wId)}`;
+    if (hasPending) {
+      el.innerHTML = `<i class="fas fa-clock"></i> ${formatLiveWorkerTroquelTimer(ordId, wId)}`;
     }
   });
 }
@@ -21994,24 +22710,24 @@ function renderWorkerPanelScreen() {
 
     const pendingSubtasks = mySubtasks.filter((s) => s.estado_subtarea !== "terminado");
     const doneSubtasks = mySubtasks.filter((s) => s.estado_subtarea === "terminado");
-    const hasAnyActive = pendingSubtasks.some((s) => s.estado_subtarea === "empezado");
-    const hasAnyPaused = !hasAnyActive && pendingSubtasks.some((s) => s.estado_subtarea === "pausado");
-    const isUnstarted = !isAllDone && !hasAnyActive && !hasAnyPaused && pendingSubtasks.length > 0;
     const troquelGeneralPhoto = (doneSubtasks.find((s) => s.foto_terminado_url) || {}).foto_terminado_url || "";
+    const troquelElapsedMins = getWorkerTroquelElapsedMinutes(ord.id_orden, activeWorkerId);
     const troquelTimerText = formatLiveWorkerTroquelTimer(ord.id_orden, activeWorkerId);
+    const elapsedBadgeStyle = troquelElapsedMins >= 4320
+      ? "background:rgba(239,68,68,0.18); color:#f87171; border:1px solid rgba(239,68,68,0.45);"
+      : (troquelElapsedMins >= 1440
+          ? "background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.45);"
+          : "background:rgba(56,189,248,0.14); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);");
     const fotosPiezaCount = (ord.galeria_fotos_pieza || []).length;
     const fotosRepCount = (ord.galeria_fotos_repuestos || []).length;
 
     const renderCompactRow = (sub, idx) => {
       const isTerminado = sub.estado_subtarea === "terminado";
-      const isEmpezado = sub.estado_subtarea === "empezado";
-      const isPausado = sub.estado_subtarea === "pausado";
-      const isPendiente = !isTerminado && !isEmpezado && !isPausado;
 
       return `
-        <div class="worker-checklist-row worker-checklist-row--compact ${isTerminado ? "checklist-row--done" : isEmpezado ? "checklist-row--active" : isPausado ? "checklist-row--paused" : ""}">
+        <div class="worker-checklist-row worker-checklist-row--compact ${isTerminado ? "checklist-row--done" : "checklist-row--active"}">
           <div class="checklist-row-left-compact">
-            <span class="checklist-index-badge checklist-index-badge--compact ${isTerminado ? "badge--done" : isEmpezado ? "badge--active" : ""}">
+            <span class="checklist-index-badge checklist-index-badge--compact ${isTerminado ? "badge--done" : "badge--active"}">
               ${isTerminado ? "✓" : `#${idx + 1}`}
             </span>
             <span class="checklist-subtask-name-compact">
@@ -22021,15 +22737,13 @@ function renderWorkerPanelScreen() {
           </div>
           <div class="checklist-subtask-meta-compact">
             <span class="checklist-comm-tag">+$${Number(sub.comision_base_tecnico).toFixed(2)}</span>
-            <span class="checklist-substate-pill substate--${sub.estado_subtarea || "pendiente"}">
+            <span class="checklist-substate-pill substate--${isTerminado ? "terminado" : "empezado"}">
               ${
-                isPendiente
-                  ? '<i class="fas fa-clock"></i> Sin iniciar'
-                  : isEmpezado
-                  ? '<i class="fas fa-wrench"></i> En proceso'
-                  : isPausado
-                  ? '<i class="fas fa-pause-circle"></i> Pausado'
-                  : '<i class="fas fa-check-circle"></i> Listo'
+                isTerminado
+                  ? '<i class="fas fa-check-circle"></i> Listo'
+                  : (ord.devuelto_calidad
+                      ? '<i class="fas fa-rotate-left"></i> Corrección QC'
+                      : '<i class="fas fa-wrench"></i> En proceso')
               }
             </span>
           </div>
@@ -22037,17 +22751,18 @@ function renderWorkerPanelScreen() {
       `;
     };
 
-    // Botonera ÚNICA por Troquel (1 solo Iniciar / 1 solo Pausar / 1 solo Terminar con Foto General)
+    // v53.3: Sin botón "Iniciar Trabajo" ni "Pausar". El tiempo corre automáticamente desde la asignación y el técnico sube su foto al terminar.
     let troquelUnifiedControlsHtml = "";
     if (isAllDone) {
+      const doneDisplayText = formatMinutes(troquelElapsedMins);
       troquelUnifiedControlsHtml = `
         <div class="worker-troquel-done-bar worker-troquel-done-bar--compact">
           <span class="checklist-finished-pill" style="padding:3px 8px;">
             <i class="fas fa-check-circle" style="color:#22c55e; font-size:13px;"></i>
             <span style="font-size:11.5px; font-weight:900; color:#22c55e;">Listo (${totalTasks}/${totalTasks})</span>
           </span>
-          <span class="checklist-stopwatch" style="font-size:11.5px;" title="Tiempo total en este troquel">
-            <i class="fas fa-stopwatch"></i> ${troquelTimerText}
+          <span class="checklist-stopwatch" style="font-size:11.5px;" title="Tiempo total desde asignación hasta entrega">
+            <i class="fas fa-clock"></i> ${doneDisplayText}
           </span>
           ${
             troquelGeneralPhoto
@@ -22056,39 +22771,14 @@ function renderWorkerPanelScreen() {
           }
         </div>
       `;
-    } else if (hasAnyActive) {
-      troquelUnifiedControlsHtml = `
-        <div class="worker-troquel-controls-group worker-troquel-controls-group--compact">
-          <span class="checklist-stopwatch stopwatch--live" style="font-size:12px;" data-live-troquel-order="${ord.id_orden}" data-live-troquel-worker="${activeWorkerId}">
-            <i class="fas fa-stopwatch"></i> ${troquelTimerText}
-          </span>
-          <button type="button" class="btn btn--warning btn--xs checklist-btn-action-compact" onclick="openPauseWorkerTroquelModal('${ord.id_orden}', '${activeWorkerId}')" title="Pausar todo el trabajo de este troquel">
-            <i class="fas fa-pause"></i> Pausar
-          </button>
-          <button type="button" class="btn btn--success btn--xs checklist-btn-action-compact" onclick="openCompleteWorkerTroquelModal('${ord.id_orden}', '${activeWorkerId}')" title="Subir 1 foto general y terminar todas tus tareas aquí">
-            <i class="fas fa-camera"></i> ${ord.devuelto_calidad ? "Terminar Corrección (Foto)" : "Terminar (Foto)"}
-          </button>
-        </div>
-      `;
-    } else if (hasAnyPaused) {
-      troquelUnifiedControlsHtml = `
-        <div class="worker-troquel-controls-group worker-troquel-controls-group--compact">
-          <span class="checklist-stopwatch" style="font-size:12px;" data-live-troquel-order="${ord.id_orden}" data-live-troquel-worker="${activeWorkerId}">
-            <i class="fas fa-stopwatch"></i> ${troquelTimerText}
-          </span>
-          <button type="button" class="btn btn--primary btn--xs checklist-btn-action-compact" onclick="startWorkerTroquelWork('${ord.id_orden}', '${activeWorkerId}')" title="Reanudar el trabajo en este troquel">
-            <i class="fas fa-play"></i> Reanudar
-          </button>
-          <button type="button" class="btn btn--success btn--xs checklist-btn-action-compact" onclick="openCompleteWorkerTroquelModal('${ord.id_orden}', '${activeWorkerId}')" title="Subir 1 foto general y terminar todas tus tareas aquí">
-            <i class="fas fa-camera"></i> ${ord.devuelto_calidad ? "Terminar Corrección (Foto)" : "Terminar (Foto)"}
-          </button>
-        </div>
-      `;
     } else {
       troquelUnifiedControlsHtml = `
-        <div class="worker-troquel-controls-group worker-troquel-controls-group--compact worker-troquel-controls-group--unstarted">
-          <button type="button" class="btn ${ord.devuelto_calidad ? "btn--danger" : "btn--gold"} btn--xs checklist-btn-action-compact worker-start-blink-btn" onclick="startWorkerTroquelWork('${ord.id_orden}', '${activeWorkerId}')" title="${ord.devuelto_calidad ? "Iniciar corrección solicitada por Control de Calidad" : "Iniciar todas tus tareas asignadas en este troquel con 1 solo toque"}">
-            <i class="fas ${ord.devuelto_calidad ? "fa-rotate-left" : "fa-play"}"></i> ${ord.devuelto_calidad ? `Iniciar Corrección (${pendingSubtasks.length})` : `Iniciar Trabajo (${pendingSubtasks.length})`}
+        <div class="worker-troquel-controls-group worker-troquel-controls-group--compact">
+          <span class="checklist-stopwatch stopwatch--live" style="font-size:11.5px; padding:4px 9px; border-radius:999px; font-weight:800; ${elapsedBadgeStyle}" data-live-troquel-order="${ord.id_orden}" data-live-troquel-worker="${activeWorkerId}" title="Tiempo transcurrido automáticamente desde que se te asignó esta pieza">
+            <i class="fas fa-clock"></i> ${troquelTimerText}
+          </span>
+          <button type="button" class="btn ${ord.devuelto_calidad ? "btn--danger" : "btn--success"} btn--xs checklist-btn-action-compact" onclick="openCompleteWorkerTroquelModal('${ord.id_orden}', '${activeWorkerId}')" title="Subir 1 foto general y terminar todas tus tareas aquí">
+            <i class="fas fa-camera"></i> ${ord.devuelto_calidad ? "Terminar Corrección (Foto)" : "Terminar (Foto)"}
           </button>
         </div>
       `;
@@ -22097,7 +22787,7 @@ function renderWorkerPanelScreen() {
     const orderedRows = [...pendingSubtasks, ...doneSubtasks];
 
     return `
-      <div class="worker-tapa-card worker-tapa-card--compact ${isAllDone ? "worker-tapa-card--done" : ""} ${isUnstarted ? "worker-tapa-card--unstarted" : ""} ${ord.devuelto_calidad ? "worker-tapa-card--rejected" : ""}">
+      <div class="worker-tapa-card worker-tapa-card--compact ${isAllDone ? "worker-tapa-card--done" : ""} ${ord.devuelto_calidad ? "worker-tapa-card--rejected" : ""}">
         <!-- CABECERA COMPACTA DEL TROQUEL -->
         <div class="worker-tapa-header worker-tapa-header--compact">
           <div class="worker-tapa-brand worker-tapa-brand--compact">
@@ -22125,11 +22815,6 @@ function renderWorkerPanelScreen() {
           </div>
 
           <div class="worker-tapa-right-compact">
-            ${
-              isUnstarted
-                ? `<span class="worker-unstarted-pill"><i class="fas fa-bolt"></i> SIN INICIAR</span>`
-                : ""
-            }
             <span class="worker-comm-status-pill ${isAllDone ? "comm-status--full" : ""}" style="margin-top:0; font-size:11px;">
               ${isAllDone ? `<i class="fas fa-check-circle"></i> ${completedTasks}/${totalTasks} · +$${earnedCommission.toFixed(2)}` : `${completedTasks}/${totalTasks} · $${totalWorkerCommission.toFixed(2)}`}
             </span>
@@ -22158,7 +22843,7 @@ function renderWorkerPanelScreen() {
 
         <!-- BARRA FINA DE PROGRESO -->
         <div class="worker-progress-track" style="height:4px; border-radius:0;">
-          <div class="worker-progress-fill" style="width:${progressPercent}%; background:${isAllDone ? "#22c55e" : isUnstarted ? "#f5df00" : "#38bdf8"}; border-radius:0;"></div>
+          <div class="worker-progress-fill" style="width:${progressPercent}%; background:${isAllDone ? "#22c55e" : "#38bdf8"}; border-radius:0;"></div>
         </div>
 
         <!-- LISTA COMPACTA DE TAREAS EN UNA SOLA LÍNEA CADA UNA -->
@@ -22202,7 +22887,7 @@ function renderWorkerPanelScreen() {
     : `
       <div style="text-align:center; padding:30px 18px; background:var(--bg-card); border-radius:14px; border:1px dashed var(--border-subtle); margin-bottom:14px;">
         <i class="fas fa-check-circle" style="font-size:30px; color:#22c55e; margin-bottom:8px;"></i>
-        <h3 style="font-size:16px; font-weight:900;">¡Mesa despejada! No tienes tareas pendientes por iniciar o terminar.</h3>
+        <h3 style="font-size:16px; font-weight:900;">¡Mesa despejada! No tienes tareas pendientes por terminar.</h3>
         <p style="font-size:12px; color:var(--text-muted); margin-top:4px;">
           ${doneGroups.length > 0 ? `Tienes <strong>${doneGroups.length}</strong> troquel(es) en el apartado <strong>Finalizados / Entregados</strong>.` : "Cuando Gerencia te asigne nuevas piezas aparecerán aquí arriba primero."}
         </p>
@@ -22318,7 +23003,7 @@ function renderWorkerPanelScreen() {
       </div>
       <h3 style="font-size:18px; font-weight:900; margin:2px 0 0;">Mesa de Trabajo Bloqueada</h3>
       <p style="font-size:13px; color:var(--text-muted); max-width:440px; margin:0; line-height:1.5;">
-        Para abrir tus piezas asignadas e iniciar trabajos hoy, primero debes <strong>escanear tu asistencia presencial</strong> en el teléfono de <strong>Recepción o Gerencia</strong>.
+        Para abrir tus piezas asignadas y entregar trabajos terminados hoy, primero debes <strong>escanear tu asistencia presencial</strong> en el teléfono de <strong>Recepción o Gerencia</strong>.
       </p>
       ${
         pendingGroups.length > 0
@@ -22925,6 +23610,11 @@ function confirmPauseWorkerTroquelWithNote(orderId, workerId) {
 }
 
 function openCompleteWorkerTroquelModal(orderId, workerId) {
+  if (isWorkerBlockedByAttendanceGate()) {
+    showToast("Debes escanear tu asistencia presencial de hoy antes de reportar trabajos terminados.", "warning");
+    openTechnicianQrScanModal();
+    return;
+  }
   const targetWorkerId = workerId || (currentUser ? currentUser.id_usuario : "");
   const scopeIds = getWorkerPanelScopeIds(targetWorkerId);
   const pendingSubs = (db.subtareas || []).filter(
@@ -22934,6 +23624,7 @@ function openCompleteWorkerTroquelModal(orderId, workerId) {
   const ord = db.ordenes.find((o) => o.id_orden === orderId);
   currentFinishSubtaskOrderId = orderId;
   const totalCommBatch = pendingSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+  const elapsedBatchMins = getWorkerTroquelElapsedMinutes(orderId, targetWorkerId);
 
   tempFinishSubtaskPhoto = "";
 
@@ -22968,7 +23659,7 @@ function openCompleteWorkerTroquelModal(orderId, workerId) {
     body: `
       ${qcReworkBoxHtml}
       <div style="background:rgba(22,163,74,0.1); border:1px solid rgba(22,163,74,0.35); border-radius:12px; padding:12px 14px; margin-bottom:14px; font-size:13px;">
-        <strong>${isQcRework ? "Cierre de Corrección (Nueva Foto Obligatoria):" : "Cierre Unificado por Troquel (1 sola foto):"}</strong> Con una única fotografía general de la pieza ${isQcRework ? "corregida " : "finalizada "}marcarás como <strong>LISTAS</strong> todas tus tareas en el <strong>Troquel #${ord ? escapeHtml(ord.codigo_troquel) : ""}</strong> (<strong>+$${totalCommBatch.toFixed(2)}</strong> en destajo):
+        <strong>${isQcRework ? "Cierre de Corrección (Nueva Foto Obligatoria):" : "Cierre Unificado por Troquel (1 sola foto):"}</strong> Con una única fotografía general de la pieza ${isQcRework ? "corregida " : "finalizada "}marcarás como <strong>LISTAS</strong> todas tus tareas en el <strong>Troquel #${ord ? escapeHtml(ord.codigo_troquel) : ""}</strong> (<strong>+$${totalCommBatch.toFixed(2)}</strong> en destajo · <i class="fas fa-clock"></i> Tiempo desde asignación: <strong>${formatMinutes(elapsedBatchMins)}</strong>):
         <ul style="margin:8px 0 0 18px; font-size:12.5px;">${tasksSummaryHtml}</ul>
       </div>
 
@@ -23041,13 +23732,32 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
 
   const nowTs = Date.now();
   const todayIso = getLocalIsoDate();
+  const ordRefForTime = (db.ordenes || []).find((o) => o && o.id_orden === orderId) || null;
+  const hasAnyActiveTimerInBatch = pendingSubs.some((s) => Number(s.inicio_activo_ts) > 0);
+  const hasAnyAccumulatedInBatch = pendingSubs.some((s) => (Number(s.minutos_acumulados) || 0) > 0 || (Number(s.segundos_acumulados) || 0) > 0);
+  let earliestAssignTsInBatch = 0;
+  if (!hasAnyActiveTimerInBatch && !hasAnyAccumulatedInBatch) {
+    pendingSubs.forEach((s) => {
+      const refTs = getSubtaskStartReferenceTs(s, ordRefForTime);
+      if (refTs > 0 && (earliestAssignTsInBatch === 0 || refTs < earliestAssignTsInBatch)) {
+        earliestAssignTsInBatch = refTs;
+      }
+    });
+  }
+
   let totalBatchMinutes = 0;
   let totalCommBatch = 0;
 
   pendingSubs.forEach((s, idx) => {
     accumulateSubtaskActiveTime(s);
     if (idx === 0 && (!s.minutos_acumulados || s.minutos_acumulados === 0)) {
-      s.minutos_acumulados = Math.max(1, Math.round((Number(s.segundos_acumulados) || 0) / 60));
+      if (earliestAssignTsInBatch > 0 && nowTs > earliestAssignTsInBatch) {
+        const autoSec = Math.max(60, Math.floor((nowTs - earliestAssignTsInBatch) / 1000));
+        s.segundos_acumulados = autoSec;
+        s.minutos_acumulados = Math.max(1, Math.round(autoSec / 60));
+      } else {
+        s.minutos_acumulados = Math.max(1, Math.round((Number(s.segundos_acumulados) || 0) / 60));
+      }
     }
     s.tiempo_neto_min = Number(s.minutos_acumulados) || 0;
     s.estado_subtarea = "terminado";
@@ -24232,11 +24942,38 @@ function openDualGalleryInspector(orderId) {
     `
     : "";
 
-  const paymentProofHtml = order.comprobante_pago_foto && !(currentUser && currentUser.rol === "tecnico")
+  const allPaymentReceipts = !(currentUser && currentUser.rol === "tecnico")
+    ? getOrderAllPaymentReceipts(order)
+    : [];
+  const allReceiptUrls = allPaymentReceipts.map((r) => r.foto);
+  const paymentProofHtml = allPaymentReceipts.length > 0
     ? `
-      <div class="form-section-box" style="margin-top:14px;">
-        <div class="form-section-title"><i class="fas fa-receipt"></i> Comprobante Fotográfico de Pago / Abono (${(order.metodo_pago || "efectivo").toUpperCase()})</div>
-        <img src="${order.comprobante_pago_foto}" style="max-width:320px; border-radius:12px; border:1.5px solid var(--border-color); cursor:zoom-in;" onclick="openPhotoLightbox('${order.comprobante_pago_foto}', 'Comprobante de Pago · Troquel #${safeTroquel}')" />
+      <div class="form-section-box" style="margin-top:14px; border-color:rgba(56,189,248,0.45); background:rgba(56,189,248,0.04);">
+        <div class="form-section-title" style="color:#38bdf8;">
+          <i class="fas fa-receipt"></i> Galería de Comprobantes de Pago y Abonos (${allPaymentReceipts.length})
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px;">
+          ${allPaymentReceipts.map((rec, rIdx) => {
+            const safeUrl = String(rec.foto).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+            const metaLine = [
+              rec.monto > 0 ? `$${Number(rec.monto).toFixed(2)}` : "",
+              rec.cuenta || (rec.metodo ? rec.metodo.toUpperCase() : ""),
+              rec.fecha ? formatDateHuman(rec.fecha, false) : ""
+            ].filter(Boolean).join(" · ");
+            return `
+              <div style="border-radius:12px; overflow:hidden; border:1.5px solid var(--border-color); background:#0f172a; cursor:zoom-in;" onclick="openPhotoLightbox('${safeUrl}', 'Comprobante de Pago #${rIdx + 1}${rec.monto > 0 ? ` ($${Number(rec.monto).toFixed(2)})` : ""} · Troquel #${safeTroquel}', ${JSON.stringify(allReceiptUrls).replace(/"/g, "&quot;")}, ${rIdx})">
+                <img src="${rec.foto}" alt="Comprobante ${rIdx + 1}" style="width:100%; height:190px; object-fit:cover; display:block;" />
+                <div style="padding:7px 10px; font-size:11px; color:#fff; background:#0f172a; display:flex; flex-direction:column; gap:2px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; font-weight:800;">
+                    <span style="color:#38bdf8;">Pago / Abono #${rIdx + 1}</span>
+                    <span style="color:var(--renacer-gold); font-size:10px;"><i class="fas fa-search-plus"></i> 4K</span>
+                  </div>
+                  ${metaLine ? `<div style="font-size:10.5px; color:#cbd5e1; font-weight:700;">${escapeHtml(metaLine)}</div>` : ""}
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
       </div>
     `
     : "";
@@ -26792,7 +27529,7 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
     if (items.some((s) => s.estado_subtarea === "pausado")) {
       return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-pause-circle"></i> Pausado</span>`;
     }
-    return `<span class="state-badge state-badge--diag" style="font-size:10.5px;"><i class="fas fa-hourglass-start"></i> Sin Iniciar</span>`;
+    return `<span class="state-badge state-badge--exec" style="font-size:10.5px;"><i class="fas fa-wrench"></i> En Proceso</span>`;
   };
 
   const rowsHtml = groupedByTroquel.length
@@ -26808,12 +27545,14 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
             : "";
 
           const groupCommission = g.items.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
-          const activeLiveSub = g.items.find((s) => s.estado_subtarea === "empezado");
-          const groupMinutes = g.items.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
-          const timeText = activeLiveSub && g.items.length === 1
-            ? formatLiveSubtaskTimer(activeLiveSub)
-            : (activeLiveSub ? `${formatMinutes(groupMinutes)} (activo)` : formatMinutes(groupMinutes));
           const allFinishedOrExt = isExt || g.items.every((s) => s.estado_subtarea === "terminado");
+          const firstTechId = g.items[0] ? g.items[0].tecnico_id : "";
+          const groupEffectiveMins = firstTechId
+            ? getWorkerTroquelElapsedMinutes(g.ordenId, firstTechId)
+            : g.items.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
+          const timeText = allFinishedOrExt
+            ? formatMinutes(groupEffectiveMins)
+            : `${formatMinutes(groupEffectiveMins)} (en curso)`;
 
           const tasksListHtml = g.items
             .map((s) => `
@@ -27752,6 +28491,79 @@ function renderSicsWeeklyAttendanceMatrix() {
   `;
 }
 
+function parseAttendanceTimeTo24h(raw) {
+  if (!raw) return "";
+  const formatted12 = formatAttendanceTime12h(raw);
+  const str = String(formatted12 || raw).trim();
+  if (!str || str === "--" || str === "-" || str.toLowerCase() === "destajo" || str.toLowerCase() === "por pieza" || str.toLowerCase() === "activo") {
+    return "";
+  }
+  const m12 = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])\.?\s*m?\.?$/i);
+  if (m12) {
+    let hh = parseInt(m12[1], 10);
+    const mm = String(Math.min(59, Math.max(0, parseInt(m12[2], 10) || 0))).padStart(2, "0");
+    const isPm = m12[3].toUpperCase() === "P";
+    if (hh === 12) hh = isPm ? 12 : 0;
+    else if (isPm) hh = (hh % 12) + 12;
+    else hh = hh % 12;
+    return `${String(hh).padStart(2, "0")}:${mm}`;
+  }
+  const m24 = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m24) {
+    const hh = Math.min(23, Math.max(0, parseInt(m24[1], 10) || 0));
+    const mm = Math.min(59, Math.max(0, parseInt(m24[2], 10) || 0));
+    return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  return "";
+}
+
+function updateSicsAttendanceTimePreview(inputId) {
+  const el = document.getElementById(inputId);
+  const badge = document.getElementById(inputId + "-preview");
+  if (!el || !badge) return;
+  const val = String(el.value || "").trim();
+  badge.textContent = val ? formatAttendanceTime12h(val) : "Sin definir";
+}
+
+function stepAttendanceTimeInput(inputId, deltaMinutes) {
+  const el = document.getElementById(inputId);
+  if (!el) return "";
+  const cur24 = parseAttendanceTimeTo24h(el.value);
+  let totalMin;
+  if (!cur24) {
+    const fallback24 = inputId === "sics-cell-out" ? "18:00" : "09:00";
+    const parts = fallback24.split(":");
+    totalMin = (parseInt(parts[0], 10) * 60) + parseInt(parts[1], 10);
+    if (Number(deltaMinutes) < 0) {
+      totalMin = (totalMin + Number(deltaMinutes) + 1440) % 1440;
+    }
+  } else {
+    const parts = cur24.split(":");
+    totalMin = ((parseInt(parts[0], 10) * 60) + parseInt(parts[1], 10) + (Number(deltaMinutes) || 0) + 1440) % 1440;
+  }
+  const hh = String(Math.floor(totalMin / 60)).padStart(2, "0");
+  const mm = String(totalMin % 60).padStart(2, "0");
+  const nextVal = `${hh}:${mm}`;
+  el.value = nextVal;
+  updateSicsAttendanceTimePreview(inputId);
+  return nextVal;
+}
+
+function setAttendanceTimeInputValue(inputId, targetVal) {
+  const el = document.getElementById(inputId);
+  if (!el) return "";
+  let nextVal = "";
+  if (targetVal === "now") {
+    const now = new Date();
+    nextVal = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  } else if (targetVal) {
+    nextVal = parseAttendanceTimeTo24h(targetVal) || String(targetVal).trim();
+  }
+  el.value = nextVal;
+  updateSicsAttendanceTimePreview(inputId);
+  return nextVal;
+}
+
 function openWeeklyAttendanceCellModal(userId, dateIso) {
   const u = (db.usuarios || []).find((x) => x.id_usuario === userId);
   if (!u) return;
@@ -27759,7 +28571,10 @@ function openWeeklyAttendanceCellModal(userId, dateIso) {
   const curCode = existing ? getAttendanceSicsCode(existing) : "P";
   const curInRaw = existing ? existing.hora_entrada : "";
   const curIn = isRealAttendanceEntryTime(curInRaw, existing && existing.estado) ? formatAttendanceTime12h(curInRaw) : "09:00 AM";
-  const curOut = existing ? (existing.hora_salida && existing.hora_salida !== "Por Pieza" ? existing.hora_salida : "") : "";
+  const curOutRaw = existing ? (existing.hora_salida && existing.hora_salida !== "Por Pieza" ? existing.hora_salida : "") : "";
+  const curOut = curOutRaw ? formatAttendanceTime12h(curOutRaw) : "";
+  const curIn24 = parseAttendanceTimeTo24h(curIn) || "09:00";
+  const curOut24 = curOut ? parseAttendanceTimeTo24h(curOut) : "";
   const curReason = existing ? (existing.motivo_ausencia || existing.observacion || "") : "";
 
   openModal({
@@ -27780,12 +28595,46 @@ function openWeeklyAttendanceCellModal(userId, dateIso) {
         </div>
         <div class="form-grid-2">
           <div class="form-field">
-            <label>Hora Entrada (si asistió)</label>
-            <input type="text" id="sics-cell-in" value="${escapeHtml(curIn)}" placeholder="Ej: 08:55 AM" />
+            <label style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <span>Hora Entrada (si asistió)</span>
+              <span id="sics-cell-in-preview" class="sics-time-preview-pill">${escapeHtml(formatAttendanceTime12h(curIn24) || "09:00 AM")}</span>
+            </label>
+            <div class="sics-time-picker-row">
+              <button type="button" class="sics-time-step-btn" onclick="stepAttendanceTimeInput('sics-cell-in', -5)" title="Bajar 5 min" aria-label="Bajar 5 minutos">
+                <i class="fas fa-chevron-down"></i>
+              </button>
+              <input type="time" id="sics-cell-in" class="sics-time-input" value="${escapeHtml(curIn24)}" step="60" oninput="updateSicsAttendanceTimePreview('sics-cell-in')" onchange="updateSicsAttendanceTimePreview('sics-cell-in')" />
+              <button type="button" class="sics-time-step-btn" onclick="stepAttendanceTimeInput('sics-cell-in', 5)" title="Subir 5 min" aria-label="Subir 5 minutos">
+                <i class="fas fa-chevron-up"></i>
+              </button>
+            </div>
+            <div class="sics-time-quick-row">
+              <button type="button" class="sics-time-chip" onclick="setAttendanceTimeInputValue('sics-cell-in', '08:00')">8:00 AM</button>
+              <button type="button" class="sics-time-chip" onclick="setAttendanceTimeInputValue('sics-cell-in', '08:30')">8:30 AM</button>
+              <button type="button" class="sics-time-chip" onclick="setAttendanceTimeInputValue('sics-cell-in', '09:00')">9:00 AM</button>
+              <button type="button" class="sics-time-chip sics-time-chip--now" onclick="setAttendanceTimeInputValue('sics-cell-in', 'now')"><i class="fas fa-clock"></i> Ahora</button>
+            </div>
           </div>
           <div class="form-field">
-            <label>Hora Salida (opcional)</label>
-            <input type="text" id="sics-cell-out" value="${escapeHtml(curOut)}" placeholder="Ej: 06:00 PM" />
+            <label style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <span>Hora Salida (opcional)</span>
+              <span id="sics-cell-out-preview" class="sics-time-preview-pill">${escapeHtml(curOut24 ? formatAttendanceTime12h(curOut24) : "Sin definir")}</span>
+            </label>
+            <div class="sics-time-picker-row">
+              <button type="button" class="sics-time-step-btn" onclick="stepAttendanceTimeInput('sics-cell-out', -15)" title="Bajar 15 min" aria-label="Bajar 15 minutos">
+                <i class="fas fa-chevron-down"></i>
+              </button>
+              <input type="time" id="sics-cell-out" class="sics-time-input" value="${escapeHtml(curOut24)}" step="60" oninput="updateSicsAttendanceTimePreview('sics-cell-out')" onchange="updateSicsAttendanceTimePreview('sics-cell-out')" />
+              <button type="button" class="sics-time-step-btn" onclick="stepAttendanceTimeInput('sics-cell-out', 15)" title="Subir 15 min" aria-label="Subir 15 minutos">
+                <i class="fas fa-chevron-up"></i>
+              </button>
+            </div>
+            <div class="sics-time-quick-row">
+              <button type="button" class="sics-time-chip" onclick="setAttendanceTimeInputValue('sics-cell-out', '17:00')">5:00 PM</button>
+              <button type="button" class="sics-time-chip" onclick="setAttendanceTimeInputValue('sics-cell-out', '18:00')">6:00 PM</button>
+              <button type="button" class="sics-time-chip sics-time-chip--now" onclick="setAttendanceTimeInputValue('sics-cell-out', 'now')"><i class="fas fa-clock"></i> Ahora</button>
+              <button type="button" class="sics-time-chip sics-time-chip--clear" onclick="setAttendanceTimeInputValue('sics-cell-out', '')" title="Borrar hora de salida">&times;</button>
+            </div>
           </div>
         </div>
         <div class="form-field">
@@ -27972,6 +28821,7 @@ let ledgerAccountFilter = "all";
 let ledgerCategoryFilter = "all";
 let ledgerDateFrom = "";
 let ledgerDateTo = "";
+let ledgerSearchQuery = "";
 let ledgerSortOrder = localStorage.getItem("RENACER_LEDGER_SORT_ORDER") || "desc"; // "desc" = más recientes primero | "asc" = más antiguos primero
 
 function parseLedgerTimeTo24h(horaStr, fechaHoraRaw) {
@@ -28181,6 +29031,39 @@ function getLedgerFilteredMovements() {
     filteredMovs = filteredMovs.filter((m) => cleanDateISO(m.fecha) <= ledgerDateTo);
   }
 
+  const rawSearch = String(ledgerSearchQuery || "").trim();
+  if (rawSearch) {
+    const terms = rawSearch
+      .split(/\s+/)
+      .map((t) => normalizeTextPlain(t.replace(/^#/, "")))
+      .filter(Boolean);
+    if (terms.length > 0) {
+      filteredMovs = filteredMovs.filter((m) => {
+        const cId = m.cuenta || ((m.metodo === "pago_movil" || m.metodo === "transferencia") ? "mercantil" : "efectivo");
+        const bObj = findBankAccountById(cId);
+        const amtNum = Number(m.monto || m.monto_usd || 0);
+        const searchBlob = normalizeTextPlain(
+          [
+            formatLedgerConceptClean(m.concepto),
+            m.concepto || "",
+            m.categoria || "",
+            m.codigo_troquel || "",
+            m.orden_id || "",
+            m.referencia || "",
+            cId,
+            bObj ? bObj.nombre : "",
+            m.registrado_por || "",
+            m.fecha || "",
+            formatDateHuman(m.fecha, false),
+            amtNum.toFixed(2),
+            String(amtNum)
+          ].join(" ")
+        );
+        return terms.every((t) => searchBlob.includes(t));
+      });
+    }
+  }
+
   filteredMovs.sort((a, b) => compareFinanceMovementsByDate(a, b, ledgerSortOrder));
   return filteredMovs;
 }
@@ -28245,6 +29128,9 @@ function printFilteredLedgerExtract() {
   }
   if (ledgerDateFrom || ledgerDateTo) {
     activeLabels.push(`Fechas: ${ledgerDateFrom ? formatDateHuman(ledgerDateFrom, false) : "Inicio"} al ${ledgerDateTo ? formatDateHuman(ledgerDateTo, false) : "Hoy"}`);
+  }
+  if (String(ledgerSearchQuery || "").trim()) {
+    activeLabels.push(`Búsqueda: "${String(ledgerSearchQuery).trim()}"`);
   }
   const filterSubtitle = activeLabels.length ? activeLabels.join(" · ") : "Todos los movimientos registrados";
 
@@ -28326,6 +29212,209 @@ function printFilteredLedgerExtract() {
   win.document.write(htmlDoc);
   win.document.close();
   return htmlDoc;
+}
+
+function buildLedgerDesktopRowsHtml(filteredMovs) {
+  return filteredMovs.length
+    ? filteredMovs
+        .map((m) => {
+          let cId = m.cuenta;
+          if (!cId) {
+            cId = (m.metodo === "pago_movil" || m.metodo === "transferencia") ? "mercantil" : "efectivo";
+          }
+          const bObj = findBankAccountById(cId);
+          const isIngreso = m.tipo === "ingreso";
+          const isTrf = isTransferMovement(m);
+          const isInitBal = isInitialBalanceMovement(m);
+          const isGarPayroll = isPayrollWarrantyDeductionMovement(m);
+          const movId = String(m.id_mov || m.id_movimiento || "");
+          const movPhotos = getMovementPhotos(m);
+          const photoBtnHtml = movPhotos.length
+            ? `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${String(movPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Comprobante ${escapeHtml(movId)}', ${JSON.stringify(movPhotos).replace(/"/g, "&quot;")}, 0)" title="Ver ${movPhotos.length} foto(s) soporte"><i class="fas fa-camera"></i>${movPhotos.length > 1 ? ` <span style="font-size:10px; font-weight:900; color:#38bdf8;">${movPhotos.length}</span>` : ""}</button>`
+            : "";
+
+          const typeBadgeHtml = isGarPayroll
+            ? `<span class="state-badge state-badge--wait" title="Descuento por garantía cargado a nómina del personal (sin salida de caja)">
+                 <i class="fas fa-user-minus"></i> DESC. GARANTÍA
+               </span>`
+            : isTrf
+            ? `<span class="state-badge state-badge--transfer">
+                 <i class="fas fa-right-left"></i> ${isIngreso ? "TRF ENTRADA" : "TRF SALIDA"}
+               </span>`
+            : isInitBal
+            ? `<span class="state-badge state-badge--exec">
+                 <i class="fas fa-landmark"></i> SALDO INICIAL
+               </span>`
+            : `<span class="state-badge ${isIngreso ? "state-badge--done" : "state-badge--danger"}">
+                 <i class="fas ${isIngreso ? "fa-arrow-up" : "fa-arrow-down"}"></i> ${isIngreso ? "INGRESO" : "EGRESO"}
+               </span>`;
+
+          const amountColor = isGarPayroll ? "#d97706" : (isTrf || isInitBal ? "#0284c7" : (isIngreso ? "#16a34a" : "#dc2626"));
+          const accountBadgeHtml = isGarPayroll
+            ? `<span class="bank-badge" style="background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);"><i class="fas fa-id-badge"></i> Descuento Nómina</span>`
+            : `<span class="bank-badge ${bObj.badgeCls}"><i class="fas ${bObj.icono}"></i> ${escapeHtml(bObj.nombre)}</span>`;
+
+          return `
+            <tr>
+              <td style="white-space:nowrap;">
+                <div style="font-weight:800; font-size:12.5px;">${formatDateHuman(m.fecha, false)}</div>
+                ${m.hora ? `<div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(m.hora)}</div>` : ""}
+              </td>
+              <td>${typeBadgeHtml}</td>
+              <td>
+                <div style="font-size:13.5px; color:var(--text-main); font-weight:800; line-height:1.25;">${escapeHtml(formatLedgerConceptClean(m.concepto))}</div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:3px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span style="font-weight:700;"><i class="fas fa-tag" style="opacity:0.75; font-size:10px;"></i> ${escapeHtml(m.categoria || "General")}</span>
+                  ${
+                    m.referencia && m.referencia !== "S/R"
+                      ? `<span>· <i class="fas fa-receipt"></i> Ref: ${escapeHtml(m.referencia)}</span>`
+                      : ""
+                  }
+                </div>
+              </td>
+              <td>${accountBadgeHtml}</td>
+              <td style="font-family:'JetBrains Mono',monospace; font-size:15px; font-weight:900; color:${amountColor}; white-space:nowrap;">
+                ${isIngreso ? "+" : "-"}$${Number(m.monto).toFixed(2)}
+              </td>
+              <td style="text-align:right; white-space:nowrap;">
+                <div style="display:flex; justify-content:flex-end; gap:5px;">
+                  ${photoBtnHtml}
+                  <button type="button" class="btn btn--ghost btn--xs" onclick="openEditFinanceMovementModal('${escapeHtml(movId)}')" title="Editar categoría, concepto, fecha, cuenta o monto">
+                    <i class="fas fa-pen"></i>
+                  </button>
+                  <button type="button" class="btn btn--ghost btn--xs" style="color:#dc2626;" onclick="deleteFinanceMovement('${escapeHtml(movId)}')" title="Eliminar movimiento">
+                    <i class="fas fa-trash-alt"></i>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          `;
+        })
+        .join("")
+    : `<tr><td colspan="6" style="text-align:center; padding:32px; color:var(--text-muted);">No hay movimientos que coincidan con los filtros seleccionados.</td></tr>`;
+}
+
+function buildLedgerMobileCardsHtml(filteredMovs) {
+  return filteredMovs.length
+    ? filteredMovs
+        .map((m) => {
+          let cId = m.cuenta;
+          if (!cId) {
+            cId = (m.metodo === "pago_movil" || m.metodo === "transferencia") ? "mercantil" : "efectivo";
+          }
+          const bObj = findBankAccountById(cId);
+          const isIngreso = m.tipo === "ingreso";
+          const isTrf = isTransferMovement(m);
+          const isInitBal = isInitialBalanceMovement(m);
+          const movId = String(m.id_mov || m.id_movimiento || "");
+          const movPhotos = getMovementPhotos(m);
+          const amountColor = isTrf || isInitBal ? "#0284c7" : (isIngreso ? "#16a34a" : "#dc2626");
+          const typeLabel = isTrf ? (isIngreso ? "TRF +" : "TRF −") : (isInitBal ? "SALDO INICIAL" : (isIngreso ? "INGRESO" : "EGRESO"));
+          const typeCls = isTrf ? "state-badge--transfer" : (isInitBal ? "state-badge--exec" : (isIngreso ? "state-badge--done" : "state-badge--danger"));
+
+          return `
+            <div class="ledger-mobile-card">
+              <div class="ledger-mobile-card__top">
+                <div style="flex:1; min-width:0;">
+                  <div class="ledger-mobile-card__concept">${escapeHtml(formatLedgerConceptClean(m.concepto))}</div>
+                  <div class="ledger-mobile-card__cat">
+                    <i class="fas fa-tag" style="font-size:9.5px; opacity:0.75;"></i> ${escapeHtml(m.categoria || "General")}
+                  </div>
+                </div>
+                <div style="text-align:right; flex-shrink:0;">
+                  <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:${amountColor};">
+                    ${isIngreso ? "+" : "-"}$${Number(m.monto).toFixed(2)}
+                  </div>
+                  <span class="state-badge ${typeCls}" style="font-size:9.5px; padding:2px 6px;">${typeLabel}</span>
+                </div>
+              </div>
+              <div class="ledger-mobile-card__bottom">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; color:var(--text-muted);">
+                  <span><i class="far fa-calendar"></i> ${formatDateHuman(m.fecha, false)}${m.hora ? ` · ${escapeHtml(m.hora)}` : ""}</span>
+                  <span class="bank-badge ${bObj.badgeCls}" style="font-size:10px; padding:2px 6px;">
+                    <i class="fas ${bObj.icono}"></i> ${escapeHtml(bObj.nombre)}
+                  </span>
+                </div>
+                <div style="display:flex; gap:5px; flex-shrink:0;">
+                  ${movPhotos.length ? `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${String(movPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Comprobante ${escapeHtml(movId)}', ${JSON.stringify(movPhotos).replace(/"/g, "&quot;")}, 0)" title="Ver soporte"><i class="fas fa-camera"></i></button>` : ""}
+                  <button type="button" class="btn btn--ghost btn--xs" onclick="openEditFinanceMovementModal('${escapeHtml(movId)}')" title="Editar movimiento"><i class="fas fa-pen"></i></button>
+                  <button type="button" class="btn btn--ghost btn--xs" style="color:#dc2626;" onclick="deleteFinanceMovement('${escapeHtml(movId)}')" title="Eliminar movimiento"><i class="fas fa-trash-alt"></i></button>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div style="text-align:center; padding:28px 16px; background:var(--bg-card); border-radius:14px; border:1px solid var(--border-subtle); color:var(--text-muted);">No hay movimientos que coincidan con los filtros seleccionados.</div>`;
+}
+
+function isLedgerAnyFilterActive() {
+  return Boolean(
+    ledgerTypeFilter !== "all" ||
+    ledgerAccountFilter !== "all" ||
+    ledgerCategoryFilter !== "all" ||
+    ledgerClientFilter !== "all" ||
+    ledgerStaffFilter !== "all" ||
+    ledgerDateFrom ||
+    ledgerDateTo ||
+    String(ledgerSearchQuery || "").trim()
+  );
+}
+
+function buildLedgerFilteredSummaryHtml(filteredMovs, weekRange, isWeekActive, hasAnyFilter) {
+  if (!hasAnyFilter) return "";
+  const filteredIngresosOp = filteredMovs
+    .filter((m) => m.tipo === "ingreso" && !isNonOperatingMovement(m))
+    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+  const filteredEgresosOp = filteredMovs
+    .filter((m) => m.tipo === "egreso" && !isNonOperatingMovement(m))
+    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+  const filteredValesSum = filteredMovs
+    .filter((m) => isLedgerAdvanceOrValeMovement(m))
+    .reduce((acc, m) => acc + (Number(m.monto) || 0), 0);
+  const queryTag = String(ledgerSearchQuery || "").trim()
+    ? ` · Búsqueda: "${escapeHtml(String(ledgerSearchQuery).trim())}"`
+    : "";
+  return `
+    <div style="margin-top:10px; padding:8px 12px; border-radius:10px; background:rgba(245,223,0,0.09); border:1px solid rgba(217,119,6,0.35); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:11.5px;">
+      <div>
+        <strong>${isWeekActive ? `Semana Actual (${weekRange.label})` : "Vista Filtrada"}${queryTag}:</strong>
+        ${filteredMovs.length} movimiento(s) ·
+        <span style="color:#16a34a; font-weight:800;">Ingresos: +$${filteredIngresosOp.toFixed(2)}</span> ·
+        <span style="color:#dc2626; font-weight:800;">Egresos: -$${filteredEgresosOp.toFixed(2)}</span>
+        ${filteredValesSum > 0 ? ` · <span style="color:#d97706; font-weight:800;">Vales/Adelantos: -$${filteredValesSum.toFixed(2)}</span>` : ""}
+      </div>
+      <span style="color:var(--text-muted); font-size:11px;"><i class="fas fa-lock" style="color:var(--gold-readable, var(--renacer-gold));"></i> Los saldos por cuenta arriba siguen mostrando el acumulado global real.</span>
+    </div>
+  `;
+}
+
+function onLedgerSearchInput(val) {
+  ledgerSearchQuery = String(val || "");
+  const filteredMovs = getLedgerFilteredMovements();
+  const weekRange = getCurrentPayrollWeekRange();
+  const isWeekActive = isLedgerCurrentWeekActive();
+  const hasAnyFilter = isLedgerAnyFilterActive();
+
+  const tbody = document.getElementById("ledger-desktop-tbody");
+  if (tbody) tbody.innerHTML = buildLedgerDesktopRowsHtml(filteredMovs);
+  const mobWrap = document.getElementById("ledger-mobile-list");
+  if (mobWrap) mobWrap.innerHTML = buildLedgerMobileCardsHtml(filteredMovs);
+  const sumWrap = document.getElementById("ledger-filtered-summary-wrap");
+  if (sumWrap) sumWrap.innerHTML = buildLedgerFilteredSummaryHtml(filteredMovs, weekRange, isWeekActive, hasAnyFilter);
+  const clearBtn = document.getElementById("ledger-search-clear-btn");
+  if (clearBtn) {
+    clearBtn.style.display = ledgerSearchQuery.trim() ? "inline-flex" : "none";
+  }
+}
+
+function clearLedgerSearchInput() {
+  const inp = document.getElementById("ledger-search-input");
+  if (inp) {
+    inp.value = "";
+    inp.focus();
+  }
+  onLedgerSearchInput("");
 }
 
 function renderFinancesLedgerScreen() {
@@ -28413,146 +29502,10 @@ function renderFinancesLedgerScreen() {
       )
       .join("");
 
-  const movRowsHtml = filteredMovs.length
-    ? filteredMovs
-        .map((m) => {
-          let cId = m.cuenta;
-          if (!cId) {
-            cId = (m.metodo === "pago_movil" || m.metodo === "transferencia") ? "mercantil" : "efectivo";
-          }
-          const bObj = findBankAccountById(cId);
-          const isIngreso = m.tipo === "ingreso";
-          const isTrf = isTransferMovement(m);
-          const isInitBal = isInitialBalanceMovement(m);
-          const isGarPayroll = isPayrollWarrantyDeductionMovement(m);
-          const movId = String(m.id_mov || m.id_movimiento || "");
-          const movPhotos = getMovementPhotos(m);
-          const photoBtnHtml = movPhotos.length
-            ? `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${String(movPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Comprobante ${escapeHtml(movId)}', ${JSON.stringify(movPhotos).replace(/"/g, "&quot;")}, 0)" title="Ver ${movPhotos.length} foto(s) soporte"><i class="fas fa-camera"></i>${movPhotos.length > 1 ? ` <span style="font-size:10px; font-weight:900; color:#38bdf8;">${movPhotos.length}</span>` : ""}</button>`
-            : "";
-
-          const typeBadgeHtml = isGarPayroll
-            ? `<span class="state-badge state-badge--wait" title="Descuento por garantía cargado a nómina del personal (sin salida de caja)">
-                 <i class="fas fa-user-minus"></i> DESC. GARANTÍA
-               </span>`
-            : isTrf
-            ? `<span class="state-badge state-badge--transfer">
-                 <i class="fas fa-right-left"></i> ${isIngreso ? "TRF ENTRADA" : "TRF SALIDA"}
-               </span>`
-            : isInitBal
-            ? `<span class="state-badge state-badge--exec">
-                 <i class="fas fa-landmark"></i> SALDO INICIAL
-               </span>`
-            : `<span class="state-badge ${isIngreso ? "state-badge--done" : "state-badge--danger"}">
-                 <i class="fas ${isIngreso ? "fa-arrow-up" : "fa-arrow-down"}"></i> ${isIngreso ? "INGRESO" : "EGRESO"}
-               </span>`;
-
-          const amountColor = isGarPayroll ? "#d97706" : (isTrf || isInitBal ? "#0284c7" : (isIngreso ? "#16a34a" : "#dc2626"));
-          const accountBadgeHtml = isGarPayroll
-            ? `<span class="bank-badge" style="background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.4);"><i class="fas fa-id-badge"></i> Descuento Nómina</span>`
-            : `<span class="bank-badge ${bObj.badgeCls}"><i class="fas ${bObj.icono}"></i> ${escapeHtml(bObj.nombre)}</span>`;
-
-          return `
-            <tr>
-              <td style="white-space:nowrap;">
-                <div style="font-weight:800; font-size:12.5px;">${formatDateHuman(m.fecha, false)}</div>
-                ${m.hora ? `<div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(m.hora)}</div>` : ""}
-              </td>
-              <td>${typeBadgeHtml}</td>
-              <td>
-                <div style="font-size:13.5px; color:var(--text-main); font-weight:800; line-height:1.25;">${escapeHtml(formatLedgerConceptClean(m.concepto))}</div>
-                <div style="font-size:11px; color:var(--text-muted); margin-top:3px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                  <span style="font-weight:700;"><i class="fas fa-tag" style="opacity:0.75; font-size:10px;"></i> ${escapeHtml(m.categoria || "General")}</span>
-                  ${
-                    m.referencia && m.referencia !== "S/R"
-                      ? `<span>· <i class="fas fa-receipt"></i> Ref: ${escapeHtml(m.referencia)}</span>`
-                      : ""
-                  }
-                </div>
-              </td>
-              <td>${accountBadgeHtml}</td>
-              <td style="font-family:'JetBrains Mono',monospace; font-size:15px; font-weight:900; color:${amountColor}; white-space:nowrap;">
-                ${isIngreso ? "+" : "-"}$${Number(m.monto).toFixed(2)}
-              </td>
-              <td style="text-align:right; white-space:nowrap;">
-                <div style="display:flex; justify-content:flex-end; gap:5px;">
-                  ${photoBtnHtml}
-                  <button type="button" class="btn btn--ghost btn--xs" onclick="openEditFinanceMovementModal('${escapeHtml(movId)}')" title="Editar categoría, concepto, fecha, cuenta o monto">
-                    <i class="fas fa-pen"></i>
-                  </button>
-                  <button type="button" class="btn btn--ghost btn--xs" style="color:#dc2626;" onclick="deleteFinanceMovement('${escapeHtml(movId)}')" title="Eliminar movimiento">
-                    <i class="fas fa-trash-alt"></i>
-                  </button>
-                </div>
-              </td>
-            </tr>
-          `;
-        })
-        .join("")
-    : `<tr><td colspan="6" style="text-align:center; padding:32px; color:var(--text-muted);">No hay movimientos que coincidan con los filtros seleccionados.</td></tr>`;
-
-  // Vista compacta móvil estilo Catálogo de Precios (CERO scroll horizontal en teléfonos)
-  const movMobileCardsHtml = filteredMovs.length
-    ? filteredMovs
-        .map((m) => {
-          let cId = m.cuenta;
-          if (!cId) {
-            cId = (m.metodo === "pago_movil" || m.metodo === "transferencia") ? "mercantil" : "efectivo";
-          }
-          const bObj = findBankAccountById(cId);
-          const isIngreso = m.tipo === "ingreso";
-          const isTrf = isTransferMovement(m);
-          const isInitBal = isInitialBalanceMovement(m);
-          const movId = String(m.id_mov || m.id_movimiento || "");
-          const movPhotos = getMovementPhotos(m);
-          const amountColor = isTrf || isInitBal ? "#0284c7" : (isIngreso ? "#16a34a" : "#dc2626");
-          const typeLabel = isTrf ? (isIngreso ? "TRF +" : "TRF −") : (isInitBal ? "SALDO INICIAL" : (isIngreso ? "INGRESO" : "EGRESO"));
-          const typeCls = isTrf ? "state-badge--transfer" : (isInitBal ? "state-badge--exec" : (isIngreso ? "state-badge--done" : "state-badge--danger"));
-
-          return `
-            <div class="ledger-mobile-card">
-              <div class="ledger-mobile-card__top">
-                <div style="flex:1; min-width:0;">
-                  <div class="ledger-mobile-card__concept">${escapeHtml(formatLedgerConceptClean(m.concepto))}</div>
-                  <div class="ledger-mobile-card__cat">
-                    <i class="fas fa-tag" style="font-size:9.5px; opacity:0.75;"></i> ${escapeHtml(m.categoria || "General")}
-                  </div>
-                </div>
-                <div style="text-align:right; flex-shrink:0;">
-                  <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:${amountColor};">
-                    ${isIngreso ? "+" : "-"}$${Number(m.monto).toFixed(2)}
-                  </div>
-                  <span class="state-badge ${typeCls}" style="font-size:9.5px; padding:2px 6px;">${typeLabel}</span>
-                </div>
-              </div>
-              <div class="ledger-mobile-card__bottom">
-                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; color:var(--text-muted);">
-                  <span><i class="far fa-calendar"></i> ${formatDateHuman(m.fecha, false)}${m.hora ? ` · ${escapeHtml(m.hora)}` : ""}</span>
-                  <span class="bank-badge ${bObj.badgeCls}" style="font-size:10px; padding:2px 6px;">
-                    <i class="fas ${bObj.icono}"></i> ${escapeHtml(bObj.nombre)}
-                  </span>
-                </div>
-                <div style="display:flex; gap:5px; flex-shrink:0;">
-                  ${movPhotos.length ? `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${String(movPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Comprobante ${escapeHtml(movId)}', ${JSON.stringify(movPhotos).replace(/"/g, "&quot;")}, 0)" title="Ver soporte"><i class="fas fa-camera"></i></button>` : ""}
-                  <button type="button" class="btn btn--ghost btn--xs" onclick="openEditFinanceMovementModal('${escapeHtml(movId)}')" title="Editar movimiento"><i class="fas fa-pen"></i></button>
-                  <button type="button" class="btn btn--ghost btn--xs" style="color:#dc2626;" onclick="deleteFinanceMovement('${escapeHtml(movId)}')" title="Eliminar movimiento"><i class="fas fa-trash-alt"></i></button>
-                </div>
-              </div>
-            </div>
-          `;
-        })
-        .join("")
-    : `<div style="text-align:center; padding:28px 16px; background:var(--bg-card); border-radius:14px; border:1px solid var(--border-subtle); color:var(--text-muted);">No hay movimientos que coincidan con los filtros seleccionados.</div>`;
-
-  const hasAnyFilter = Boolean(
-    ledgerTypeFilter !== "all" ||
-    ledgerAccountFilter !== "all" ||
-    ledgerCategoryFilter !== "all" ||
-    ledgerClientFilter !== "all" ||
-    ledgerStaffFilter !== "all" ||
-    ledgerDateFrom ||
-    ledgerDateTo
-  );
+  const movRowsHtml = buildLedgerDesktopRowsHtml(filteredMovs);
+  const movMobileCardsHtml = buildLedgerMobileCardsHtml(filteredMovs);
+  const hasAnyFilter = isLedgerAnyFilterActive();
+  const filteredSummaryHtml = buildLedgerFilteredSummaryHtml(filteredMovs, weekRange, isWeekActive, hasAnyFilter);
 
   const periodLabel = isWeekActive
     ? `Semana Actual (${weekRange.label})`
@@ -28651,8 +29604,32 @@ function renderFinancesLedgerScreen() {
         </div>
       </div>
 
+      <!-- Buscador en vivo por Concepto / #Troquel / Referencia (v53.3) -->
+      <div style="display:flex; gap:8px; align-items:center; border-top:1px solid var(--border-subtle); padding-top:12px; margin-bottom:10px;">
+        <div style="position:relative; flex:1; min-width:220px;">
+          <i class="fas fa-search" style="position:absolute; left:11px; top:50%; transform:translateY(-50%); color:var(--text-muted); font-size:12.5px; pointer-events:none;"></i>
+          <input
+            type="text"
+            id="ledger-search-input"
+            value="${escapeHtml(ledgerSearchQuery)}"
+            oninput="onLedgerSearchInput(this.value)"
+            placeholder="Buscar en Libro Diario por concepto, #troquel (ej. 1562), cliente, referencia, banco o monto..."
+            style="width:100%; padding:8px 34px 8px 32px; border-radius:10px; border:1.5px solid ${String(ledgerSearchQuery || "").trim() ? "var(--renacer-gold)" : "var(--border-color)"}; background:var(--bg-input); color:var(--text-main); font-size:12.5px; font-weight:700;"
+          />
+          <button
+            type="button"
+            id="ledger-search-clear-btn"
+            onclick="clearLedgerSearchInput()"
+            title="Limpiar búsqueda"
+            style="position:absolute; right:7px; top:50%; transform:translateY(-50%); display:${String(ledgerSearchQuery || "").trim() ? "inline-flex" : "none"}; align-items:center; justify-content:center; width:22px; height:22px; border-radius:999px; border:none; background:rgba(148,163,184,0.25); color:var(--text-main); cursor:pointer; font-size:11px;"
+          >
+            <i class="fas fa-times"></i>
+          </button>
+        </div>
+      </div>
+
       <!-- Filtros Multi-criterio -->
-      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; border-top:1px solid var(--border-subtle); padding-top:12px;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
         <span style="font-size:11.5px; font-weight:800; color:var(--text-muted);"><i class="fas fa-filter"></i> Filtros:</span>
 
         <select
@@ -28752,22 +29729,7 @@ function renderFinancesLedgerScreen() {
         }
       </div>
 
-      ${
-        hasAnyFilter
-          ? `
-            <div style="margin-top:10px; padding:8px 12px; border-radius:10px; background:rgba(245,223,0,0.09); border:1px solid rgba(217,119,6,0.35); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-size:11.5px;">
-              <div>
-                <strong>${isWeekActive ? `Semana Actual (${weekRange.label})` : "Vista Filtrada"}:</strong>
-                ${filteredMovs.length} movimiento(s) ·
-                <span style="color:#16a34a; font-weight:800;">Ingresos: +$${filteredIngresosOp.toFixed(2)}</span> ·
-                <span style="color:#dc2626; font-weight:800;">Egresos: -$${filteredEgresosOp.toFixed(2)}</span>
-                ${filteredValesSum > 0 ? ` · <span style="color:#d97706; font-weight:800;">Vales/Adelantos: -$${filteredValesSum.toFixed(2)}</span>` : ""}
-              </div>
-              <span style="color:var(--text-muted); font-size:11px;"><i class="fas fa-lock" style="color:var(--gold-readable, var(--renacer-gold));"></i> Los saldos por cuenta arriba siguen mostrando el acumulado global real.</span>
-            </div>
-          `
-          : ""
-      }
+      <div id="ledger-filtered-summary-wrap">${filteredSummaryHtml}</div>
     </div>
 
     <!-- Tabla Desktop del Libro Diario (Concepto arriba + Categoría abajo unificados) -->
@@ -28785,14 +29747,14 @@ function renderFinancesLedgerScreen() {
             <th style="text-align:right;">Acciones</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody id="ledger-desktop-tbody">
           ${movRowsHtml}
         </tbody>
       </table>
     </div>
 
     <!-- Vista Móvil Compacta Sin Scroll Horizontal (Estilo Catálogo de Precios v49) -->
-    <div class="ledger-mobile-view">
+    <div id="ledger-mobile-list" class="ledger-mobile-view">
       ${movMobileCardsHtml}
     </div>
   `;
@@ -29042,6 +30004,7 @@ function resetLedgerFilters() {
   ledgerStaffFilter = "all";
   ledgerDateFrom = "";
   ledgerDateTo = "";
+  ledgerSearchQuery = "";
   renderScreen();
 }
 
@@ -31462,7 +32425,9 @@ function openEditCompleteOrderModal(orderId) {
       cantidad: qty,
       precio_unitario: Number(s.precio_unitario !== undefined ? s.precio_unitario : monto / qty) || 0,
       monto,
-      es_item_extra: Boolean(s.es_item_extra)
+      es_item_extra: Boolean(s.es_item_extra),
+      es_repuesto_inventario: Boolean(s.es_repuesto_inventario),
+      id_repuesto: s.id_repuesto || ""
     };
   });
   tempEditOrderState = {
@@ -31998,13 +32963,46 @@ function addSpareToEditOrder() {
   if (!item) return;
   const qty = Math.max(1, Number(qtyEl.value) || 1);
 
-  tempEditOrderState.repuestos.push({
-    id_repuesto: item.id_repuesto,
-    nombre: item.nombre,
-    cantidad: qty,
-    precio_unitario: Number(item.precio_venta) || 0,
-    subtotal: (Number(item.precio_venta) || 0) * qty
-  });
+  const editOrd = (db.ordenes || []).find((o) => o && o.id_orden === tempEditOrderState.orderId);
+  const alreadyRecordedQty = editOrd
+    ? (getOrderRecordedInventoryExitQtyMap(editOrd).qtyBySpareId.get(item.id_repuesto) || 0)
+    : 0;
+  const alreadyQueuedQty = (tempEditOrderState.repuestos || [])
+    .filter((r) => r && r.id_repuesto === item.id_repuesto)
+    .reduce((acc, r) => acc + Math.max(0, Number(r.cantidad) || 0), 0);
+  const extraNeededFromStock = Math.max(0, (alreadyQueuedQty + qty) - alreadyRecordedQty);
+  const currentStock = Math.max(0, Number(item.stock_actual) || 0);
+
+  if (extraNeededFromStock > currentStock) {
+    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+      Swal.fire({
+        title: "Stock Insuficiente",
+        text: `Solo quedan ${currentStock} ${item.unidad || "pz"} disponibles de ${item.nombre} en inventario${alreadyQueuedQty > 0 ? ` (ya tienes ${alreadyQueuedQty} en esta orden)` : ""}.`,
+        icon: "warning",
+        confirmButtonColor: "#182254"
+      });
+    } else {
+      showToast(`Stock insuficiente de ${item.nombre} (disponible: ${currentStock}).`, "warning");
+    }
+    return;
+  }
+
+  const unitPrice = Number(item.precio_venta) || 0;
+  const existing = tempEditOrderState.repuestos.find(
+    (r) => r && r.id_repuesto === item.id_repuesto && Number(r.precio_unitario) === unitPrice
+  );
+  if (existing) {
+    existing.cantidad = (Number(existing.cantidad) || 0) + qty;
+    existing.subtotal = Number((unitPrice * existing.cantidad).toFixed(2));
+  } else {
+    tempEditOrderState.repuestos.push({
+      id_repuesto: item.id_repuesto,
+      nombre: item.nombre,
+      cantidad: qty,
+      precio_unitario: unitPrice,
+      subtotal: Number((unitPrice * qty).toFixed(2))
+    });
+  }
 
   sel.value = "";
   qtyEl.value = "1";
@@ -32206,8 +33204,13 @@ function saveEditedCompleteOrder(orderId) {
     order.notas_tecnicas = notasTecnicasEdit;
   }
 
-  order.repuestos_comprados_taller = tempEditOrderState.comproRepuestosTaller;
-  order.items_repuestos = tempEditOrderState.repuestos;
+  const prevComproTaller = Boolean(order.repuestos_comprados_taller);
+  const prevSparesList = Array.isArray(order.items_repuestos) ? JSON.parse(JSON.stringify(order.items_repuestos)) : [];
+  order.repuestos_comprados_taller = Boolean(tempEditOrderState.comproRepuestosTaller);
+  order.items_repuestos = Array.isArray(tempEditOrderState.repuestos) ? tempEditOrderState.repuestos : [];
+  order.monto_repuestos = order.repuestos_comprados_taller
+    ? Number(order.items_repuestos.reduce((acc, r) => acc + (Number(r.subtotal) || (Number(r.precio_unitario) || 0) * (Number(r.cantidad) || 1)), 0).toFixed(2))
+    : 0;
 
   // Guardar Servicios al Cliente (Lista A) SIN tocar ni borrar los trabajos de destajo asignados a técnicos en db.subtareas
   const initialIdsSet = new Set(Array.isArray(tempEditOrderState.initialServiceIds) ? tempEditOrderState.initialServiceIds : []);
@@ -32228,9 +33231,20 @@ function saveEditedCompleteOrder(orderId) {
       cantidad: qty,
       precio_unitario: uPrice,
       monto,
-      es_item_extra: Boolean(s.es_item_extra)
+      es_item_extra: Boolean(s.es_item_extra),
+      es_repuesto_inventario: Boolean(s.es_repuesto_inventario),
+      id_repuesto: s.id_repuesto || ""
     };
   });
+
+  // v53.3: Conciliar stock físico de inventario automáticamente (descuenta nuevos repuestos o devuelve si fueron quitados)
+  const spareSyncResult = reconcileOrderInventorySparesOnSave(
+    order,
+    order.items_repuestos,
+    order.repuestos_comprados_taller,
+    prevSparesList,
+    prevComproTaller
+  );
 
   // v51 AUTO-RETORNO INTELIGENTE A 4. SERVICIO AL AGREGAR NUEVO SERVICIO EN CALIDAD O ENTREGA:
   // Si el cliente solicita un servicio adicional estando en 5. Calidad o 6. En Entrega,
@@ -32259,6 +33273,10 @@ function saveEditedCompleteOrder(orderId) {
   recalcOrderTotalsFromClientServices(order);
   order.updated_at = nowTs;
 
+  const invSyncMsg = spareSyncResult.deductedUnits > 0 || spareSyncResult.restoredUnits > 0
+    ? ` Inventario actualizado (${spareSyncResult.deductedUnits > 0 ? `-${spareSyncResult.deductedUnits} uds.` : ""}${spareSyncResult.deductedUnits > 0 && spareSyncResult.restoredUnits > 0 ? " / " : ""}${spareSyncResult.restoredUnits > 0 ? `+${spareSyncResult.restoredUnits} uds. devueltas` : ""}).`
+    : "";
+
   // Registrar en bitácora (oculto automáticamente para perfiles técnicos por confidencialidad financiera)
   db.bitacora.push({
     id_mensaje: "MSG-" + Date.now(),
@@ -32268,7 +33286,7 @@ function saveEditedCompleteOrder(orderId) {
     autor_nombre: currentUser ? currentUser.nombre : "Sistema",
     autor_rol: currentUser ? currentUser.rol_label : "Administrador",
     tipo_evento: "modificacion",
-    mensaje: `Modificación completa guardada para Orden #${troquel}. Total: $${order.monto_total.toFixed(2)}.${autoReturnedForNewService ? ` Nuevo servicio agregado: orden regresada automáticamente de ${formatStageName(prevEstado)} a 4. Servicio para asignar en la Matriz de Destajo.` : ""}`,
+    mensaje: `Modificación completa guardada para Orden #${troquel}. Total: $${order.monto_total.toFixed(2)}.${invSyncMsg}${autoReturnedForNewService ? ` Nuevo servicio agregado: orden regresada automáticamente de ${formatStageName(prevEstado)} a 4. Servicio para asignar en la Matriz de Destajo.` : ""}`,
     foto_adjunta_url: "",
     fecha_hora: getLocalIsoDateTime()
   });
@@ -32281,10 +33299,10 @@ function saveEditedCompleteOrder(orderId) {
   renderApp();
   showToast(
     autoReturnedForNewService
-      ? `Nuevo servicio agregado a Orden #${troquel}. Movida automáticamente a 4. Servicio para asignar en Matriz.`
+      ? `Nuevo servicio agregado a Orden #${troquel}. Movida automáticamente a 4. Servicio para asignar en Matriz.${invSyncMsg}`
       : shouldReopenSubs
-      ? `Orden #${troquel} actualizada y tareas reabiertas al técnico en 4. Servicio.`
-      : `Orden #${troquel} actualizada correctamente.`
+      ? `Orden #${troquel} actualizada y tareas reabiertas al técnico en 4. Servicio.${invSyncMsg}`
+      : `Orden #${troquel} actualizada correctamente.${invSyncMsg}`
   );
 }
 
