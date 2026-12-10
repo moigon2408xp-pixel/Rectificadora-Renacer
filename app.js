@@ -467,7 +467,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.09.v53.5";
+const CURRENT_APP_VERSION = "2026.12.10.v53.6";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -3748,10 +3748,17 @@ function hydrateDatabaseFromSheets(cloudData) {
     (x) => x && x.id_eliminado
   ).sort((a, b) => String(b.fecha_eliminacion || "").localeCompare(String(a.fecha_eliminacion || "")));
 
+  const resolvedCloudConfigTaller = cfgTab.config_taller || meta.config_taller || null;
+  const mergedConfigTaller = mergeConfigTallerSmart(
+    resolvedCloudConfigTaller,
+    (db && db.config_taller) || base.config_taller,
+    hasUnsyncedLocalChanges
+  );
+
   return normalizeDatabaseSchema({
     ...base,
     config: mergedConfig,
-    config_taller: cfgTab.config_taller || meta.config_taller || (db && db.config_taller) || base.config_taller,
+    config_taller: mergedConfigTaller,
     text_customizations: cloudTextSource || (db && db.text_customizations) || {},
     finanzas_categorias: cfgTab.finanzas_categorias || meta.finanzas_categorias || (db && db.finanzas_categorias) || base.finanzas_categorias,
     cuentas_por_pagar: dedicatedCxp.length > 0 ? dedicatedCxp : (Array.isArray(meta.cuentas_por_pagar) ? meta.cuentas_por_pagar : []),
@@ -3774,6 +3781,32 @@ function hydrateDatabaseFromSheets(cloudData) {
     asistencias,
     papelera_respaldo: mergedPapelera
   });
+}
+
+function mergeConfigTallerSmart(serverCfg, localCfg, localCanOverride) {
+  const srv = serverCfg && typeof serverCfg === "object" ? serverCfg : {};
+  const loc = localCfg && typeof localCfg === "object" ? localCfg : {};
+  const merged = localCanOverride ? { ...srv, ...loc } : { ...loc, ...srv };
+  const srvTs = Number(srv.wa_templates_updated_at || 0) || 0;
+  const locTs = Number(loc.wa_templates_updated_at || 0) || 0;
+  const srvHasTpl = Boolean(srv.wa_templates && typeof srv.wa_templates === "object" && Object.keys(srv.wa_templates).length > 0);
+  const locHasTpl = Boolean(loc.wa_templates && typeof loc.wa_templates === "object" && Object.keys(loc.wa_templates).length > 0);
+  if (srvHasTpl && locHasTpl) {
+    if (locTs > srvTs && localCanOverride) {
+      merged.wa_templates = { ...srv.wa_templates, ...loc.wa_templates };
+      merged.wa_templates_updated_at = locTs;
+    } else {
+      merged.wa_templates = { ...loc.wa_templates, ...srv.wa_templates };
+      merged.wa_templates_updated_at = Math.max(srvTs, locTs);
+    }
+  } else if (srvHasTpl) {
+    merged.wa_templates = { ...srv.wa_templates };
+    if (srvTs) merged.wa_templates_updated_at = srvTs;
+  } else if (locHasTpl) {
+    merged.wa_templates = { ...loc.wa_templates };
+    if (locTs) merged.wa_templates_updated_at = locTs;
+  }
+  return merged;
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 28000) {
@@ -5010,7 +5043,7 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     config: localCanOverrideCatalogs
       ? { ...(s.config || {}), ...(l.config || {}), bitacora_lecturas: mergedReads }
       : { ...(l.config || {}), ...(s.config || {}), bitacora_lecturas: mergedReads },
-    config_taller: localCanOverrideCatalogs ? { ...(s.config_taller || {}), ...(l.config_taller || {}) } : (s.config_taller || l.config_taller),
+    config_taller: mergeConfigTallerSmart(s.config_taller, l.config_taller, localCanOverrideCatalogs),
     text_customizations: localCanOverrideCatalogs ? { ...(s.text_customizations || {}), ...(l.text_customizations || {}) } : (s.text_customizations || l.text_customizations),
     finanzas_categorias: localCanOverrideCatalogs ? (l.finanzas_categorias || s.finanzas_categorias) : (s.finanzas_categorias || l.finanzas_categorias),
     usuarios: localCanOverrideCatalogs ? mergeArrayByKey(s.usuarios, l.usuarios, (x) => x && x.id_usuario) : s.usuarios,
@@ -7099,7 +7132,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.5 · Motor listo";
+      st.textContent = "v53.6 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -7917,6 +7950,15 @@ function openInteractiveProfileModal(userId) {
                 <i class="fas fa-power-off"></i> Cerrar Sesión a Todos (Menos a Mí)
               </button>
             </div>
+            <div style="background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.42); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <strong style="font-size:13px; color:#22c55e;"><i class="fab fa-whatsapp"></i> Plantillas Editables de WhatsApp</strong>
+                <div style="font-size:11.5px; color:var(--text-muted);">Personaliza libremente el texto, emojis, datos de pago y nota en Bs. de cada mensaje automático de WhatsApp.</div>
+              </div>
+              <button type="button" class="btn btn--success btn--xs" onclick="closeModal(); openWhatsAppTemplatesModal();">
+                <i class="fas fa-pen"></i> Editar Plantillas
+              </button>
+            </div>
             <div style="background:rgba(245,196,0,0.06); border:1px dashed var(--renacer-gold); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center;">
               <div>
                 <strong style="font-size:13px; color:var(--renacer-gold);"><i class="fas fa-font"></i> Textos y Avisos Oficiales</strong>
@@ -8496,9 +8538,9 @@ function renderApp() {
     }
   }
 
-  // Garantizar que Enrique Andrade (Administración) permanezca en sus 5 ventanas simplificadas (v50)
+  // Garantizar que Enrique Andrade (Administración) permanezca en sus 6 ventanas simplificadas (v50 / v53.6 fix Facturas por Cobrar)
   if (isEnriqueAdminUser(currentUser)) {
-    const allowedEnrique = ["worker_panel", "pipeline", "finances_ledger", "commissions_hr", "attendance"];
+    const allowedEnrique = ["worker_panel", "pipeline", "finances_ledger", "commissions_hr", "accounts_receivable", "attendance"];
     if (!allowedEnrique.includes(currentTab)) {
       currentTab = "worker_panel";
     }
@@ -12689,11 +12731,7 @@ function sendManualReceivableWhatsApp(cxcId) {
   const tasaBcv = getActiveWorkshopRate();
   const saldoBs = (Number(cxc.saldo_pendiente) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const msg = `Saludos ${cxc.deudor}, le escribimos de Rectificadora Renacer. Recordatorio de saldo pendiente por "${cxc.concepto}": $${Number(cxc.saldo_pendiente).toFixed(2)} (Bs. ${saldoBs}). Quedamos atentos.`;
-  const cleanPhone = String(cxc.telefono || "").replace(/\D/g, "");
-  const phonePrefix = cleanPhone ? (cleanPhone.startsWith("58") ? cleanPhone : "58" + cleanPhone.replace(/^0/, "")) : "";
-  const url = phonePrefix
-    ? `https://wa.me/${phonePrefix}?text=${encodeURIComponent(msg)}`
-    : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  const url = buildWhatsAppSendUrl(cxc.telefono || "", msg);
   window.open(url, "_blank");
 }
 
@@ -16564,7 +16602,7 @@ function quickViewOrderDetails(orderId) {
             <a href="tel:${order.telefono_cliente}" class="btn btn--ghost btn--xs" style="text-decoration:none;">
               <i class="fas fa-phone"></i> ${order.telefono_cliente}
             </a>
-            ${cleanPhone ? `<a href="https://wa.me/${cleanPhone.startsWith('58') ? cleanPhone : '58' + cleanPhone.replace(/^0/, '')}" target="_blank" class="btn btn--xs" style="background:#25d366; color:#fff; text-decoration:none;"><i class="fab fa-whatsapp"></i> WhatsApp</a>` : ""}
+            ${cleanPhone ? `<a href="${buildWhatsAppSendUrl(order.telefono_cliente, "")}" target="_blank" rel="noopener" class="btn btn--xs" style="background:#25d366; color:#fff; text-decoration:none;"><i class="fab fa-whatsapp"></i> WhatsApp</a>` : ""}
           </div>
         </div>
       </div>
@@ -17265,6 +17303,9 @@ function openTextCustomizerModal(initialTab = null) {
           Pasa de <strong>pestaña en pestaña</strong> para ver y modificar cada sección en vivo. Al cambiar de pestaña, el taller de fondo también navega a esa pantalla.
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="btn btn--success btn--xs" onclick="closeModal(); openWhatsAppTemplatesModal();" title="Abrir el editor de plantillas de mensajes automáticos de WhatsApp">
+            <i class="fab fa-whatsapp"></i> Plantillas WhatsApp
+          </button>
           <button type="button" class="btn btn--gold btn--xs" onclick="toggleInPlaceTextEditing(true)" style="font-weight:900; box-shadow:0 2px 8px rgba(245,223,0,0.35);" title="Activa la edición directa en la pantalla del taller para escribir haciendo clic directamente en cualquier texto">
             <i class="fas fa-magic"></i> Editar Directo en Pantalla
           </button>
@@ -21811,6 +21852,198 @@ const RENACER_MERCANTIL_WA_BLOCK =
   `      Cédula: 27.421.339\n` +
   `      Pago móvil: 0424-6999635`;
 
+const RENACER_WA_BS_VALIDITY_NOTE =
+  `⚠️ _Nota: El monto en Bolívares (Bs.) es válido para el día de hoy y está sujeto a cambio según la fecha en que se realice el pago. Por favor, consulte el monto actualizado antes de transferir en una fecha diferente al día de hoy._`;
+
+const RENACER_WA_BS_ONLY_FOOTER =
+  `_Precios expresados en Bolívares (Bs.). Consulte nuestro descuento preferencial por pago en divisas (efectivo o Binance)._`;
+
+const WA_TEMPLATES_LS_KEY = "RENACER_WA_TEMPLATES_V1";
+
+const DEFAULT_WA_TEMPLATES = {
+  full_budget:
+    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
+    `📋 *PRESUPUESTO DETALLADO*\n\n` +
+    `¡Hola *{cliente}*!\n\n` +
+    `*Orden:* #{troquel}\n` +
+    `*Pieza / Motor:* {motor}\n\n` +
+    `*Trabajos:*\n` +
+    `{trabajos}\n\n` +
+    `{resumen_montos}\n\n` +
+    `{datos_pago}\n\n` +
+    `{nota_bs}\n\n` +
+    `{nota_solo_bs}\n\n` +
+    `Conserve su orden *#{troquel}*. ¡Gracias por confiar en Rectificadora Renacer!`,
+  pdf_approval:
+    `⏳ *ESPERANDO SU APROBACIÓN PARA INICIAR*\n\n` +
+    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
+    `¡Hola *{cliente}*! Le enviamos en el PDF adjunto el presupuesto de su pieza:\n\n` +
+    `*Orden:* #{troquel}\n` +
+    `*Pieza / Motor:* {motor}\n` +
+    `{resumen_montos}\n\n` +
+    `{datos_pago}\n\n` +
+    `{nota_bs}\n\n` +
+    `{nota_solo_bs}\n\n` +
+    `Confírmenos por este medio si aprueba el presupuesto para comenzar de inmediato.`,
+  delivery_ready:
+    `✅ *SU TRABAJO ESTÁ LISTO PARA RETIRAR*\n\n` +
+    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
+    `¡Hola *{cliente}*! Su pieza ya pasó el control de calidad.\n\n` +
+    `*Orden:* #{troquel}\n` +
+    `*Pieza / Motor:* {vehiculo}\n` +
+    `*Trabajo:* {trabajos_linea}\n` +
+    `{resumen_montos}\n\n` +
+    `{datos_pago}\n\n` +
+    `{nota_bs}\n\n` +
+    `{nota_solo_bs}\n\n` +
+    `Indique su orden *#{troquel}* al retirar en nuestras instalaciones. ¡Gracias por su confianza!`,
+  terms_only:
+    `📥 *PIEZA RECIBIDA — EN INSPECCIÓN TÉCNICA*\n\n` +
+    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
+    `¡Hola *{cliente}*{documento_parentesis}! Confirmamos el ingreso de su pieza para evaluación y diagnóstico:\n\n` +
+    `*Orden:* #{troquel}\n` +
+    `*Pieza / Motor:* {motor}\n` +
+    `*Ingreso:* {fecha}\n` +
+    `{fotos_linea}\n` +
+    `{notas_cliente}\n\n` +
+    `*TÉRMINOS Y CONDICIONES DEL SERVICIO:*\n` +
+    `1. *Aprobación o retiro:* Mínimo de 3 días para aprobar el presupuesto o retirar la pieza.\n` +
+    `2. *Custodia:* Sin responsabilidad por piezas tras 1 mes sin concretar o finalizar el servicio.\n` +
+    `3. *Retiro:* Solo con el pago del 100% cancelado.\n` +
+    `4. *Lavado y limpieza:* El presupuesto puede variar si surgen daños ocultos al desengrasar; se consulta antes de hacer extras.\n` +
+    `5. *Garantía:* 1 mes (30 días) desde la entrega sobre el trabajo realizado (no cubre recalentamiento ni mala instalación).\n\n` +
+    `*Próximo paso:* Evaluaremos las piezas y le enviaremos el presupuesto detallado para su aprobación.\n\n` +
+    `Conserve su orden *#{troquel}*. ¡Gracias por confiar en Rectificadora Renacer!`,
+  novedades:
+    `🔔 *HAY UNA NOVEDAD CON SU PIEZA*\n\n` +
+    `*Orden:* #{troquel}\n` +
+    `*Pieza:* {motor}\n` +
+    `*¿Qué pasó?:* [Escriba aquí brevemente el detalle o hallazgo]\n\n` +
+    `*¿Cómo seguimos?:* [MENSAJE PERSONALIZADO EXPLICANDO EL PROCEDIMIENTO A SEGUIR].\n\n` +
+    `Cualquier cosa nos avisa por aquí con su orden *#{troquel}*. ¡Gracias por la confianza!`,
+  datos_pago: RENACER_MERCANTIL_WA_BLOCK,
+  nota_bs: RENACER_WA_BS_VALIDITY_NOTE
+};
+
+function buildWhatsAppSendUrl(rawPhone, textMsg) {
+  const intlPhone = formatWhatsAppPhone(rawPhone);
+  const hasMsg = typeof textMsg === "string" && textMsg.length > 0;
+  const cleanMsg = hasMsg
+    ? String(textMsg).replace(/\r\n/g, "\n").replace(/\uFFFD/g, "")
+    : "";
+  if (!intlPhone && !hasMsg) return "#";
+  // v53.6: Usar api.whatsapp.com/send directamente (en lugar de wa.me) para evitar el redirect 302
+  // que corrompe emojis UTF-8 de 4 bytes convirtiéndolos en signos de interrogación (?) en PC y móvil.
+  const params = [];
+  if (intlPhone) params.push("phone=" + encodeURIComponent(intlPhone));
+  if (hasMsg) params.push("text=" + encodeURIComponent(cleanMsg));
+  return "https://api.whatsapp.com/send?" + params.join("&");
+}
+
+function getWhatsAppTemplates(overrideTemplates) {
+  let stored = null;
+  if (overrideTemplates && typeof overrideTemplates === "object") {
+    stored = overrideTemplates;
+  } else if (typeof db !== "undefined" && db && db.config_taller && db.config_taller.wa_templates && typeof db.config_taller.wa_templates === "object") {
+    stored = db.config_taller.wa_templates;
+  } else {
+    try {
+      const rawLs = safeLocalStorageGet(WA_TEMPLATES_LS_KEY);
+      if (rawLs) {
+        const parsed = JSON.parse(rawLs);
+        if (parsed && typeof parsed === "object") stored = parsed;
+      }
+    } catch (e) {}
+  }
+  const out = {};
+  const keys = Object.keys(DEFAULT_WA_TEMPLATES);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const allowEmpty = k === "datos_pago" || k === "nota_bs";
+    if (stored && typeof stored[k] === "string" && (allowEmpty || stored[k].trim() !== "")) {
+      out[k] = stored[k];
+    } else {
+      out[k] = DEFAULT_WA_TEMPLATES[k];
+    }
+  }
+  return out;
+}
+
+function applyWaTemplatePlaceholders(templateStr, varsMap) {
+  let out = String(templateStr || "").replace(/\r\n/g, "\n");
+  const keys = Object.keys(varsMap || {});
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const val = varsMap[k] !== undefined && varsMap[k] !== null ? String(varsMap[k]) : "";
+    const token = "{" + k + "}";
+    if (out.indexOf(token) === -1) continue;
+    if (val === "") {
+      // Si la variable vacía ocupa su propia línea completa, remover la línea limpia para no dejar huecos
+      const lineRe = new RegExp("(^|\\n)[ \\t]*\\{" + k + "\\}[ \\t]*(?=\\n|$)", "g");
+      out = out.replace(lineRe, "$1");
+      out = out.split(token).join("");
+    } else {
+      out = out.split(token).join(val);
+    }
+  }
+  out = out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return out;
+}
+
+function buildWhatsAppBaseVars(order, currencyMode) {
+  const mode = getEffectiveWaCurrencyMode(currencyMode);
+  const dm = (order && order.datos_motor) || {};
+  const troquel = String((order && order.codigo_troquel) || "");
+  const motor = `${dm.tipo_pieza || "Pieza"} — ${dm.marca || ""} ${dm.modelo || ""}`.trim();
+  const vehiculo = `${dm.marca || ""} ${dm.modelo || ""}`.trim() || (dm.tipo_pieza || "Pieza");
+  const fecha = formatDateHuman(order && order.fecha_ingreso, false);
+  const clientServices = getOrderClientServices(order);
+  const itemsLines = clientServices
+    .map((s, i) => `  ${i + 1}. ${formatServiceDisplayLabel(s)}: ${formatWaLineItemPrice(s.monto, mode)}`)
+    .join("\n") || "  1. Evaluación técnica en proceso";
+  const itemsSummary = clientServices.length
+    ? clientServices.map((s) => {
+        const priceTxt = mode === "usd_bs_classic"
+          ? `$${Number(s.monto || 0).toFixed(2)}`
+          : `Bs. ${formatBsAmount((Number(s.monto) || 0) * getActiveWorkshopRate())}`;
+        return `${formatServiceDisplayLabel(s)} (${priceTxt})`;
+      }).join(", ")
+    : "Trabajo de rectificación culminado y verificado";
+
+  const totalNum = Number((order && order.monto_total) || 0);
+  const abonadoNum = Number((order && order.monto_abonado) || 0);
+  const saldoNum = Math.max(0, Number((order && order.saldo_pendiente) || 0));
+  const rate = getActiveWorkshopRate();
+  const receptionPhotos = getOrderReceptionPhotos(order);
+  const photosLine = receptionPhotos.length
+    ? `*Fotos:* ${receptionPhotos.length} foto(s) adjuntas del estado inicial.`
+    : "";
+  const clientObs = dm.observaciones ? String(dm.observaciones).trim() : "";
+  const notesLine = clientObs ? `*Notas del cliente:* ${clientObs}` : "";
+  const docStr = String((order && order.documento_cliente) || "").trim();
+  const docSuffix = docStr ? ` (${docStr})` : "";
+
+  return {
+    cliente: String((order && order.nombre_cliente) || "Cliente"),
+    documento: docStr,
+    documento_parentesis: docSuffix,
+    troquel: troquel,
+    motor: motor,
+    vehiculo: vehiculo,
+    fecha: fecha,
+    trabajos: itemsLines,
+    trabajos_linea: itemsSummary,
+    total_bs: `Bs. ${formatBsAmount(totalNum * rate)}`,
+    total_usd: `$${totalNum.toFixed(2)}`,
+    abonado_bs: `Bs. ${formatBsAmount(abonadoNum * rate)}`,
+    abonado_usd: `$${abonadoNum.toFixed(2)}`,
+    saldo_bs: `Bs. ${formatBsAmount(saldoNum * rate)}`,
+    saldo_usd: `$${saldoNum.toFixed(2)}`,
+    fotos_linea: photosLine,
+    notas_cliente: notesLine
+  };
+}
+
 let activeWaCurrencyMode = safeLocalStorageGet("RENACER_WA_CURRENCY_MODE") || "bs_divisas";
 
 function getEffectiveWaCurrencyMode(overrideMode) {
@@ -21834,9 +22067,6 @@ function formatWaLineItemPrice(usdAmount, currencyMode) {
   }
   return `*Bs. ${p.bsFormatted}*`;
 }
-
-const RENACER_WA_BS_VALIDITY_NOTE =
-  `⚠️ _Nota: El monto en Bolívares (Bs.) es válido para el día de hoy y está sujeto a cambio según la fecha en que se realice el pago. Por favor, consulte el monto actualizado antes de transferir en una fecha diferente al día de hoy._`;
 
 function formatWaAmountSummaryBlock(label, usdAmount, currencyMode, emphasize) {
   const mode = getEffectiveWaCurrencyMode(currencyMode);
@@ -21877,48 +22107,38 @@ function formatWaSubAmountInline(usdAmount, currencyMode) {
   return `Bs. ${p.bsFormatted} ($${p.usdCash.toFixed(2)})`;
 }
 
-function buildWhatsAppBudgetPlainText(order, currencyMode) {
+function buildWhatsAppBudgetPlainText(order, currencyMode, overrideTemplates) {
   const mode = getEffectiveWaCurrencyMode(currencyMode);
-  const clientServices = getOrderClientServices(order);
-  const itemsLines = clientServices
-    .map((s, i) => `  ${i + 1}. ${formatServiceDisplayLabel(s)}: ${formatWaLineItemPrice(s.monto, mode)}`)
-    .join("\n");
+  const tpls = getWhatsAppTemplates(overrideTemplates);
+  const baseVars = buildWhatsAppBaseVars(order, mode);
 
   const totalNum = Number(order.monto_total || 0);
   const abonadoNum = Number(order.monto_abonado || 0);
   const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
   const ajusteGar = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
-  const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
-  const bsOnlyFooter = mode === "bs_only"
-    ? `_Precios expresados en Bolívares (Bs.). Consulte nuestro descuento preferencial por pago en divisas (efectivo o Binance)._\n\n`
-    : "";
-  const validityBlock = saldoNum > 0.01 ? `${RENACER_WA_BS_VALIDITY_NOTE}\n\n` : "";
 
-  const totalLine = saldoNum > 0.01 && Math.abs(saldoNum - totalNum) > 0.01
-    ? `*Total:* ${mode === "usd_bs_classic" ? `$${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}` : `Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}`}\n`
-    : `${formatWaAmountSummaryBlock("Total", totalNum, mode, false)}\n`;
+  const summaryLines = [];
+  if (saldoNum > 0.01 && Math.abs(saldoNum - totalNum) > 0.01) {
+    summaryLines.push(`*Total:* ${mode === "usd_bs_classic" ? `$${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}` : `Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}`}`);
+  } else {
+    summaryLines.push(formatWaAmountSummaryBlock("Total", totalNum, mode, false));
+  }
+  if (abonadoNum > 0) summaryLines.push(`*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}`);
+  if (ajusteGar > 0) summaryLines.push(`*Ajuste por garantía:* -${formatWaSubAmountInline(ajusteGar, mode)}`);
+  if (saldoNum > 0.01) {
+    if (Math.abs(saldoNum - totalNum) > 0.01) {
+      summaryLines.push(formatWaAmountSummaryBlock("Resto pendiente", saldoNum, mode, true));
+    }
+  } else {
+    summaryLines.push(`*Pago:* 100% CANCELADA`);
+  }
 
-  const saldoBlock = saldoNum > 0.01
-    ? (Math.abs(saldoNum - totalNum) > 0.01
-        ? `${formatWaAmountSummaryBlock("Resto pendiente", saldoNum, mode, true)}\n\n`
-        : `\n`) + `${RENACER_MERCANTIL_WA_BLOCK}\n\n${validityBlock}`
-    : `*Pago:* 100% CANCELADA\n\n`;
-
-  return (
-    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `📋 *PRESUPUESTO DETALLADO*\n\n` +
-    `¡Hola *${order.nombre_cliente}*!\n\n` +
-    `*Orden:* #${order.codigo_troquel}\n` +
-    `*Pieza / Motor:* ${motor}\n\n` +
-    `*Trabajos:*\n` +
-    `${itemsLines || "  1. Evaluación técnica en proceso"}\n\n` +
-    totalLine +
-    (abonadoNum > 0 ? `*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}\n` : "") +
-    (ajusteGar > 0 ? `*Ajuste por garantía:* -${formatWaSubAmountInline(ajusteGar, mode)}\n` : "") +
-    saldoBlock +
-    bsOnlyFooter +
-    `Conserve su orden *#${order.codigo_troquel}*. ¡Gracias por confiar en Rectificadora Renacer!`
-  );
+  return applyWaTemplatePlaceholders(tpls.full_budget, Object.assign({}, baseVars, {
+    resumen_montos: summaryLines.join("\n"),
+    datos_pago: saldoNum > 0.01 ? tpls.datos_pago : "",
+    nota_bs: saldoNum > 0.01 ? tpls.nota_bs : "",
+    nota_solo_bs: mode === "bs_only" ? RENACER_WA_BS_ONLY_FOOTER : ""
+  }));
 }
 
 function getOrderReceptionPhotos(order) {
@@ -22031,7 +22251,7 @@ async function shareWhatsAppTextWithReceptionPhotos(orderId, textareaId = "wa-bu
 
   if (!photos.length) {
     const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-    if (intlPhone) window.open(`https://wa.me/${intlPhone}?text=${encodeURIComponent(textMsg)}`, "_blank", "noopener");
+    if (intlPhone) window.open(buildWhatsAppSendUrl(order.telefono_cliente, textMsg), "_blank", "noopener");
     return;
   }
 
@@ -22067,7 +22287,7 @@ async function shareWhatsAppTextWithReceptionPhotos(orderId, textareaId = "wa-bu
   await downloadAllOrderReceptionPhotos(orderId);
   const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
   if (intlPhone) {
-    window.open(`https://wa.me/${intlPhone}?text=${encodeURIComponent(textMsg)}`, "_blank", "noopener");
+    window.open(buildWhatsAppSendUrl(order.telefono_cliente, textMsg), "_blank", "noopener");
   }
   showToast("WhatsApp abierto y fotos descargadas: arrástralas al chat del cliente (en móvil se envían juntas automáticamente).", "info");
 }
@@ -22132,36 +22352,23 @@ function renderWhatsAppReceptionPhotosStripHtml(order, textareaId = "wa-budget-t
   `;
 }
 
-function buildWhatsAppTermsOnlyPlainText(order) {
-  const troquel = order.codigo_troquel;
-  const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
-  const fecha = formatDateHuman(order.fecha_ingreso, false);
-  const receptionPhotos = getOrderReceptionPhotos(order);
-  const photosLine = receptionPhotos.length
-    ? `*Fotos:* ${receptionPhotos.length} foto(s) adjuntas del estado inicial.\n`
-    : "";
-  const clientObs = order.datos_motor && order.datos_motor.observaciones ? String(order.datos_motor.observaciones).trim() : "";
-  const notesLine = clientObs ? `*Notas del cliente:* ${clientObs}\n` : "";
-  const docSuffix = order.documento_cliente ? ` (${order.documento_cliente})` : "";
+function buildWhatsAppTermsOnlyPlainText(order, overrideTemplates) {
+  const tpls = getWhatsAppTemplates(overrideTemplates);
+  const baseVars = buildWhatsAppBaseVars(order);
+  return applyWaTemplatePlaceholders(tpls.terms_only, Object.assign({}, baseVars, {
+    resumen_montos: "",
+    datos_pago: "",
+    nota_bs: "",
+    nota_solo_bs: ""
+  }));
+}
 
-  return (
-    `📥 *PIEZA RECIBIDA — EN INSPECCIÓN TÉCNICA*\n\n` +
-    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `¡Hola *${order.nombre_cliente}*${docSuffix}! Confirmamos el ingreso de su pieza para evaluación y diagnóstico:\n\n` +
-    `*Orden:* #${troquel}\n` +
-    `*Pieza / Motor:* ${motor}\n` +
-    `*Ingreso:* ${fecha}\n` +
-    photosLine +
-    notesLine +
-    `\n*TÉRMINOS Y CONDICIONES DEL SERVICIO:*\n` +
-    `1. *Aprobación o retiro:* Mínimo de 3 días para aprobar el presupuesto o retirar la pieza.\n` +
-    `2. *Custodia:* Sin responsabilidad por piezas tras 1 mes sin concretar o finalizar el servicio.\n` +
-    `3. *Retiro:* Solo con el pago del 100% cancelado.\n` +
-    `4. *Lavado y limpieza:* El presupuesto puede variar si surgen daños ocultos al desengrasar; se consulta antes de hacer extras.\n` +
-    `5. *Garantía:* 1 mes (30 días) desde la entrega sobre el trabajo realizado (no cubre recalentamiento ni mala instalación).\n\n` +
-    `*Próximo paso:* Evaluaremos las piezas y le enviaremos el presupuesto detallado para su aprobación.\n\n` +
-    `Conserve su orden *#${troquel}*. ¡Gracias por confiar en Rectificadora Renacer!`
-  );
+function syncWhatsAppLinkByIds(textareaId, linkId, rawPhone) {
+  const ta = document.getElementById(textareaId);
+  const link = document.getElementById(linkId);
+  if (!ta || !link) return;
+  const intlPhone = formatWhatsAppPhone(rawPhone);
+  link.href = intlPhone ? buildWhatsAppSendUrl(rawPhone, ta.value) : "#";
 }
 
 function openWhatsAppTermsOnlyModal(orderId) {
@@ -22170,7 +22377,9 @@ function openWhatsAppTermsOnlyModal(orderId) {
 
   const textMsg = buildWhatsAppTermsOnlyPlainText(order);
   const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-  const waUrl = intlPhone ? `https://wa.me/${intlPhone}?text=${encodeURIComponent(textMsg)}` : "#";
+  const waUrl = intlPhone ? buildWhatsAppSendUrl(order.telefono_cliente, textMsg) : "#";
+  const safePhoneAttr = escapeHtml(order.telefono_cliente || "").replace(/'/g, "");
+  const canEditTpl = canUserAccessCloudAdminModal(currentUser);
 
   openModal({
     title: `Términos y Comprobante de Recepción — Orden #${order.codigo_troquel}`,
@@ -22179,11 +22388,14 @@ function openWhatsAppTermsOnlyModal(orderId) {
     body: `
       <!-- Banner Informativo -->
       <div style="background:rgba(2,132,199,0.08); border:1.5px solid rgba(2,132,199,0.4); border-radius:12px; padding:12px 14px; margin-bottom:12px;">
-        <div style="font-size:12.5px; font-weight:900; color:#38bdf8; display:flex; align-items:center; gap:6px;">
-          <i class="fas fa-file-contract"></i> Notificación de Recepción y Políticas de Servicio (Sin Estimación de Precio)
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div style="font-size:12.5px; font-weight:900; color:#38bdf8; display:flex; align-items:center; gap:6px;">
+            <i class="fas fa-file-contract"></i> Notificación de Recepción y Políticas de Servicio (Sin Estimación de Precio)
+          </div>
+          ${canEditTpl ? `<button type="button" class="wa-edit-tpl-btn" onclick="openWhatsAppTemplatesModal({ initialTab: 'terms_only', returnOrderId: '${order.id_orden}', returnModalType: 'terms_only' })"><i class="fas fa-pen"></i> Editar Plantillas</button>` : ""}
         </div>
         <p style="font-size:12px; color:var(--text-muted); margin-top:6px; line-height:1.45;">
-          Este mensaje confirma al cliente <strong>${order.nombre_cliente}</strong> la custodia de su pieza con el <strong>Troquel #${order.codigo_troquel}</strong> y las 4 políticas del taller, <strong>sin montos ni precios</strong>. Ideal para enviar justo al recibir la pieza antes del presupuesto formal.
+          Este mensaje confirma al cliente <strong>${order.nombre_cliente}</strong> la custodia de su pieza con el <strong>Troquel #${order.codigo_troquel}</strong> y las políticas del taller, <strong>sin montos ni precios</strong>. Ideal para enviar justo al recibir la pieza antes del presupuesto formal.
         </p>
       </div>
 
@@ -22195,8 +22407,9 @@ function openWhatsAppTermsOnlyModal(orderId) {
       <textarea
         id="wa-terms-textarea"
         rows="12"
+        oninput="syncWhatsAppLinkByIds('wa-terms-textarea', 'wa-terms-send-link', '${safePhoneAttr}')"
         style="width:100%; padding:12px; border-radius:12px; border:1.5px solid var(--border-color); font-family:'JetBrains Mono',monospace; font-size:12px; line-height:1.45; background:var(--bg-input); color:var(--text-main);"
-      >${textMsg}</textarea>
+      >${escapeHtml(textMsg)}</textarea>
     `,
     footer: `
       <button type="button" class="btn btn--ghost" onclick="printOrderReceptionTicket('${order.id_orden}')" title="Imprimir Ticket Físico">
@@ -22205,7 +22418,7 @@ function openWhatsAppTermsOnlyModal(orderId) {
       <button type="button" class="btn btn--ghost" onclick="copyTextToClipboard(document.getElementById('wa-terms-textarea').value)">
         <i class="fas fa-copy"></i> Copiar Texto
       </button>
-      <a href="${waUrl}" target="_blank" rel="noopener" class="btn btn--success btn--lg" style="text-decoration:none;">
+      <a id="wa-terms-send-link" href="${waUrl}" target="_blank" rel="noopener" class="btn btn--success btn--lg" style="text-decoration:none;">
         <i class="fab fa-whatsapp"></i> Enviar Términos por WhatsApp
       </a>
     `
@@ -22214,110 +22427,83 @@ function openWhatsAppTermsOnlyModal(orderId) {
 
 let activeWaBudgetMode = "pdf_approval";
 
-function buildWhatsAppPdfApprovalMessage(order, currencyMode) {
+function buildWhatsAppPdfApprovalMessage(order, currencyMode, overrideTemplates) {
   const mode = getEffectiveWaCurrencyMode(currencyMode);
-  const troquel = order.codigo_troquel;
-  const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
+  const tpls = getWhatsAppTemplates(overrideTemplates);
+  const baseVars = buildWhatsAppBaseVars(order, mode);
   const totalNum = Number(order.monto_total || 0);
   const abonadoNum = Number(order.monto_abonado || 0);
   const restoNum = Math.max(0, Number(order.saldo_pendiente || 0));
   const hasPartialPaid = abonadoNum > 0 && restoNum > 0.01;
-  const totalBlock = hasPartialPaid
-    ? `*Total:* ${mode === "usd_bs_classic" ? `$${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}` : `Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}`}\n`
-    : `${formatWaAmountSummaryBlock("Total", totalNum, mode, false)}\n`;
-  const abonadoBlock = abonadoNum > 0
-    ? `*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}\n` +
-      (restoNum > 0.01 ? `${formatWaAmountSummaryBlock("Saldo pendiente", restoNum, mode, true)}\n` : `*Pago:* 100% CANCELADA\n`)
-    : "";
-  const bankBlock = restoNum > 0.01 || totalNum > 0
-    ? `\n${RENACER_MERCANTIL_WA_BLOCK}\n\n${RENACER_WA_BS_VALIDITY_NOTE}\n`
-    : "";
-  const bsOnlyFooter = mode === "bs_only"
-    ? `\n_Precios expresados en Bolívares (Bs.). Consulte nuestro descuento preferencial por pago en divisas (efectivo o Binance)._\n`
-    : "";
+  const summaryLines = [];
+  if (hasPartialPaid) {
+    summaryLines.push(`*Total:* ${mode === "usd_bs_classic" ? `$${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}` : `Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}`}`);
+  } else {
+    summaryLines.push(formatWaAmountSummaryBlock("Total", totalNum, mode, false));
+  }
+  if (abonadoNum > 0) {
+    summaryLines.push(`*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}`);
+    if (restoNum > 0.01) summaryLines.push(formatWaAmountSummaryBlock("Saldo pendiente", restoNum, mode, true));
+    else summaryLines.push(`*Pago:* 100% CANCELADA`);
+  }
+  const hasPayable = restoNum > 0.01 || totalNum > 0;
 
-  return (
-    `⏳ *ESPERANDO SU APROBACIÓN PARA INICIAR*\n\n` +
-    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `¡Hola *${order.nombre_cliente}*! Le enviamos en el PDF adjunto el presupuesto de su pieza:\n\n` +
-    `*Orden:* #${troquel}\n` +
-    `*Pieza / Motor:* ${motor}\n` +
-    totalBlock +
-    abonadoBlock +
-    bankBlock +
-    bsOnlyFooter +
-    `\nConfírmenos por este medio si aprueba el presupuesto para comenzar de inmediato.`
-  );
+  return applyWaTemplatePlaceholders(tpls.pdf_approval, Object.assign({}, baseVars, {
+    resumen_montos: summaryLines.join("\n"),
+    datos_pago: hasPayable ? tpls.datos_pago : "",
+    nota_bs: hasPayable ? tpls.nota_bs : "",
+    nota_solo_bs: mode === "bs_only" ? RENACER_WA_BS_ONLY_FOOTER : ""
+  }));
 }
 
-function buildWhatsAppDeliveryReadyMessage(order, currencyMode) {
+function buildWhatsAppDeliveryReadyMessage(order, currencyMode, overrideTemplates) {
   const mode = getEffectiveWaCurrencyMode(currencyMode);
-  const troquel = order.codigo_troquel;
-  const vehiculo = `${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim() || (order.datos_motor.tipo_pieza || "Pieza");
-  const clientServices = getOrderClientServices(order);
-  const itemsSummary = clientServices.length
-    ? clientServices.map((s) => {
-        const priceTxt = mode === "usd_bs_classic"
-          ? `$${Number(s.monto || 0).toFixed(2)}`
-          : `Bs. ${formatBsAmount((Number(s.monto) || 0) * getActiveWorkshopRate())}`;
-        return `${formatServiceDisplayLabel(s)} (${priceTxt})`;
-      }).join(", ")
-    : "Trabajo de rectificación culminado y verificado";
+  const tpls = getWhatsAppTemplates(overrideTemplates);
+  const baseVars = buildWhatsAppBaseVars(order, mode);
 
   const totalNum = Number(order.monto_total || 0);
   const abonadoNum = Number(order.monto_abonado || 0);
   const ajusteGar = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
   const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
-  const bsOnlyFooter = mode === "bs_only" && saldoNum > 0.01
-    ? `\n_Precios expresados en Bolívares (Bs.). Consulte nuestro descuento preferencial por pago en divisas (efectivo o Binance)._\n`
-    : "";
 
-  const totalLine = mode === "usd_bs_classic"
-    ? `*Total:* $${totalNum.toFixed(2)}\n`
-    : `*Total:* Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}\n`;
+  const summaryLines = [
+    mode === "usd_bs_classic"
+      ? `*Total:* $${totalNum.toFixed(2)}`
+      : `*Total:* Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}`
+  ];
+  if (saldoNum > 0.01) {
+    if (abonadoNum > 0) summaryLines.push(`*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}`);
+    if (ajusteGar > 0) summaryLines.push(`*Ajuste garantía:* -${formatWaSubAmountInline(ajusteGar, mode)}`);
+    summaryLines.push(formatWaAmountSummaryBlock("Saldo pendiente", saldoNum, mode, true));
+  } else {
+    summaryLines.push(`*Pago:* 100% CANCELADA`);
+  }
 
-  const paymentBlock =
-    saldoNum > 0.01
-      ? (abonadoNum > 0 ? `*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}\n` : "") +
-        (ajusteGar > 0 ? `*Ajuste garantía:* -${formatWaSubAmountInline(ajusteGar, mode)}\n` : "") +
-        `${formatWaAmountSummaryBlock("Saldo pendiente", saldoNum, mode, true)}\n\n` +
-        `${RENACER_MERCANTIL_WA_BLOCK}\n\n` +
-        `${RENACER_WA_BS_VALIDITY_NOTE}\n` +
-        bsOnlyFooter
-      : `*Pago:* 100% CANCELADA\n`;
-
-  return (
-    `✅ *SU TRABAJO ESTÁ LISTO PARA RETIRAR*\n\n` +
-    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
-    `¡Hola *${order.nombre_cliente}*! Su pieza ya pasó el control de calidad.\n\n` +
-    `*Orden:* #${troquel}\n` +
-    `*Pieza / Motor:* ${vehiculo}\n` +
-    `*Trabajo:* ${itemsSummary}\n` +
-    totalLine +
-    paymentBlock +
-    `\nIndique su orden *#${troquel}* al retirar en nuestras instalaciones. ¡Gracias por su confianza!`
-  );
+  return applyWaTemplatePlaceholders(tpls.delivery_ready, Object.assign({}, baseVars, {
+    resumen_montos: summaryLines.join("\n"),
+    datos_pago: saldoNum > 0.01 ? tpls.datos_pago : "",
+    nota_bs: saldoNum > 0.01 ? tpls.nota_bs : "",
+    nota_solo_bs: mode === "bs_only" && saldoNum > 0.01 ? RENACER_WA_BS_ONLY_FOOTER : ""
+  }));
 }
 
-function buildWhatsAppNewsMessage(order) {
-  const troquel = order.codigo_troquel;
-  const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
-  return (
-    `🔔 *HAY UNA NOVEDAD CON SU PIEZA*\n\n` +
-    `*Orden:* #${troquel}\n` +
-    `*Pieza:* ${motor}\n` +
-    `*¿Qué pasó?:* [Escriba aquí brevemente el detalle o hallazgo]\n\n` +
-    `*¿Cómo seguimos?:* [MENSAJE PERSONALIZADO EXPLICANDO EL PROCEDIMIENTO A SEGUIR].\n\n` +
-    `Cualquier cosa nos avisa por aquí con su orden *#${troquel}*. ¡Gracias por la confianza!`
-  );
+function buildWhatsAppNewsMessage(order, overrideTemplates) {
+  const tpls = getWhatsAppTemplates(overrideTemplates);
+  const baseVars = buildWhatsAppBaseVars(order);
+  return applyWaTemplatePlaceholders(tpls.novedades, Object.assign({}, baseVars, {
+    resumen_montos: "",
+    datos_pago: "",
+    nota_bs: "",
+    nota_solo_bs: ""
+  }));
 }
 
-function getWhatsAppMessageByMode(order, mode, currencyMode) {
-  if (mode === "delivery_ready") return buildWhatsAppDeliveryReadyMessage(order, currencyMode);
-  if (mode === "pdf_approval") return buildWhatsAppPdfApprovalMessage(order, currencyMode);
-  if (mode === "novedades") return buildWhatsAppNewsMessage(order);
-  if (mode === "terms_only") return buildWhatsAppTermsOnlyPlainText(order);
-  return buildWhatsAppBudgetPlainText(order, currencyMode);
+function getWhatsAppMessageByMode(order, mode, currencyMode, overrideTemplates) {
+  if (mode === "delivery_ready") return buildWhatsAppDeliveryReadyMessage(order, currencyMode, overrideTemplates);
+  if (mode === "pdf_approval") return buildWhatsAppPdfApprovalMessage(order, currencyMode, overrideTemplates);
+  if (mode === "novedades") return buildWhatsAppNewsMessage(order, overrideTemplates);
+  if (mode === "terms_only") return buildWhatsAppTermsOnlyPlainText(order, overrideTemplates);
+  return buildWhatsAppBudgetPlainText(order, currencyMode, overrideTemplates);
 }
 
 function switchWhatsAppBudgetMode(orderId, mode) {
@@ -22354,7 +22540,7 @@ function syncWhatsAppBudgetLink(rawPhone) {
   const link = document.getElementById("wa-budget-send-link");
   if (!ta || !link) return;
   const intlPhone = formatWhatsAppPhone(rawPhone);
-  link.href = intlPhone ? `https://wa.me/${intlPhone}?text=${encodeURIComponent(ta.value)}` : "#";
+  link.href = intlPhone ? buildWhatsAppSendUrl(rawPhone, ta.value) : "#";
 }
 
 function openWhatsAppBudgetTextModal(orderId, initialMode) {
@@ -22379,31 +22565,35 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
   const samplePricing = computeClientCurrencyPricing(Number(order.monto_total || 0));
 
   const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-  const waUrl = intlPhone ? `https://wa.me/${intlPhone}?text=${encodeURIComponent(textMsg)}` : "#";
+  const waUrl = intlPhone ? buildWhatsAppSendUrl(order.telefono_cliente, textMsg) : "#";
   const safePhoneAttr = escapeHtml(order.telefono_cliente || "").replace(/'/g, "");
+  const canEditTpl = canUserAccessCloudAdminModal(currentUser);
 
   openModal({
     title: `Envío al Cliente por WhatsApp — Orden #${order.codigo_troquel}`,
     icon: "fa-comment-dots",
     wide: true,
     body: `
-      <!-- Selector Rápido de Etapa / Mensaje -->
-      <div class="wa-mode-tabs">
-        <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "delivery_ready" ? "active" : ""}" data-wa-mode="delivery_ready" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'delivery_ready')">
-          <i class="fas fa-check-double"></i> Aviso Trabajo Listo (Entrega)
-        </button>
-        <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "pdf_approval" ? "active" : ""}" data-wa-mode="pdf_approval" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'pdf_approval')">
-          <i class="fas fa-file-pdf"></i> Mensaje para PDF (Esperando Aprobación)
-        </button>
-        <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "full_budget" ? "active" : ""}" data-wa-mode="full_budget" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'full_budget')">
-          <i class="fas fa-list-ul"></i> Presupuesto Detallado en Texto
-        </button>
-        <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "novedades" ? "active" : ""}" data-wa-mode="novedades" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'novedades')">
-          <i class="fas fa-bell"></i> Novedades
-        </button>
-        <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "terms_only" ? "active" : ""}" data-wa-mode="terms_only" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'terms_only')">
-          <i class="fas fa-file-contract"></i> Solo Recepción (Sin Precios)
-        </button>
+      <!-- Selector Rápido de Etapa / Mensaje + Botón Editar Plantillas (v53.6) -->
+      <div class="wa-mode-header-row">
+        <div class="wa-mode-tabs">
+          <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "delivery_ready" ? "active" : ""}" data-wa-mode="delivery_ready" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'delivery_ready')">
+            <i class="fas fa-check-double"></i> Aviso Trabajo Listo (Entrega)
+          </button>
+          <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "pdf_approval" ? "active" : ""}" data-wa-mode="pdf_approval" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'pdf_approval')">
+            <i class="fas fa-file-pdf"></i> Mensaje para PDF (Esperando Aprobación)
+          </button>
+          <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "full_budget" ? "active" : ""}" data-wa-mode="full_budget" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'full_budget')">
+            <i class="fas fa-list-ul"></i> Presupuesto Detallado en Texto
+          </button>
+          <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "novedades" ? "active" : ""}" data-wa-mode="novedades" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'novedades')">
+            <i class="fas fa-bell"></i> Novedades
+          </button>
+          <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "terms_only" ? "active" : ""}" data-wa-mode="terms_only" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'terms_only')">
+            <i class="fas fa-file-contract"></i> Solo Recepción (Sin Precios)
+          </button>
+        </div>
+        ${canEditTpl ? `<button type="button" class="wa-edit-tpl-btn" onclick="openWhatsAppTemplatesModal({ initialTab: activeWaBudgetMode, returnOrderId: '${order.id_orden}', returnModalType: 'budget' })" title="Personalizar los textos predeterminados de todas las plantillas de WhatsApp"><i class="fas fa-pen"></i> Editar Plantillas</button>` : ""}
       </div>
 
       <!-- Selector de Moneda al Cliente (v53.5: Protege Tasa Taller vs BCV + Descuento Divisas) -->
@@ -22419,7 +22609,7 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
           <button type="button" class="wa-currency-pill ${curMode === "bs_bcv_usd" ? "active" : ""}" data-wa-currency="bs_bcv_usd" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'bs_bcv_usd')" title="Muestra el monto en Bs., su equivalente BCV ($) y destaca el precio en efectivo USD como descuento">
             <i class="fas fa-dollar-sign"></i> Bs. + BCV ($) + Desc. Divisas
           </button>
-          <button type="button" class="wa-currency-pill ${curMode === "bs_only" ? "active" : ""}" data-wa-currency="bs_only" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'bs_only')" title="Ideal para empresas y clientes corporativos: expresa todo exclusivamente en Bolívares sin mostrar $ ni €">
+          <button type="button" class="wa-currency-pill ${curMode === "bs_only" ? "active" : ""}" data-wa-currency="bs_only" title="Ideal para empresas y clientes corporativos: expresa todo exclusivamente en Bolívares sin mostrar $ ni €" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'bs_only')">
             <i class="fas fa-building"></i> Solo Bs. (Empresas)
           </button>
           <button type="button" class="wa-currency-pill ${curMode === "usd_bs_classic" ? "active" : ""}" data-wa-currency="usd_bs_classic" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'usd_bs_classic')" title="Formato clásico: muestra $ y (Bs.) sin desglose BCV">
@@ -22449,7 +22639,7 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
         rows="13"
         oninput="syncWhatsAppBudgetLink('${safePhoneAttr}')"
         style="width:100%; padding:12px; border-radius:12px; border:1.5px solid var(--border-color); font-family:'JetBrains Mono',monospace; font-size:12px; line-height:1.45; background:var(--bg-input); color:var(--text-main);"
-      >${textMsg}</textarea>
+      >${escapeHtml(textMsg)}</textarea>
     `,
     footer: `
       <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Generar PDF / Hoja de Orden y Presupuesto">
@@ -22466,6 +22656,350 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
       </a>
     `
   });
+}
+
+/* ============================================================================
+   v53.6: EDITOR EDITABLE DE PLANTILLAS DE WHATSAPP (CON VISTA PREVIA EN VIVO)
+   ============================================================================ */
+let waTplEditorDraft = null;
+let waTplEditorActiveTab = "full_budget";
+let waTplEditorContext = { returnOrderId: null, returnModalType: null };
+let waTplLastFocusedTextareaId = "wa-tpl-editor-textarea";
+
+const WA_TEMPLATE_TABS_META = [
+  {
+    key: "full_budget",
+    label: "1. Presupuesto",
+    title: "Plantilla: Presupuesto Detallado en Texto",
+    icon: "fa-list-ul",
+    vars: ["{cliente}", "{troquel}", "{motor}", "{trabajos}", "{resumen_montos}", "{total_bs}", "{total_usd}", "{saldo_bs}", "{saldo_usd}", "{datos_pago}", "{nota_bs}", "{nota_solo_bs}"]
+  },
+  {
+    key: "pdf_approval",
+    label: "2. Aprobación PDF",
+    title: "Plantilla: Mensaje para PDF (Esperando Aprobación)",
+    icon: "fa-file-pdf",
+    vars: ["{cliente}", "{troquel}", "{motor}", "{resumen_montos}", "{total_bs}", "{total_usd}", "{saldo_bs}", "{saldo_usd}", "{datos_pago}", "{nota_bs}", "{nota_solo_bs}"]
+  },
+  {
+    key: "delivery_ready",
+    label: "3. Trabajo Listo",
+    title: "Plantilla: Aviso Trabajo Listo para Retirar (Entrega)",
+    icon: "fa-check-double",
+    vars: ["{cliente}", "{troquel}", "{vehiculo}", "{motor}", "{trabajos_linea}", "{resumen_montos}", "{saldo_bs}", "{saldo_usd}", "{datos_pago}", "{nota_bs}", "{nota_solo_bs}"]
+  },
+  {
+    key: "terms_only",
+    label: "4. Recepción",
+    title: "Plantilla: Solo Recepción y Términos (Sin Precios)",
+    icon: "fa-file-contract",
+    vars: ["{cliente}", "{documento_parentesis}", "{documento}", "{troquel}", "{motor}", "{fecha}", "{fotos_linea}", "{notas_cliente}"]
+  },
+  {
+    key: "novedades",
+    label: "5. Novedades",
+    title: "Plantilla: Novedades / Hallazgo Técnico",
+    icon: "fa-bell",
+    vars: ["{cliente}", "{troquel}", "{motor}", "{vehiculo}", "{fecha}"]
+  },
+  {
+    key: "bloques_globales",
+    label: "6. Pago y Nota Bs.",
+    title: "Bloques Compartidos: Datos Bancarios y Nota de Vigencia en Bolívares",
+    icon: "fa-university",
+    vars: []
+  }
+];
+
+function getWaTemplateSampleOrder() {
+  const ordList = (typeof db !== "undefined" && db && Array.isArray(db.ordenes)) ? db.ordenes : [];
+  if (waTplEditorContext && waTplEditorContext.returnOrderId) {
+    const exact = ordList.find((o) => o && o.id_orden === waTplEditorContext.returnOrderId);
+    if (exact) return exact;
+  }
+  const active = ordList.find((o) => o && o.estado_actual !== "anulado" && Number(o.monto_total || 0) > 0);
+  if (active) return active;
+  if (ordList.length && ordList[0]) return ordList[0];
+  return {
+    id_orden: "ORD-PREVIEW",
+    codigo_troquel: "1605",
+    nombre_cliente: "Juan Pérez",
+    documento_cliente: "V-12345678",
+    telefono_cliente: "0414-1234567",
+    fecha_ingreso: new Date().toISOString(),
+    datos_motor: {
+      tipo_pieza: "Cámara / Culata",
+      marca: "CHEVROLET",
+      modelo: "AVEO",
+      observaciones: "Trae válvulas y resortes en bolsa"
+    },
+    servicios_cotizados: [
+      { nombre: "Cepillada / Aplanado de Superficie", monto: 25, es_extra: false },
+      { nombre: "Prueba Hidrostática", monto: 15, es_extra: false }
+    ],
+    monto_total: 40,
+    monto_abonado: 0,
+    saldo_pendiente: 40,
+    garantia_ajuste_cliente_usd: 0,
+    galeria_fotos_pieza: [],
+    galeria_fotos_repuestos: []
+  };
+}
+
+function captureWaTemplateEditorInputs() {
+  if (!waTplEditorDraft) return;
+  if (waTplEditorActiveTab === "bloques_globales") {
+    const taPay = document.getElementById("wa-tpl-datos-pago");
+    const taNote = document.getElementById("wa-tpl-nota-bs");
+    if (taPay) waTplEditorDraft.datos_pago = taPay.value;
+    if (taNote) waTplEditorDraft.nota_bs = taNote.value;
+  } else {
+    const ta = document.getElementById("wa-tpl-editor-textarea");
+    if (ta) waTplEditorDraft[waTplEditorActiveTab] = ta.value;
+  }
+}
+
+function renderWaTemplateEditorLivePreviewText() {
+  if (!waTplEditorDraft) return "";
+  const sampleOrder = getWaTemplateSampleOrder();
+  const previewMode = waTplEditorActiveTab === "bloques_globales" ? "full_budget" : waTplEditorActiveTab;
+  const curMode = getEffectiveWaCurrencyMode(activeWaCurrencyMode);
+  return getWhatsAppMessageByMode(sampleOrder, previewMode, curMode, waTplEditorDraft);
+}
+
+function renderWaTemplateEditorBodyContent() {
+  const meta = WA_TEMPLATE_TABS_META.find((t) => t.key === waTplEditorActiveTab) || WA_TEMPLATE_TABS_META[0];
+  const sampleOrder = getWaTemplateSampleOrder();
+  const previewTxt = renderWaTemplateEditorLivePreviewText();
+
+  if (waTplEditorActiveTab === "bloques_globales") {
+    waTplLastFocusedTextareaId = "wa-tpl-datos-pago";
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+        <strong style="font-size:13px; color:var(--text-main);"><i class="fas fa-university" style="color:#38bdf8;"></i> ${meta.title}</strong>
+        <button type="button" class="btn btn--ghost btn--xs" onclick="resetSingleWaTemplateDraft()">
+          <i class="fas fa-rotate-left"></i> Restaurar estos 2 bloques
+        </button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div>
+          <label for="wa-tpl-datos-pago" style="display:block; font-size:12px; font-weight:800; color:var(--text-main); margin-bottom:4px;">
+            Bloque <code>{datos_pago}</code> — Datos Bancarios / Pago Móvil (se inserta automáticamente cuando hay saldo pendiente):
+          </label>
+          <textarea
+            id="wa-tpl-datos-pago"
+            class="wa-tpl-textarea"
+            style="min-height:105px;"
+            onfocus="waTplLastFocusedTextareaId='wa-tpl-datos-pago'"
+            oninput="handleWaTemplateEditorInput()"
+          >${escapeHtml(waTplEditorDraft.datos_pago)}</textarea>
+        </div>
+        <div>
+          <label for="wa-tpl-nota-bs" style="display:block; font-size:12px; font-weight:800; color:var(--text-main); margin-bottom:4px;">
+            Bloque <code>{nota_bs}</code> — Nota de Vigencia del Monto en Bolívares (se inserta automáticamente cuando hay saldo pendiente):
+          </label>
+          <textarea
+            id="wa-tpl-nota-bs"
+            class="wa-tpl-textarea"
+            style="min-height:95px;"
+            onfocus="waTplLastFocusedTextareaId='wa-tpl-nota-bs'"
+            oninput="handleWaTemplateEditorInput()"
+          >${escapeHtml(waTplEditorDraft.nota_bs)}</textarea>
+        </div>
+      </div>
+
+      <div class="wa-tpl-preview-card">
+        <div class="wa-tpl-preview-card__head">
+          <span><i class="fab fa-whatsapp"></i> Vista Previa en Vivo (aplicado a Presupuesto · Orden #${escapeHtml(sampleOrder.codigo_troquel)})</span>
+          <span style="font-weight:700; opacity:0.85;">Actualización automática</span>
+        </div>
+        <pre id="wa-tpl-live-preview" class="wa-tpl-preview-card__body">${escapeHtml(previewTxt)}</pre>
+      </div>
+    `;
+  }
+
+  waTplLastFocusedTextareaId = "wa-tpl-editor-textarea";
+  const chipsHtml = meta.vars
+    .map((v) => `<button type="button" class="wa-tpl-var-chip" onclick="insertWaTemplateVar('${v}')" title="Clic para insertar ${v} en el texto">${v}</button>`)
+    .join("");
+
+  return `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+      <strong style="font-size:13px; color:var(--text-main);"><i class="fas ${meta.icon}" style="color:#22c55e;"></i> ${meta.title}</strong>
+      <button type="button" class="btn btn--ghost btn--xs" onclick="resetSingleWaTemplateDraft()">
+        <i class="fas fa-rotate-left"></i> Restaurar esta plantilla
+      </button>
+    </div>
+
+    <div class="wa-tpl-vars-bar">
+      <span class="wa-tpl-vars-label"><i class="fas fa-code"></i> Insertar variable:</span>
+      ${chipsHtml}
+    </div>
+
+    <textarea
+      id="wa-tpl-editor-textarea"
+      class="wa-tpl-textarea"
+      onfocus="waTplLastFocusedTextareaId='wa-tpl-editor-textarea'"
+      oninput="handleWaTemplateEditorInput()"
+    >${escapeHtml(waTplEditorDraft[waTplEditorActiveTab] || "")}</textarea>
+
+    <div class="wa-tpl-preview-card">
+      <div class="wa-tpl-preview-card__head">
+        <span><i class="fab fa-whatsapp"></i> Vista Previa en Vivo (Orden #${escapeHtml(sampleOrder.codigo_troquel)} — ${escapeHtml(sampleOrder.nombre_cliente)})</span>
+        <span style="font-weight:700; opacity:0.85;">Así lo verá el cliente</span>
+      </div>
+      <pre id="wa-tpl-live-preview" class="wa-tpl-preview-card__body">${escapeHtml(previewTxt)}</pre>
+    </div>
+  `;
+}
+
+function switchWaTemplateEditorTab(tabKey) {
+  captureWaTemplateEditorInputs();
+  waTplEditorActiveTab = tabKey || "full_budget";
+  document.querySelectorAll(".wa-tpl-tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-wa-tpl-tab") === waTplEditorActiveTab);
+  });
+  const bodyArea = document.getElementById("wa-tpl-editor-tab-body");
+  if (bodyArea) {
+    bodyArea.innerHTML = renderWaTemplateEditorBodyContent();
+  }
+}
+
+function handleWaTemplateEditorInput() {
+  captureWaTemplateEditorInputs();
+  const prev = document.getElementById("wa-tpl-live-preview");
+  if (prev) {
+    prev.textContent = renderWaTemplateEditorLivePreviewText();
+  }
+}
+
+function insertWaTemplateVar(varToken) {
+  const ta = document.getElementById(waTplLastFocusedTextareaId) || document.getElementById("wa-tpl-editor-textarea");
+  if (!ta) return;
+  const start = typeof ta.selectionStart === "number" ? ta.selectionStart : ta.value.length;
+  const end = typeof ta.selectionEnd === "number" ? ta.selectionEnd : ta.value.length;
+  const val = ta.value;
+  ta.value = val.slice(0, start) + varToken + val.slice(end);
+  ta.focus();
+  try {
+    ta.setSelectionRange(start + varToken.length, start + varToken.length);
+  } catch (e) {}
+  handleWaTemplateEditorInput();
+}
+
+function resetSingleWaTemplateDraft() {
+  if (!waTplEditorDraft) return;
+  if (waTplEditorActiveTab === "bloques_globales") {
+    waTplEditorDraft.datos_pago = DEFAULT_WA_TEMPLATES.datos_pago;
+    waTplEditorDraft.nota_bs = DEFAULT_WA_TEMPLATES.nota_bs;
+  } else if (DEFAULT_WA_TEMPLATES[waTplEditorActiveTab] !== undefined) {
+    waTplEditorDraft[waTplEditorActiveTab] = DEFAULT_WA_TEMPLATES[waTplEditorActiveTab];
+  }
+  const bodyArea = document.getElementById("wa-tpl-editor-tab-body");
+  if (bodyArea) bodyArea.innerHTML = renderWaTemplateEditorBodyContent();
+  showToast("Plantilla restaurada al texto oficial (pulsa Guardar para aplicar).", "info");
+}
+
+function resetAllWaTemplatesDraft() {
+  waTplEditorDraft = Object.assign({}, DEFAULT_WA_TEMPLATES);
+  const bodyArea = document.getElementById("wa-tpl-editor-tab-body");
+  if (bodyArea) bodyArea.innerHTML = renderWaTemplateEditorBodyContent();
+  showToast("Todas las plantillas restauradas al formato oficial (pulsa Guardar para aplicar).", "info");
+}
+
+function openWhatsAppTemplatesModal(options) {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia / Administración puede editar las plantillas globales de WhatsApp.", "warning");
+    return;
+  }
+  const opts = options && typeof options === "object" ? options : {};
+  const validKeys = WA_TEMPLATE_TABS_META.map((t) => t.key);
+  waTplEditorActiveTab = validKeys.indexOf(opts.initialTab) !== -1 ? opts.initialTab : "full_budget";
+  waTplEditorContext = {
+    returnOrderId: opts.returnOrderId || null,
+    returnModalType: opts.returnModalType || null
+  };
+  waTplEditorDraft = Object.assign({}, getWhatsAppTemplates());
+
+  const tabsHtml = WA_TEMPLATE_TABS_META
+    .map((t) => `
+      <button type="button" class="cust-tab-btn wa-tpl-tab-btn ${waTplEditorActiveTab === t.key ? "active" : ""}" data-wa-tpl-tab="${t.key}" onclick="switchWaTemplateEditorTab('${t.key}')">
+        <i class="fas ${t.icon}"></i> ${t.label}
+      </button>
+    `)
+    .join("");
+
+  openModal({
+    title: "Personalizar Plantillas de WhatsApp (Mensajes Automáticos)",
+    icon: "fa-comment-dots",
+    wide: true,
+    body: `
+      <div class="wa-tpl-guide-box">
+        <div><strong><i class="fab fa-whatsapp" style="color:#22c55e;"></i> Edición libre al 100% (se guarda en la nube y aplica a todas las órdenes):</strong></div>
+        <div style="margin-top:4px;">
+          • Los códigos entre llaves como <code>{cliente}</code>, <code>{troquel}</code> o <code>{resumen_montos}</code> se reemplazan solos con los datos de cada orden (no alteres su nombre interno; toca cualquier etiqueta para insertarla).<br/>
+          • Usa <code>*asteriscos*</code> para <strong>negrita</strong> y <code>_guiones bajos_</code> para <em>cursiva</em>. Todo el resto del texto y los emojis puedes editarlos a tu gusto.
+        </div>
+      </div>
+
+      <div class="cust-tabs-nav">${tabsHtml}</div>
+
+      <div id="wa-tpl-editor-tab-body">
+        ${renderWaTemplateEditorBodyContent()}
+      </div>
+    `,
+    footer: `
+      <button type="button" class="btn btn--ghost btn--sm" onclick="resetAllWaTemplatesDraft()" title="Restaurar todas las plantillas al texto oficial">
+        <i class="fas fa-rotate-left"></i> Restaurar Todas
+      </button>
+      <div style="display:flex; gap:8px; margin-left:auto;">
+        <button type="button" class="btn btn--ghost" onclick="cancelWhatsAppTemplatesModal()">Cancelar</button>
+        <button type="button" class="btn btn--success" onclick="saveWhatsAppTemplatesModal()">
+          <i class="fas fa-save"></i> Guardar Plantillas
+        </button>
+      </div>
+    `
+  });
+}
+
+function cancelWhatsAppTemplatesModal() {
+  const ctx = waTplEditorContext || {};
+  waTplEditorDraft = null;
+  closeModal();
+  if (ctx.returnOrderId) {
+    if (ctx.returnModalType === "terms_only") openWhatsAppTermsOnlyModal(ctx.returnOrderId);
+    else openWhatsAppBudgetTextModal(ctx.returnOrderId, activeWaBudgetMode);
+  }
+}
+
+function saveWhatsAppTemplatesModal() {
+  captureWaTemplateEditorInputs();
+  if (!waTplEditorDraft) return;
+  if (!db.config_taller || typeof db.config_taller !== "object") db.config_taller = {};
+  const cleaned = {};
+  const keys = Object.keys(DEFAULT_WA_TEMPLATES);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const allowEmpty = k === "datos_pago" || k === "nota_bs";
+    const v = typeof waTplEditorDraft[k] === "string" ? waTplEditorDraft[k] : DEFAULT_WA_TEMPLATES[k];
+    cleaned[k] = allowEmpty || v.trim() !== "" ? v : DEFAULT_WA_TEMPLATES[k];
+  }
+  db.config_taller.wa_templates = cleaned;
+  db.config_taller.wa_templates_updated_at = Date.now();
+  safeLocalStorageSet(WA_TEMPLATES_LS_KEY, JSON.stringify(cleaned));
+
+  saveDatabase("Plantillas de WhatsApp personalizadas");
+  flushCloudPush(true, { reason: "Plantillas WhatsApp actualizadas", actorRole: currentUser ? currentUser.rol : null });
+
+  const ctx = waTplEditorContext || {};
+  waTplEditorDraft = null;
+  closeModal();
+  showToast("Plantillas de WhatsApp guardadas y sincronizadas con la nube.", "success");
+
+  if (ctx.returnOrderId) {
+    if (ctx.returnModalType === "terms_only") openWhatsAppTermsOnlyModal(ctx.returnOrderId);
+    else openWhatsAppBudgetTextModal(ctx.returnOrderId, activeWaBudgetMode);
+  }
 }
 
 /* ============================================================================
@@ -23531,7 +24065,7 @@ function sendClientStatementWhatsApp(clientId) {
 
   const intlPhone = formatWhatsAppPhone(client.telefono);
   if (intlPhone) {
-    window.open(`https://wa.me/${intlPhone}?text=${encodeURIComponent(msg)}`, "_blank");
+    window.open(buildWhatsAppSendUrl(client.telefono, msg), "_blank", "noopener");
   } else {
     showToast("El cliente no tiene un teléfono válido registrado.", "error");
   }
@@ -28042,7 +28576,7 @@ function openWorkerProfileModal(techId) {
   const advInfoProfile = getPendingUserAdvances(techId);
   const netUnpaidDone = Math.max(0, Number((unpaidDone - advInfoProfile.total).toFixed(2)));
   const cleanTechPhone = String(tech.telefono || "").replace(/\D/g, "");
-  const techWaUrl = cleanTechPhone ? `https://wa.me/${cleanTechPhone.startsWith("58") ? cleanTechPhone : "58" + cleanTechPhone.replace(/^0/, "")}` : "";
+  const techWaUrl = cleanTechPhone ? buildWhatsAppSendUrl(tech.telefono, "") : "";
 
   openModal({
     title: isExt
@@ -32518,7 +33052,7 @@ function renderClientsDirectoryScreen() {
         .map((c) => {
           const searchBlob = `${c.nombre_completo} ${c.nombre_cliente || ""} ${c.documento_identidad} ${c.telefono} ${c.direccion || ""}`.toLowerCase();
           const cleanPhone = (c.telefono || "").replace(/\D/g, "");
-          const waUrl = cleanPhone ? `https://wa.me/${cleanPhone.startsWith("58") ? cleanPhone : "58" + cleanPhone.replace(/^0/, "")}` : "#";
+          const waUrl = cleanPhone ? buildWhatsAppSendUrl(c.telefono, "") : "#";
 
           return `
             <tr class="client-table-row" data-search="${searchBlob}">
@@ -32586,7 +33120,7 @@ function renderClientsDirectoryScreen() {
         .map((c) => {
           const searchBlob = `${c.nombre_completo} ${c.nombre_cliente || ""} ${c.documento_identidad} ${c.telefono} ${c.direccion || ""}`.toLowerCase();
           const cleanPhone = (c.telefono || "").replace(/\D/g, "");
-          const waUrl = cleanPhone ? `https://wa.me/${cleanPhone.startsWith("58") ? cleanPhone : "58" + cleanPhone.replace(/^0/, "")}` : "#";
+          const waUrl = cleanPhone ? buildWhatsAppSendUrl(c.telefono, "") : "#";
 
           return `
             <div class="client-mobile-card client-mobile-card-item" data-search="${searchBlob}">
@@ -35833,9 +36367,14 @@ function markLunchReturnPrompt(asistId) {
 /* ============================================================================
    PLANILLA / HOJA DE SERVICIO Y PRESUPUESTO PDF (ACTUALIZABLE A FACTURA FÍSICA)
    + ARCHIVO AUTOMÁTICO EN GOOGLE DRIVE Y EXPORTACIÓN POR RANGO DE FECHAS
-   v53.5: Nota de Entrega expresada 100% EXCLUSIVAMENTE en Bolívares (Bs.)
+   v53.6: Por defecto 100% en Bolívares (Bs.), con selector interactivo (.no-print)
+          para cambiar opcionalmente a Solo USD ($), Bs. + BCV (€) o Bs. + BCV ($)
    ============================================================================ */
-function buildOrderPrintableBodySection(order) {
+function buildOrderPrintableBodySection(order, pdfMode) {
+  const activeMode =
+    pdfMode === "usd_only" || pdfMode === "bs_bcv_eur" || pdfMode === "bs_bcv_usd" || pdfMode === "bs_only"
+      ? pdfMode
+      : "bs_only";
   const clientServices = getOrderClientServices(order);
   const repuestos = Array.isArray(order.items_repuestos) ? order.items_repuestos : [];
   const docCfg = (db.config && db.config.doc_template) || {};
@@ -35850,7 +36389,13 @@ function buildOrderPrintableBodySection(order) {
   const companySub = docCfg.subtitulo || "Especialistas en Rectificación de Motores, Cámaras, Cigüeñales y Bloques · Maracaibo, Zulia";
   const companyRif = docCfg.rif ? ` · RIF: ${escapeHtml(docCfg.rif)}` : "";
   const rateInternal = getActiveWorkshopRate();
-  const fmtBsCell = (usdVal) => `Bs. ${formatBsAmount((Number(usdVal) || 0) * rateInternal)}`;
+  const isUsdOnly = activeMode === "usd_only";
+  const fmtMoneyCell = (usdVal) => {
+    const v = Number(usdVal) || 0;
+    return isUsdOnly ? `$${v.toFixed(2)}` : `Bs. ${formatBsAmount(v * rateInternal)}`;
+  };
+  const colUnitHeader = isUsdOnly ? "P. Unit ($ USD)" : "P. Unit (Bs.)";
+  const colTotalHeader = isUsdOnly ? "Total ($ USD)" : "Total (Bs.)";
   const totalPricing = computeClientCurrencyPricing(Number(order.monto_total) || 0);
 
   let itemsHtml = "";
@@ -35866,8 +36411,8 @@ function buildOrderPrintableBodySection(order) {
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${counter++}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px;"><strong>${escapeHtml(s.descripcion)}</strong>${qty > 1 ? ` <span style="font-size:11px; color:#475569;">(${qty}${unitDesc})</span>` : ""}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${qty}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; white-space:nowrap;">${fmtBsCell(unitVal)}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800; white-space:nowrap;">${fmtBsCell(totalVal)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; white-space:nowrap;">${fmtMoneyCell(unitVal)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800; white-space:nowrap;">${fmtMoneyCell(totalVal)}</td>
       </tr>
     `;
   });
@@ -35879,16 +36424,62 @@ function buildOrderPrintableBodySection(order) {
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${counter++}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px;"><strong>${escapeHtml(r.nombre)}</strong> (Repuesto)</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${r.cantidad}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; white-space:nowrap;">${fmtBsCell(r.precio_unitario)}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800; white-space:nowrap;">${fmtBsCell(sub)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; white-space:nowrap;">${fmtMoneyCell(r.precio_unitario)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800; white-space:nowrap;">${fmtMoneyCell(sub)}</td>
       </tr>
     `;
   });
 
   const totalLabel = docCfg.modo_factura_activa ? "Total Factura:" : "Total:";
+  const primaryTotalText = isUsdOnly ? `$${totalPricing.usdCash.toFixed(2)}` : `Bs. ${totalPricing.bsFormatted}`;
+
+  let extraTotalRowsHtml = "";
+  let legalNoteText = "Montos expresados en Bolívares (Bs.). Válido para la fecha de emisión; sujeto a actualización según el día en que se realice el pago.";
+
+  if (activeMode === "usd_only") {
+    legalNoteText = "Montos expresados en Dólares (USD).";
+  } else if (activeMode === "bs_bcv_eur") {
+    if (totalPricing.hasSpreadEur) {
+      extraTotalRowsHtml += `
+        <tr class="pdf-ref-row">
+          <td style="padding:5px 8px; font-size:12px; color:#475569;">Ref. en Bs. (tasa BCV €):</td>
+          <td style="padding:5px 8px; text-align:right; font-size:12.5px; font-weight:700; color:#334155; white-space:nowrap;">€${totalPricing.bcvEurEquiv.toFixed(2)}</td>
+        </tr>
+      `;
+    }
+    const discLabelEur = totalPricing.hasSpreadEur
+      ? `Divisas (USD / Binance — ${totalPricing.savingsEurPct}% desc.):`
+      : "Pago en divisas (efectivo USD / Binance):";
+    extraTotalRowsHtml += `
+      <tr class="pdf-discount-row">
+        <td style="padding:6px 8px; font-size:12.5px; font-weight:800; color:#15803d;">${discLabelEur}</td>
+        <td style="padding:6px 8px; text-align:right; font-size:15px; font-weight:900; color:#15803d; white-space:nowrap;">$${totalPricing.usdCash.toFixed(2)}</td>
+      </tr>
+    `;
+    legalNoteText = "El monto en Bolívares (Bs.) es válido para la fecha de emisión y está sujeto a actualización según el día en que se realice el pago. Descuento aplicable pagando en divisas (efectivo USD o Binance).";
+  } else if (activeMode === "bs_bcv_usd") {
+    if (totalPricing.hasSpreadUsd) {
+      extraTotalRowsHtml += `
+        <tr class="pdf-ref-row">
+          <td style="padding:5px 8px; font-size:12px; color:#475569;">Ref. en Bs. (tasa BCV $):</td>
+          <td style="padding:5px 8px; text-align:right; font-size:12.5px; font-weight:700; color:#334155; white-space:nowrap;">$${totalPricing.bcvUsdEquiv.toFixed(2)}</td>
+        </tr>
+      `;
+    }
+    const discLabelUsd = totalPricing.hasSpreadUsd
+      ? `Divisas (USD / Binance — ${totalPricing.savingsUsdPct}% desc.):`
+      : "Pago en divisas (efectivo USD / Binance):";
+    extraTotalRowsHtml += `
+      <tr class="pdf-discount-row">
+        <td style="padding:6px 8px; font-size:12.5px; font-weight:800; color:#15803d;">${discLabelUsd}</td>
+        <td style="padding:6px 8px; text-align:right; font-size:15px; font-weight:900; color:#15803d; white-space:nowrap;">$${totalPricing.usdCash.toFixed(2)}</td>
+      </tr>
+    `;
+    legalNoteText = "El monto en Bolívares (Bs.) es válido para la fecha de emisión y está sujeto a actualización según el día en que se realice el pago. Descuento aplicable pagando en divisas (efectivo USD o Binance).";
+  }
 
   return `
-    <div class="order-pdf-sheet" data-currency-mode="bs_only">
+    <div class="order-pdf-sheet" data-currency-mode="${activeMode}">
       <div class="header-box">
         <div>
           <div class="title-company">${escapeHtml(companyName)}</div>
@@ -35931,8 +36522,8 @@ function buildOrderPrintableBodySection(order) {
             <th style="width:42px;">#</th>
             <th style="text-align:left;">Descripción del Trabajo / Repuesto</th>
             <th style="width:66px;">Cant.</th>
-            <th style="width:128px; text-align:right;">P. Unit (Bs.)</th>
-            <th style="width:128px; text-align:right;">Total (Bs.)</th>
+            <th style="width:128px; text-align:right;">${colUnitHeader}</th>
+            <th style="width:128px; text-align:right;">${colTotalHeader}</th>
           </tr>
         </thead>
         <tbody>
@@ -35943,11 +36534,12 @@ function buildOrderPrintableBodySection(order) {
       <table class="totals-table">
         <tr style="border-top:2px solid #0f1638; border-bottom:2px solid #0f1638;">
           <td style="padding:7px 8px; font-weight:800; font-size:14px; color:#0f1638;">${totalLabel}</td>
-          <td style="padding:7px 8px; text-align:right; font-weight:900; font-size:17px; color:#0f1638; white-space:nowrap;">Bs. ${totalPricing.bsFormatted}</td>
+          <td style="padding:7px 8px; text-align:right; font-weight:900; font-size:17px; color:#0f1638; white-space:nowrap;">${primaryTotalText}</td>
         </tr>
+        ${extraTotalRowsHtml}
       </table>
       <div class="currency-legal-note">
-        Montos expresados en Bolívares (Bs.). Válido para la fecha de emisión; sujeto a actualización según el día en que se realice el pago.
+        ${legalNoteText}
       </div>
 
       <div class="notes-pdf-stack">
@@ -35993,7 +36585,9 @@ const ORDER_PDF_SHARED_CSS = `
   .info-card h4 { margin: 0 0 6px 0; font-size: 12px; color: #0f1638; text-transform: uppercase; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
   th { background: #0f1638; color: #ffffff; padding: 8px 10px; font-size: 11px; text-transform: uppercase; }
-  .totals-table { width: 310px; margin-left: auto; margin-bottom: 10px; }
+  .totals-table { width: 340px; margin-left: auto; margin-bottom: 10px; }
+  .pdf-ref-row { background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+  .pdf-discount-row { background: #f0fdf4; border-bottom: 2px solid #16a34a; }
   .currency-legal-note { text-align: right; font-size: 11px; color: #475569; font-style: italic; margin: -2px 0 14px 0; }
   .notes-pdf-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
   .notes-pdf-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #0f1638; border-radius: 8px; padding: 8px 12px; }
@@ -36004,7 +36598,13 @@ const ORDER_PDF_SHARED_CSS = `
   .policies-box { background: #fffbeb; border: 1px dashed #d97706; border-radius: 8px; padding: 10px 14px; font-size: 11px; margin-bottom: 28px; }
   .signatures-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; margin-top: 56px; text-align: center; }
   .sig-line { border-top: 1px solid #475569; padding-top: 6px; font-size: 11.5px; font-weight: bold; }
-  .action-bar { margin-top: 24px; padding: 14px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 10px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .pdf-currency-bar { margin-top: 20px; padding: 12px 14px; background: #eff6ff; border: 1.5px solid #93c5fd; border-radius: 10px; display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  .pdf-currency-bar__title { font-size: 12px; font-weight: 800; color: #0f1638; text-align: center; }
+  .pdf-currency-bar__pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .pdf-curr-btn { padding: 7px 12px; font-size: 12px; font-weight: 700; border-radius: 8px; border: 1.5px solid #cbd5e1; background: #ffffff; color: #1e293b; cursor: pointer; }
+  .pdf-curr-btn:hover { border-color: #0f1638; }
+  .pdf-curr-btn.active { background: #0f1638; color: #fde047; border-color: #0f1638; }
+  .action-bar { margin-top: 12px; padding: 14px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 10px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
   .action-btn { padding: 10px 16px; font-size: 13px; font-weight: bold; border: none; border-radius: 8px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
   .page-break { page-break-after: always; break-after: page; }
   @media print { body { margin: 0; } .no-print { display: none !important; } }
@@ -36015,11 +36615,41 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
   const safeClientTitle = String(order.nombre_cliente || "CLIENTE").toUpperCase().replace(/[^A-Z0-9ÁÉÍÓÚÑ ]/gi, "").trim();
   const waApprovalMsg = buildWhatsAppPdfApprovalMessage(order);
   const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-  const waApprovalUrl = intlPhone ? `https://wa.me/${intlPhone}?text=${encodeURIComponent(waApprovalMsg)}` : "";
-  const bodyHtml = buildOrderPrintableBodySection(order);
+  const waApprovalUrl = intlPhone ? buildWhatsAppSendUrl(order.telefono_cliente, waApprovalMsg) : "";
+  const bodyBsOnly = buildOrderPrintableBodySection(order, "bs_only");
 
-  const actionBlock = includeActionBar
-    ? `
+  if (!includeActionBar) {
+    return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${escapeHtml(safeClientTitle)} Nota de Entrega #${escapeHtml(order.codigo_troquel)}</title><style>${ORDER_PDF_SHARED_CSS}</style></head><body>${bodyBsOnly}</body></html>`;
+  }
+
+  const pdfModesMap = {
+    bs_only: bodyBsOnly,
+    usd_only: buildOrderPrintableBodySection(order, "usd_only"),
+    bs_bcv_eur: buildOrderPrintableBodySection(order, "bs_bcv_eur"),
+    bs_bcv_usd: buildOrderPrintableBodySection(order, "bs_bcv_usd")
+  };
+  const safePdfModesJson = JSON.stringify(pdfModesMap).replace(/<\//g, "<\\/");
+
+  const actionBlock = `
+      <div class="no-print pdf-currency-bar">
+        <div class="pdf-currency-bar__title">
+          💱 Formato de Moneda para Imprimir / Guardar PDF (Por defecto: Solo Bolívares — esta barra no sale impresa):
+        </div>
+        <div class="pdf-currency-bar__pills">
+          <button type="button" class="pdf-curr-btn active" data-pdf-mode="bs_only" onclick="switchPdfCurrencyMode('bs_only')">
+            Solo Bolívares (Bs.)
+          </button>
+          <button type="button" class="pdf-curr-btn" data-pdf-mode="usd_only" onclick="switchPdfCurrencyMode('usd_only')">
+            Solo Dólares ($ USD)
+          </button>
+          <button type="button" class="pdf-curr-btn" data-pdf-mode="bs_bcv_eur" onclick="switchPdfCurrencyMode('bs_bcv_eur')">
+            Bs. + BCV (€) + Desc. Divisas
+          </button>
+          <button type="button" class="pdf-curr-btn" data-pdf-mode="bs_bcv_usd" onclick="switchPdfCurrencyMode('bs_bcv_usd')">
+            Bs. + BCV ($) + Desc. Divisas
+          </button>
+        </div>
+      </div>
       <div class="no-print action-bar">
         <button type="button" class="action-btn" onclick="window.print()" style="background:#0f1638; color:#fff;">
           🖨️ Imprimir / Guardar PDF
@@ -36039,6 +36669,8 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
         }
       </div>
       <script>
+        var PDF_MODES_HTML = ${safePdfModesJson};
+        var CURRENT_PDF_MODE = 'bs_only';
         var APPROVAL_MSG = ${JSON.stringify(waApprovalMsg)};
         var ORDER_ID_FOR_DRIVE = ${JSON.stringify(order.id_orden)};
         var DRIVE_GAS_URL = ${JSON.stringify(GAS_API_URL)};
@@ -36046,6 +36678,18 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
         var DRIVE_ORDER_DATE = ${JSON.stringify(cleanDateISO(order.fecha_ingreso, false) || new Date().toISOString().slice(0, 10))};
         var DRIVE_CLIENT_NAME = ${JSON.stringify(String(order.nombre_cliente || "CLIENTE"))};
         var DRIVE_VEH = ${JSON.stringify([order.datos_motor && order.datos_motor.marca, order.datos_motor && order.datos_motor.modelo].filter(Boolean).join(" ").trim())};
+        function switchPdfCurrencyMode(mode) {
+          if (!PDF_MODES_HTML || !PDF_MODES_HTML[mode]) return;
+          CURRENT_PDF_MODE = mode;
+          var host = document.getElementById('pdf-sheet-container');
+          if (host) { host.innerHTML = PDF_MODES_HTML[mode]; }
+          var btns = document.querySelectorAll('.pdf-curr-btn');
+          for (var i = 0; i < btns.length; i++) {
+            var isAct = btns[i].getAttribute('data-pdf-mode') === mode;
+            if (isAct) { btns[i].className = 'pdf-curr-btn active'; }
+            else { btns[i].className = 'pdf-curr-btn'; }
+          }
+        }
         function copyApprovalMsg() {
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(APPROVAL_MSG).then(function() {
@@ -36069,7 +36713,7 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
           } else if (DRIVE_GAS_URL) {
             if (b) { b.textContent = '⏳ Guardando PDF en Google Drive...'; b.disabled = true; }
             var cloneDoc = document.documentElement.cloneNode(true);
-            var bars = cloneDoc.querySelectorAll('.action-bar, script');
+            var bars = cloneDoc.querySelectorAll('.no-print, .action-bar, .pdf-currency-bar, script');
             for (var i = 0; i < bars.length; i++) { if (bars[i].parentNode) bars[i].parentNode.removeChild(bars[i]); }
             var cleanHtml = '<!DOCTYPE html>' + cloneDoc.outerHTML;
             var safeCli = DRIVE_CLIENT_NAME.toUpperCase().replace(/[^A-Z0-9]+/gi, '_').slice(0, 28);
@@ -36103,10 +36747,9 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
           setTimeout(function() { window.print(); }, 450);
         };
       </script>
-    `
-    : "";
+    `;
 
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${escapeHtml(safeClientTitle)} Nota de Entrega #${escapeHtml(order.codigo_troquel)}</title><style>${ORDER_PDF_SHARED_CSS}</style></head><body>${bodyHtml}${actionBlock}</body></html>`;
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>${escapeHtml(safeClientTitle)} Nota de Entrega #${escapeHtml(order.codigo_troquel)}</title><style>${ORDER_PDF_SHARED_CSS}</style></head><body><div id="pdf-sheet-container">${bodyBsOnly}</div>${actionBlock}</body></html>`;
 }
 
 function printOrderExcelSheet(orderId) {
