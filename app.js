@@ -467,7 +467,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.08.v53.4";
+const CURRENT_APP_VERSION = "2026.12.09.v53.5";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -1297,6 +1297,46 @@ function isManualWorkshopRateActive() {
   const cfg = (typeof db !== "undefined" && db && (db.config || db.configuracion)) ? (db.config || db.configuracion) : {};
   const manual = Number(cfg.tasaManual);
   return Number.isFinite(manual) && manual > 0;
+}
+
+function formatBsAmount(bsVal) {
+  const n = Math.max(0, Number(bsVal) || 0);
+  const parts = n.toFixed(2).split(".");
+  const intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `${intPart},${parts[1]}`;
+}
+
+function computeClientCurrencyPricing(usdAmount) {
+  const cfg = (typeof db !== "undefined" && db && (db.config || db.configuracion)) ? (db.config || db.configuracion) : {};
+  const usdCash = Math.max(0, Number(usdAmount) || 0);
+  const rateInternal = getActiveWorkshopRate();
+  const bsAmount = Number((usdCash * rateInternal).toFixed(2));
+  const bcvEurRate = Number(cfg.tasaBcv) > 0 ? Number(cfg.tasaBcv) : 0;
+  const bcvUsdRate = Number(cfg.tasaBcvUsd) > 0 ? Number(cfg.tasaBcvUsd) : 0;
+  const bcvEurEquiv = bcvEurRate > 0 ? Number((bsAmount / bcvEurRate).toFixed(2)) : usdCash;
+  const bcvUsdEquiv = bcvUsdRate > 0 ? Number((bsAmount / bcvUsdRate).toFixed(2)) : usdCash;
+  const hasSpreadEur = bcvEurRate > 0 && rateInternal > bcvEurRate + 0.01 && bcvEurEquiv > usdCash + 0.01;
+  const hasSpreadUsd = bcvUsdRate > 0 && rateInternal > bcvUsdRate + 0.01 && bcvUsdEquiv > usdCash + 0.01;
+  const savingsEurUsd = hasSpreadEur ? Number((bcvEurEquiv - usdCash).toFixed(2)) : 0;
+  const savingsEurPct = hasSpreadEur && bcvEurEquiv > 0 ? Math.round(((bcvEurEquiv - usdCash) / bcvEurEquiv) * 100) : 0;
+  const savingsUsdUsd = hasSpreadUsd ? Number((bcvUsdEquiv - usdCash).toFixed(2)) : 0;
+  const savingsUsdPct = hasSpreadUsd && bcvUsdEquiv > 0 ? Math.round(((bcvUsdEquiv - usdCash) / bcvUsdEquiv) * 100) : 0;
+  return {
+    usdCash,
+    rateInternal,
+    bsAmount,
+    bsFormatted: formatBsAmount(bsAmount),
+    bcvEurRate,
+    bcvUsdRate,
+    bcvEurEquiv,
+    bcvUsdEquiv,
+    hasSpreadEur,
+    hasSpreadUsd,
+    savingsEurUsd,
+    savingsEurPct,
+    savingsUsdUsd,
+    savingsUsdPct
+  };
 }
 
 async function fetchLiveExchangeRates(silent = false) {
@@ -7059,7 +7099,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.4 · Motor listo";
+      st.textContent = "v53.5 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -8232,6 +8272,7 @@ function getTabsForRole(role) {
   const countAR =
     db.ordenes.filter((o) => Number(o.saldo_pendiente) > 0 && o.estado_actual !== "anulado").length +
     getActiveManualReceivables().length;
+  const countAP = (db.cuentas_por_pagar || []).filter((c) => c && c.estado === "activa" && Number(c.saldo_pendiente) > 0).length;
   const lowStockCount = (db.inventario_repuestos || []).filter((r) => Number(r.stock_actual) <= Number(r.stock_minimo)).length;
 
   // PERFIL ESPECÍFICO JAVIER ANDRADE (v43): Solo 3 ventanas completas (Inventario, Personal y Comisiones, Facturas por Cobrar)
@@ -8298,6 +8339,7 @@ function getTabsForRole(role) {
     { id: "reports_center", label: "Informes", shortLabel: "Informes", icon: "fa-chart-pie" },
     { id: "commissions_hr", label: "Personal y Comisiones", shortLabel: "Personal", icon: "fa-user-check" },
     { id: "accounts_receivable", label: "Facturas por cobrar", shortLabel: "Cobrar", icon: "fa-file-invoice-dollar", badge: countAR },
+    { id: "accounts_payable", label: "Cuentas por Pagar", shortLabel: "Pagar", icon: "fa-file-invoice", badge: countAP || undefined },
     { id: "catalog_mgr", label: "Catálogo de Precios", shortLabel: "Precios", icon: "fa-cogs" },
     { id: "attendance", label: "Asistencia Semanal", shortLabel: "Asistencia", icon: "fa-calendar-week" }
   ];
@@ -8375,7 +8417,7 @@ function navigateTab(tabId) {
     }
   }
   if (currentUser && currentUser.rol === "recepcion") {
-    const forbiddenForRecep = ["accounts_receivable", "finances_ledger", "reports_center", "commissions_hr", "catalog_mgr", "inventario", "clients_dir", "clients_catalog"];
+    const forbiddenForRecep = ["accounts_receivable", "accounts_payable", "finances_ledger", "reports_center", "commissions_hr", "catalog_mgr", "inventario", "clients_dir", "clients_catalog"];
     if (forbiddenForRecep.includes(tabId)) {
       showToast("Acceso restringido: Catálogo, finanzas y márgenes operativos son exclusivos de Dirección y Jefes de Taller.", "warning");
       tabId = "dashboard";
@@ -8660,6 +8702,9 @@ function renderScreen() {
       break;
     case "accounts_receivable":
       screen.innerHTML = renderAccountsReceivableScreen();
+      break;
+    case "accounts_payable":
+      screen.innerHTML = renderAccountsPayableScreen();
       break;
     case "worker_panel":
       screen.innerHTML = renderWorkerPanelScreen();
@@ -10078,6 +10123,1088 @@ function renderReceptionScreen() {
 }
 
 /* ============================================================================
+   MÓDULO DEDICADO: CUENTAS POR PAGAR & PRÉSTAMOS DE MAQUINARIA (v53.5)
+   (Separado del Inicio a su propia hoja con sus propias acciones internas)
+   ============================================================================ */
+let apActiveTab = "activas"; // "activas" | "pagadas" | "todas"
+let apSearchQuery = "";
+
+function setAccountsPayableTab(tab) {
+  apActiveTab = ["activas", "pagadas", "todas"].includes(tab) ? tab : "activas";
+  renderScreen();
+}
+
+function buildAccountsPayableFilteredList() {
+  const allCxp = Array.isArray(db.cuentas_por_pagar) ? db.cuentas_por_pagar : [];
+  const qNorm = normalizeTextPlain(apSearchQuery || "");
+  return allCxp.filter((c) => {
+    if (!c) return false;
+    const isActive = c.estado === "activa" && Number(c.saldo_pendiente) > 0.01;
+    if (apActiveTab === "activas" && !isActive) return false;
+    if (apActiveTab === "pagadas" && isActive) return false;
+    if (!qNorm) return true;
+    const hay = normalizeTextPlain(`${c.acreedor || ""} ${c.concepto || ""} ${c.fecha_creacion || ""} ${c.estado || ""}`);
+    return hay.includes(qNorm);
+  });
+}
+
+function buildAccountsPayableRowsAndCardsHtml() {
+  const list = buildAccountsPayableFilteredList();
+  const buildPhotosBtn = (c) => {
+    const cxpPhotos = (Array.isArray(c.historial_abonos) ? c.historial_abonos : [])
+      .map((ab) => ab && ab.comprobante_foto)
+      .filter(Boolean);
+    if (!cxpPhotos.length) return "";
+    const safeFirst = String(cxpPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    const galAttr = JSON.stringify(cxpPhotos).replace(/"/g, "&quot;");
+    return `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${safeFirst}', 'Soporte Abono — ${escapeHtml(c.acreedor).replace(/'/g, "")}', ${galAttr}, 0)" title="Ver ${cxpPhotos.length} foto(s) de soporte de abono"><i class="fas fa-camera"></i>${cxpPhotos.length > 1 ? ` ${cxpPhotos.length}` : ""}</button>`;
+  };
+
+  const tableRowsHtml = list.length
+    ? list.map((c) => `
+        <tr>
+          <td>
+            <strong>${escapeHtml(c.acreedor)}</strong>
+            ${c.fecha_creacion ? `<div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">${formatDateHuman(c.fecha_creacion, false)}</div>` : ""}
+          </td>
+          <td>${escapeHtml(c.concepto)}</td>
+          <td style="font-family:'JetBrains Mono',monospace;">$${Number(c.monto_total || 0).toFixed(2)}</td>
+          <td style="font-family:'JetBrains Mono',monospace; color:#22c55e;">$${Number(c.monto_abonado || 0).toFixed(2)}</td>
+          <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:${Number(c.saldo_pendiente) > 0 ? "#ef4444" : "#22c55e"};">
+            $${Number(c.saldo_pendiente || 0).toFixed(2)}
+          </td>
+          <td>
+            <span class="state-badge ${c.estado === "pagada" ? "state-badge--done" : "state-badge--wait"}">
+              ${String(c.estado || "activa").toUpperCase()}
+            </span>
+          </td>
+          <td>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${
+                c.estado === "activa" && Number(c.saldo_pendiente) > 0
+                  ? `<button type="button" class="btn btn--success btn--xs" onclick="openPayAccountPayableModal('${c.id_cxp}')">
+                       <i class="fas fa-hand-holding-dollar"></i> Abonar a Deuda
+                     </button>`
+                  : `<span style="font-size:11px; color:var(--text-muted);">Saldada y Archivada</span>`
+              }
+              ${buildPhotosBtn(c)}
+              <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444; border-color:rgba(239,68,68,0.35);" onclick="deleteAccountPayable('${c.id_cxp}')" title="Eliminar deuda (en caso de error de asiento)">
+                <i class="fas fa-trash-alt"></i> Eliminar
+              </button>
+            </div>
+          </td>
+        </tr>
+      `).join("")
+    : `<tr><td colspan="7" style="text-align:center; padding:22px; color:var(--text-muted);">No hay cuentas por pagar en esta vista.</td></tr>`;
+
+  const mobileCardsHtml = list.length
+    ? list.map((c) => {
+        const isActive = c.estado === "activa" && Number(c.saldo_pendiente) > 0.01;
+        return `
+          <div class="ap-mobile-card ${isActive ? "is-active" : "is-paid"}">
+            <div class="ap-mobile-card__top">
+              <div>
+                <strong style="font-size:14px;">${escapeHtml(c.acreedor)}</strong>
+                <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">${escapeHtml(c.concepto)}</div>
+              </div>
+              <span class="state-badge ${c.estado === "pagada" ? "state-badge--done" : "state-badge--wait"}">${String(c.estado || "activa").toUpperCase()}</span>
+            </div>
+            <div class="ap-mobile-card__nums">
+              <div><span>Total</span><strong>$${Number(c.monto_total || 0).toFixed(2)}</strong></div>
+              <div><span>Abonado</span><strong style="color:#22c55e;">$${Number(c.monto_abonado || 0).toFixed(2)}</strong></div>
+              <div><span>Saldo</span><strong style="color:${Number(c.saldo_pendiente) > 0 ? "#ef4444" : "#22c55e"};">$${Number(c.saldo_pendiente || 0).toFixed(2)}</strong></div>
+            </div>
+            <div class="ap-mobile-card__actions">
+              ${isActive
+                ? `<button type="button" class="btn btn--success btn--xs" onclick="openPayAccountPayableModal('${c.id_cxp}')"><i class="fas fa-hand-holding-dollar"></i> Abonar a Deuda</button>`
+                : `<span style="font-size:11px; color:var(--text-muted);">Saldada y Archivada</span>`}
+              ${buildPhotosBtn(c)}
+              <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444; border-color:rgba(239,68,68,0.35);" onclick="deleteAccountPayable('${c.id_cxp}')">
+                <i class="fas fa-trash-alt"></i>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join("")
+    : `<div style="text-align:center; padding:22px; color:var(--text-muted);">No hay cuentas por pagar en esta vista.</div>`;
+
+  return { tableRowsHtml, mobileCardsHtml, countMatched: list.length };
+}
+
+function onAccountsPayableSearchInput(val) {
+  apSearchQuery = String(val || "");
+  const data = buildAccountsPayableRowsAndCardsHtml();
+  const tbody = document.getElementById("ap-table-body");
+  const mob = document.getElementById("ap-mobile-cards");
+  if (tbody) tbody.innerHTML = data.tableRowsHtml;
+  if (mob) mob.innerHTML = data.mobileCardsHtml;
+}
+
+function renderAccountsPayableScreen() {
+  const tasaActiva = getActiveWorkshopRate();
+  const allCxp = Array.isArray(db.cuentas_por_pagar) ? db.cuentas_por_pagar : [];
+  const cxpActivas = allCxp.filter((c) => c && c.estado === "activa" && Number(c.saldo_pendiente) > 0.01);
+  const cxpPagadas = allCxp.filter((c) => c && (c.estado === "pagada" || Number(c.saldo_pendiente) <= 0.01));
+  const totalCxpPendiente = Number(cxpActivas.reduce((acc, c) => acc + (Number(c.saldo_pendiente) || 0), 0).toFixed(2));
+  const totalCxpAbonado = Number(allCxp.reduce((acc, c) => acc + (Number(c.monto_abonado) || 0), 0).toFixed(2));
+  const payrollPayables = computePayrollPayablesSummary();
+  const totalCxpCombinado = Number((totalCxpPendiente + payrollPayables.totalPersonal).toFixed(2));
+  const rowsData = buildAccountsPayableRowsAndCardsHtml();
+
+  return `
+    <div id="accounts-payable-screen" style="display:flex; flex-direction:column; gap:16px;">
+      <!-- CABECERA + ACCIONES INTERNAS DEDICADAS DE CUENTAS POR PAGAR -->
+      <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:16px; padding:16px 20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div>
+          <div style="font-size:11px; font-weight:900; color:#f87171; text-transform:uppercase; letter-spacing:0.6px;">
+            <i class="fas fa-file-invoice"></i> PASIVOS, PROVEEDORES Y FINANCIAMIENTOS DE TALLER
+          </div>
+          <h2 style="font-size:20px; font-weight:900; margin-top:2px;">
+            Cuentas por Pagar &amp; Préstamos de Maquinaria
+          </h2>
+          <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
+            Control centralizado de deudas a proveedores, créditos de maquinaria, abonos con soporte y pasivo laboral pendiente.
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn--danger" onclick="openNewAccountPayableModal()" style="font-weight:900;">
+            <i class="fas fa-plus-circle"></i> Registrar Préstamo / Compra
+          </button>
+          <button type="button" class="btn btn--warning" onclick="openQuickUniversalAdvanceModal()" style="font-weight:900;" title="Registrar vale o adelanto a Gerencia, Técnicos o Aliados">
+            <i class="fas fa-money-bill-transfer"></i> Vales / Adelantos
+          </button>
+          <button type="button" class="btn btn--ghost" onclick="openNewFinanceMovementModal('egreso')" style="border-color:rgba(239,68,68,0.4); color:#f87171;">
+            <i class="fas fa-minus-circle"></i> Registrar Gasto
+          </button>
+          <button type="button" class="btn btn--ghost" onclick="navigateTab('commissions_hr')" style="border-color:rgba(245,158,11,0.45); color:#f59e0b;">
+            <i class="fas fa-users"></i> Personal ($${payrollPayables.totalPersonal.toFixed(2)})
+          </button>
+        </div>
+      </div>
+
+      <!-- KPI STRIP DE PASIVOS -->
+      <div class="kpi-strip" style="grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); margin-bottom:0;">
+        <div class="kpi-card" style="border:1px solid rgba(239,68,68,0.35);">
+          <span class="kpi-label"><i class="fas fa-industry" style="color:#f87171;"></i> Deudas / Prov. y Maquinaria</span>
+          <div class="kpi-value" style="color:#ef4444;">$${totalCxpPendiente.toFixed(2)}</div>
+          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(totalCxpPendiente * tasaActiva)} Bs.</div>
+          <span class="kpi-sub">${cxpActivas.length} cuenta(s) activa(s) por saldar</span>
+        </div>
+
+        <div class="kpi-card" style="cursor:pointer; border:1px solid rgba(245,158,11,0.35);" onclick="navigateTab('commissions_hr')" title="Ir a Personal y Comisiones">
+          <span class="kpi-label"><i class="fas fa-users" style="color:#f59e0b;"></i> Personal / Nómina Pendiente</span>
+          <div class="kpi-value" style="color:#f59e0b;">$${payrollPayables.totalPersonal.toFixed(2)}</div>
+          <div style="font-size:11.5px; color:#fde047; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(payrollPayables.totalPersonal * tasaActiva)} Bs.</div>
+          <span class="kpi-sub">Admin $${payrollPayables.administrativos.toFixed(2)} · Téc $${payrollPayables.tecnicos.toFixed(2)} · Ext $${payrollPayables.externos.toFixed(2)}</span>
+        </div>
+
+        <div class="kpi-card" style="border:1.5px solid rgba(239,68,68,0.5);">
+          <span class="kpi-label"><i class="fas fa-scale-balanced" style="color:#f87171;"></i> Total Pasivos Combinados</span>
+          <div class="kpi-value" style="color:#f87171;">$${totalCxpCombinado.toFixed(2)}</div>
+          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(totalCxpCombinado * tasaActiva)} Bs.</div>
+          <span class="kpi-sub">Proveedores + Préstamos + Personal</span>
+        </div>
+
+        <div class="kpi-card" style="border:1px solid rgba(34,197,94,0.35);">
+          <span class="kpi-label"><i class="fas fa-check-double" style="color:#22c55e;"></i> Total Abonado Histórico</span>
+          <div class="kpi-value" style="color:#22c55e;">$${totalCxpAbonado.toFixed(2)}</div>
+          <div style="font-size:11.5px; color:#86efac; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(totalCxpAbonado * tasaActiva)} Bs.</div>
+          <span class="kpi-sub">${cxpPagadas.length} cuenta(s) saldada(s) y archivada(s)</span>
+        </div>
+      </div>
+
+      <!-- FILTROS, BUSCADOR Y LISTADO DE CUENTAS POR PAGAR -->
+      <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:16px; padding:16px 18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="home-kanban-filter-pill ${apActiveTab === "activas" ? "active" : ""}" onclick="setAccountsPayableTab('activas')">
+              Activas (${cxpActivas.length})
+            </button>
+            <button type="button" class="home-kanban-filter-pill ${apActiveTab === "pagadas" ? "active" : ""}" onclick="setAccountsPayableTab('pagadas')">
+              Pagadas / Saldadas (${cxpPagadas.length})
+            </button>
+            <button type="button" class="home-kanban-filter-pill ${apActiveTab === "todas" ? "active" : ""}" onclick="setAccountsPayableTab('todas')">
+              Todas (${allCxp.length})
+            </button>
+          </div>
+          <div class="home-kanban-search-wrap" style="max-width:320px;">
+            <i class="fas fa-search"></i>
+            <input
+              type="text"
+              id="ap-search-input"
+              class="home-kanban-search-input"
+              placeholder="Buscar acreedor, proveedor o concepto..."
+              value="${escapeHtml(apSearchQuery)}"
+              oninput="onAccountsPayableSearchInput(this.value)"
+            />
+          </div>
+        </div>
+
+        <div class="data-table-wrapper ledger-desktop-table">
+          <table class="renacer-table">
+            <thead>
+              <tr>
+                <th>Acreedor / Proveedor</th>
+                <th>Concepto / Maquinaria</th>
+                <th>Monto Total</th>
+                <th>Abonado</th>
+                <th>Saldo Pendiente</th>
+                <th>Estado</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="ap-table-body">
+              ${rowsData.tableRowsHtml}
+            </tbody>
+          </table>
+        </div>
+
+        <div id="ap-mobile-cards" class="ledger-mobile-view">
+          ${rowsData.mobileCardsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* ============================================================================
+   TABLERO KANBAN EN VIVO — EXCLUSIVO DE INICIO (v53.5)
+   (Mantiene intacta la pestaña Seguimiento de Órdenes / renderPipelineScreen)
+   ============================================================================ */
+let homeKanbanSearchQuery = "";
+let homeKanbanFilter = "all"; // "all" | "priority" | "warranty" | "debt"
+let homeKanbanDatePreset = "todas"; // "hoy" | "semana" | "mes" | "todas" | "custom"
+let homeKanbanDateFrom = "";
+let homeKanbanDateTo = "";
+let homeKanbanDensity = safeLocalStorageGet("RENACER_KANBAN_DENSITY") || "compact"; // "compact" | "detailed"
+let homeKanbanViewMode = safeLocalStorageGet("RENACER_HOME_BOARD_VIEW") || "kanban"; // "kanban" | "cards" | "table"
+let homeKanbanShowArchived = false;
+
+const HOME_KANBAN_COLUMNS = [
+  {
+    key: "recepcion",
+    label: "1. Recepción",
+    shortLabel: "1. Recep.",
+    icon: "fa-clipboard-check",
+    accent: "#8b5cf6",
+    targetState: "recepcion",
+    states: ["recepcion", "diagnostico_presupuesto"]
+  },
+  {
+    key: "diagnostico",
+    label: "2. Diagnóstico",
+    shortLabel: "2. Diag.",
+    icon: "fa-stethoscope",
+    accent: "#f59e0b",
+    targetState: "diagnostico",
+    states: ["diagnostico"]
+  },
+  {
+    key: "aprobacion",
+    label: "3. Aprobación",
+    shortLabel: "3. Aprob.",
+    icon: "fa-hand-holding-usd",
+    accent: "#eab308",
+    targetState: "aprobacion",
+    states: ["aprobacion", "esperando_aprobacion_abono"]
+  },
+  {
+    key: "servicio",
+    label: "4. En Servicio",
+    shortLabel: "4. Serv.",
+    icon: "fa-tools",
+    accent: "#0ea5e9",
+    targetState: "servicio",
+    states: ["servicio", "asignacion_ejecucion", "terminado"]
+  },
+  {
+    key: "calidad",
+    label: "5. Control Calidad",
+    shortLabel: "5. Calidad",
+    icon: "fa-shield-alt",
+    accent: "#ec4899",
+    targetState: "control_calidad",
+    states: ["calidad", "control_calidad"]
+  },
+  {
+    key: "entrega",
+    label: "6. En Entrega",
+    shortLabel: "6. Entrega",
+    icon: "fa-truck",
+    accent: "#10b981",
+    targetState: "entregado",
+    states: ["entrega", "entregado"]
+  }
+];
+
+function getHomeKanbanColumnIndex(estadoActual) {
+  const st = String(estadoActual || "").trim();
+  for (let i = 0; i < HOME_KANBAN_COLUMNS.length; i++) {
+    if (HOME_KANBAN_COLUMNS[i].states.includes(st)) return i;
+  }
+  return -1;
+}
+
+function getHomeKanbanAgeInfo(order) {
+  const entIso = getOrderEntryDateIso(order);
+  const todayIso = getLocalIsoDate();
+  if (!entIso || !/^\d{4}-\d{2}-\d{2}$/.test(entIso)) {
+    return { days: 0, label: "Hoy", urgent: false };
+  }
+  const entMs = Date.parse(entIso + "T12:00:00");
+  const todayMs = Date.parse(todayIso + "T12:00:00");
+  const days = Math.max(0, Math.round((todayMs - entMs) / 86400000));
+  if (days === 0) return { days: 0, label: "Hoy", urgent: false };
+  return { days, label: `${days}d`, urgent: days >= 5 };
+}
+
+function formatHomeKanbanElapsedLabel(order) {
+  const refTs = Number(order.stage_updated_at) || Date.parse(String(order.fecha_ingreso || "").replace(" ", "T")) || 0;
+  if (!(refTs > 0)) return "—";
+  const diffMin = Math.max(0, Math.floor((Date.now() - refTs) / 60000));
+  if (diffMin < 60) return `${diffMin}m`;
+  const hours = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  if (hours < 24) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+  const days = Math.floor(hours / 24);
+  const remH = hours % 24;
+  return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+}
+
+function renderHomeKanbanCardHtml(order, colIdx) {
+  const canManage = Boolean(currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
+  const subtasks = (db.subtareas || []).filter((s) => s.orden_id === order.id_orden);
+  const assignedTechNames = [];
+  subtasks.forEach((s) => {
+    const nm = String(s.nombre_tecnico || "").trim();
+    if (s.tecnico_id && nm && nm !== "Sin asignar" && !assignedTechNames.includes(nm)) {
+      assignedTechNames.push(nm);
+    }
+  });
+  const doneSubs = subtasks.filter((s) => s.estado_subtarea === "terminado").length;
+  const totalSubs = subtasks.length;
+  const techSummary = assignedTechNames.length
+    ? `${assignedTechNames.slice(0, 2).join(", ")}${assignedTechNames.length > 2 ? ` +${assignedTechNames.length - 2}` : ""}`
+    : "Sin asignar";
+
+  const motor = order.datos_motor || {};
+  const modeloStr = String(motor.modelo || "").trim();
+  const marcaStr = String(motor.marca || "").trim();
+  const piezaStr = String(motor.tipo_pieza || "Pieza").trim();
+  const titleMain = modeloStr || marcaStr || piezaStr;
+  const titleSub = [modeloStr ? marcaStr : "", piezaStr].filter(Boolean).join(" · ");
+
+  const ageInfo = getHomeKanbanAgeInfo(order);
+  const elapsedTxt = formatHomeKanbanElapsedLabel(order);
+  const entIso = getOrderEntryDateIso(order);
+  const entTxt = entIso ? formatDateHuman(entIso, false) : "Sin fecha";
+  const photoCount = (order.galeria_fotos_pieza || []).length + (order.galeria_fotos_repuestos || []).length;
+
+  const totalNum = Number(order.monto_total || 0);
+  const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
+  const hideFinance = Boolean(currentUser && (currentUser.rol === "tecnico" || currentUser.rol === "recepcion"));
+
+  const cardStateCls = order.garantia_activa
+    ? "is-warranty"
+    : order.devuelto_calidad
+      ? "is-qc-returned"
+      : order.prioridad_alta
+        ? "is-priority"
+        : "";
+
+  const payActionFn = colIdx === 5
+    ? `openCollectReceivableModal('${order.id_orden}')`
+    : `openFinancialApprovalModal('${order.id_orden}')`;
+
+  let primaryCtaHtml = "";
+  if (colIdx === 0 || colIdx === 1) {
+    primaryCtaHtml = `<button type="button" class="home-kanban-cta home-kanban-cta--next" onclick="moveKanbanOrderStep('${order.id_orden}', 1)" title="Avanzar a la siguiente etapa">Avanzar <i class="fas fa-arrow-right"></i></button>`;
+  } else if (colIdx === 2) {
+    primaryCtaHtml = canManage
+      ? `<button type="button" class="home-kanban-cta home-kanban-cta--gold" onclick="openSubtaskAssignmentModal('${order.id_orden}', true)" title="Asignar técnicos y pasar a 4. En Servicio"><i class="fas fa-user-check"></i> Asignar</button>`
+      : `<button type="button" class="home-kanban-cta home-kanban-cta--next" onclick="moveKanbanOrderStep('${order.id_orden}', 1)">Avanzar <i class="fas fa-arrow-right"></i></button>`;
+  } else if (colIdx === 3) {
+    primaryCtaHtml = `<button type="button" class="home-kanban-cta home-kanban-cta--qc" onclick="moveKanbanOrderStep('${order.id_orden}', 1)" title="Cerrar tareas abiertas y pasar a 5. Control de Calidad">A Calidad <i class="fas fa-arrow-right"></i></button>`;
+  } else if (colIdx === 4) {
+    primaryCtaHtml = `<button type="button" class="home-kanban-cta home-kanban-cta--approve" onclick="openQualityAndDeliveryModal('${order.id_orden}')" title="Aprobar Control de Calidad y pasar a 6. En Entrega"><i class="fas fa-check"></i> Aprobar</button>`;
+  } else if (colIdx === 5) {
+    primaryCtaHtml = `<button type="button" class="home-kanban-cta home-kanban-cta--deliver" onclick="openDeliverAndArchiveModal('${order.id_orden}')" title="Confirmar entrega física al cliente y archivar con garantía de 30 días"><i class="fas fa-handshake"></i> Entregar</button>`;
+  }
+
+  const showStageBadge = arguments.length > 2 ? Boolean(arguments[2]) : false;
+  const colMeta = HOME_KANBAN_COLUMNS[colIdx] || HOME_KANBAN_COLUMNS[0];
+  const isAssigned = assignedTechNames.length > 0;
+
+  if (homeKanbanDensity !== "detailed") {
+    return `
+      <article class="home-kanban-card home-kanban-card--compact ${cardStateCls}" data-order-id="${escapeHtml(order.id_orden)}">
+        <div class="home-kanban-card__top">
+          <button type="button" class="home-kanban-troquel" onclick="quickViewOrderDetails('${order.id_orden}')" title="Ver ficha completa de la orden">
+            #${escapeHtml(order.codigo_troquel)}
+          </button>
+          <div class="home-kanban-badges">
+            ${showStageBadge ? `<span class="home-kanban-stage-chip" style="--col-accent:${colMeta.accent};">${colMeta.shortLabel}</span>` : ""}
+            ${order.garantia_activa ? `<span class="home-kanban-pill home-kanban-pill--warranty" title="Protocolo de Garantía Activo"><i class="fas fa-shield-halved"></i> GAR</span>` : ""}
+            ${order.devuelto_calidad ? `<span class="home-kanban-pill home-kanban-pill--qc" title="Devuelto por Control de Calidad"><i class="fas fa-rotate-left"></i> QC</span>` : ""}
+            ${order.prioridad_alta ? `<span class="home-kanban-pill home-kanban-pill--prio" title="Prioridad Alta"><i class="fas fa-bolt"></i></span>` : ""}
+            <span class="home-kanban-pill ${ageInfo.urgent ? "home-kanban-pill--urgent" : "home-kanban-pill--age"}" title="Días desde ingreso al taller">${ageInfo.label}</span>
+          </div>
+        </div>
+
+        <div class="home-kanban-card__title" onclick="quickViewOrderDetails('${order.id_orden}')" title="Clic para inspeccionar ficha técnica">
+          <strong>${escapeHtml(titleMain.toUpperCase())}</strong>
+          ${titleSub ? `<span class="home-kanban-card__sub">${escapeHtml(titleSub)}</span>` : ""}
+        </div>
+
+        <div class="home-kanban-compact-client" title="${escapeHtml(order.nombre_cliente || "")}">
+          <i class="fas fa-user"></i>
+          <span>${escapeHtml(order.nombre_cliente || "Sin cliente")}</span>
+        </div>
+
+        <div class="home-kanban-compact-status">
+          <span class="home-kanban-assign-tag ${isAssigned ? "is-assigned" : "is-unassigned"}" title="${escapeHtml(techSummary)}${totalSubs > 0 ? ` (${doneSubs}/${totalSubs})` : ""}">
+            <i class="fas ${isAssigned ? "fa-user-check" : "fa-user-clock"}"></i> ${isAssigned ? "Asignado" : "Sin asignar"}
+          </span>
+          ${hideFinance
+            ? ""
+            : (saldoNum > 0.01
+                ? `<span class="home-kanban-debt" title="Total: $${totalNum.toFixed(2)}">Resto $${saldoNum.toFixed(2)}</span>`
+                : `<span class="home-kanban-paid" title="Total: $${totalNum.toFixed(2)}"><i class="fas fa-check-circle"></i> Pagada</span>`)}
+        </div>
+
+        <div class="home-kanban-card__actions home-kanban-card__actions--compact">
+          <div class="home-kanban-icon-group">
+            ${colIdx > 0 && canManage
+              ? `<button type="button" class="home-kanban-icon-btn" onclick="moveKanbanOrderStep('${order.id_orden}', -1)" title="Devolver a la etapa anterior"><i class="fas fa-arrow-left"></i></button>`
+              : ""}
+            <button type="button" class="home-kanban-icon-btn" onclick="quickViewOrderDetails('${order.id_orden}')" title="Ver ficha completa"><i class="fas fa-eye"></i></button>
+          </div>
+          ${primaryCtaHtml}
+        </div>
+      </article>
+    `;
+  }
+
+  return `
+    <article class="home-kanban-card ${cardStateCls}" data-order-id="${escapeHtml(order.id_orden)}">
+      <div class="home-kanban-card__top">
+        <button type="button" class="home-kanban-troquel" onclick="quickViewOrderDetails('${order.id_orden}')" title="Ver ficha completa de la orden">
+          #${escapeHtml(order.codigo_troquel)}
+        </button>
+        <div class="home-kanban-badges">
+          ${showStageBadge ? `<span class="home-kanban-stage-chip" style="--col-accent:${colMeta.accent};">${colMeta.shortLabel}</span>` : ""}
+          ${order.garantia_activa ? `<span class="home-kanban-pill home-kanban-pill--warranty" title="Protocolo de Garantía Activo"><i class="fas fa-shield-halved"></i> GAR</span>` : ""}
+          ${order.devuelto_calidad ? `<span class="home-kanban-pill home-kanban-pill--qc" title="Devuelto por Control de Calidad"><i class="fas fa-rotate-left"></i> QC</span>` : ""}
+          ${order.prioridad_alta ? `<span class="home-kanban-pill home-kanban-pill--prio" title="Prioridad Alta"><i class="fas fa-bolt"></i> PRIO</span>` : ""}
+          <span class="home-kanban-pill ${ageInfo.urgent ? "home-kanban-pill--urgent" : "home-kanban-pill--age"}" title="Días desde ingreso al taller">
+            ${ageInfo.urgent ? `<i class="fas fa-fire"></i> ` : ""}${ageInfo.label}
+          </span>
+        </div>
+      </div>
+
+      <div class="home-kanban-card__title" onclick="quickViewOrderDetails('${order.id_orden}')" title="Clic para inspeccionar ficha técnica">
+        <strong>${escapeHtml(titleMain.toUpperCase())}</strong>
+        ${titleSub ? `<span class="home-kanban-card__sub">${escapeHtml(titleSub)}</span>` : ""}
+      </div>
+
+      <div class="home-kanban-card__meta">
+        <div class="home-kanban-meta-row" title="${escapeHtml(order.nombre_cliente || "")}">
+          <i class="fas fa-user"></i>
+          <span>${escapeHtml(order.nombre_cliente || "Sin cliente")}</span>
+        </div>
+        <div class="home-kanban-meta-row ${!assignedTechNames.length && colIdx >= 3 ? "is-warn" : ""}" title="${escapeHtml(techSummary)}">
+          <i class="fas fa-wrench"></i>
+          <span>${escapeHtml(techSummary)}${totalSubs > 0 ? ` <strong>(${doneSubs}/${totalSubs})</strong>` : ""}</span>
+        </div>
+        <div class="home-kanban-meta-row">
+          <i class="far fa-calendar-alt"></i>
+          <span>Ent: ${escapeHtml(entTxt)}</span>
+        </div>
+      </div>
+
+      <div class="home-kanban-card__finance">
+        ${hideFinance
+          ? `<span class="home-kanban-price-muted"><i class="fas fa-lock"></i> Taller</span>`
+          : `<div class="home-kanban-price-stack">
+               <strong class="home-kanban-price">$${totalNum.toFixed(2)}</strong>
+               ${saldoNum > 0.01
+                 ? `<span class="home-kanban-debt">Resto $${saldoNum.toFixed(2)}</span>`
+                 : `<span class="home-kanban-paid"><i class="fas fa-check-circle"></i> Pagada</span>`}
+             </div>`}
+        <span class="home-kanban-timer" title="Tiempo transcurrido en esta fase"><i class="far fa-clock"></i> ${elapsedTxt}</span>
+      </div>
+
+      <div class="home-kanban-card__actions">
+        <div class="home-kanban-icon-group">
+          ${colIdx > 0 && canManage
+            ? `<button type="button" class="home-kanban-icon-btn" onclick="moveKanbanOrderStep('${order.id_orden}', -1)" title="Devolver a la etapa anterior"><i class="fas fa-arrow-left"></i></button>`
+            : ""}
+          <button type="button" class="home-kanban-icon-btn" onclick="openDualGalleryInspector('${order.id_orden}')" title="Fotos (${photoCount})">
+            <i class="fas fa-camera"></i>${photoCount > 0 ? `<span class="home-kanban-icon-cnt">${photoCount}</span>` : ""}
+          </button>
+          <button type="button" class="home-kanban-icon-btn is-wa" onclick="openWhatsAppBudgetTextModal('${order.id_orden}')" title="Enviar mensaje por WhatsApp">
+            <i class="fab fa-whatsapp"></i>
+          </button>
+          <button type="button" class="home-kanban-icon-btn" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir Nota de Entrega PDF">
+            <i class="fas fa-file-pdf"></i>
+          </button>
+          ${!hideFinance && saldoNum > 0.01
+            ? `<button type="button" class="home-kanban-icon-btn is-pay" onclick="${payActionFn}" title="Registrar Abono / Pago"><i class="fas fa-hand-holding-usd"></i></button>`
+            : ""}
+        </div>
+        ${primaryCtaHtml}
+      </div>
+    </article>
+  `;
+}
+
+function buildHomeKanbanBoardData() {
+  const allOrders = Array.isArray(db.ordenes) ? db.ordenes : [];
+  const activeOrders = allOrders.filter((o) => o && getHomeKanbanColumnIndex(o.estado_actual) >= 0);
+  const countArchived = allOrders.filter((o) => o && o.estado_actual === "archivado").length;
+  const countCancelled = allOrders.filter((o) => o && o.estado_actual === "anulado").length;
+  const countArchivedWarranties = allOrders.filter((o) => o && o.estado_actual === "archivado" && o.garantia_activa).length;
+
+  const countPriority = activeOrders.filter((o) => Boolean(o.prioridad_alta)).length;
+  const countWarranty = activeOrders.filter((o) => Boolean(o.garantia_activa)).length;
+  const countDebt = activeOrders.filter((o) => Number(o.saldo_pendiente) > 0.01).length;
+
+  const qNorm = normalizeTextPlain(homeKanbanSearchQuery || "");
+  const filtered = activeOrders.filter((o) => {
+    if (homeKanbanFilter === "priority" && !o.prioridad_alta) return false;
+    if (homeKanbanFilter === "warranty" && !o.garantia_activa) return false;
+    if (homeKanbanFilter === "debt" && !(Number(o.saldo_pendiente) > 0.01)) return false;
+    if (homeKanbanDateFrom || homeKanbanDateTo) {
+      const entIso = getOrderEntryDateIso(o);
+      if (!entIso) return false;
+      if (homeKanbanDateFrom && entIso < homeKanbanDateFrom) return false;
+      if (homeKanbanDateTo && entIso > homeKanbanDateTo) return false;
+    }
+    if (!qNorm) return true;
+    const m = o.datos_motor || {};
+    const subTechs = (db.subtareas || [])
+      .filter((s) => s.orden_id === o.id_orden && s.nombre_tecnico)
+      .map((s) => s.nombre_tecnico)
+      .join(" ");
+    const haystack = normalizeTextPlain(
+      `${o.codigo_troquel || ""} ${o.nombre_cliente || ""} ${o.documento_cliente || ""} ${m.marca || ""} ${m.modelo || ""} ${m.tipo_pieza || ""} ${subTechs}`
+    );
+    return haystack.includes(qNorm);
+  });
+
+  const buckets = HOME_KANBAN_COLUMNS.map(() => []);
+  filtered.forEach((o) => {
+    const idx = getHomeKanbanColumnIndex(o.estado_actual);
+    if (idx >= 0) buckets[idx].push(o);
+  });
+
+  // Ordenar cada columna: Garantía Activa -> Prioridad -> Rechazo QC -> Troquel más reciente
+  buckets.forEach((list) => {
+    list.sort((a, b) => {
+      const pA = (a.garantia_activa ? 4 : 0) + (a.prioridad_alta ? 2 : 0) + (a.devuelto_calidad ? 1 : 0);
+      const pB = (b.garantia_activa ? 4 : 0) + (b.prioridad_alta ? 2 : 0) + (b.devuelto_calidad ? 1 : 0);
+      if (pB !== pA) return pB - pA;
+      const nA = parseInt(String(a.codigo_troquel || "0").replace(/\D/g, ""), 10) || 0;
+      const nB = parseInt(String(b.codigo_troquel || "0").replace(/\D/g, ""), 10) || 0;
+      return nB - nA;
+    });
+  });
+
+  const stageJumpsHtml = HOME_KANBAN_COLUMNS.map((col, idx) => `
+    <button type="button" class="home-kanban-jump-pill" style="--col-accent:${col.accent};" onclick="scrollToHomeKanbanColumn('${col.key}')">
+      <span class="home-kanban-jump-dot"></span>
+      <span>${col.shortLabel}</span>
+      <strong>${buckets[idx].length}</strong>
+    </button>
+  `).join("");
+
+  const columnsHtml = HOME_KANBAN_COLUMNS.map((col, idx) => {
+    const items = buckets[idx];
+    return `
+      <div id="home-kanban-col-${col.key}" class="home-kanban-col" data-kanban-col="${col.key}" style="--col-accent:${col.accent};">
+        <div class="home-kanban-col__head">
+          <div class="home-kanban-col__title">
+            <i class="fas ${col.icon}" style="color:${col.accent};"></i>
+            <span>${col.label}</span>
+          </div>
+          <span class="home-kanban-col__count">${items.length}</span>
+        </div>
+        <div class="home-kanban-col__body">
+          ${items.length
+            ? items.map((ord) => renderHomeKanbanCardHtml(ord, idx, false)).join("")
+            : `<div class="home-kanban-empty">Sin órdenes aquí</div>`}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  // Orden global para vistas Tarjetas y Tabla (todas las órdenes activas sin filtrar por etapa)
+  const flatSorted = filtered.slice().sort((a, b) => {
+    const pA = (a.garantia_activa ? 4 : 0) + (a.prioridad_alta ? 2 : 0) + (a.devuelto_calidad ? 1 : 0);
+    const pB = (b.garantia_activa ? 4 : 0) + (b.prioridad_alta ? 2 : 0) + (b.devuelto_calidad ? 1 : 0);
+    if (pB !== pA) return pB - pA;
+    const nA = parseInt(String(a.codigo_troquel || "0").replace(/\D/g, ""), 10) || 0;
+    const nB = parseInt(String(b.codigo_troquel || "0").replace(/\D/g, ""), 10) || 0;
+    return nB - nA;
+  });
+
+  const cardsGridHtml = flatSorted.length
+    ? `<div class="home-kanban-cards-grid">${flatSorted.map((ord) => renderHomeKanbanCardHtml(ord, getHomeKanbanColumnIndex(ord.estado_actual), true)).join("")}</div>`
+    : `<div class="home-kanban-empty" style="padding:36px 12px;">No hay órdenes activas que coincidan con los filtros.</div>`;
+
+  const hideFinanceTbl = Boolean(currentUser && (currentUser.rol === "tecnico" || currentUser.rol === "recepcion"));
+  const canManageTbl = Boolean(currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
+  const tableViewHtml = `
+    <div class="data-table-wrapper">
+      <table class="renacer-table home-board-table">
+        <thead>
+          <tr>
+            <th>#Troquel</th>
+            <th>Vehículo / Pieza</th>
+            <th>Cliente</th>
+            <th>Fase Actual</th>
+            <th>Asignación</th>
+            ${hideFinanceTbl ? "" : "<th>Saldo / Total</th>"}
+            <th>Acciones</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${flatSorted.length
+            ? flatSorted.map((ord) => {
+                const cIdx = getHomeKanbanColumnIndex(ord.estado_actual);
+                const cMeta = HOME_KANBAN_COLUMNS[cIdx] || HOME_KANBAN_COLUMNS[0];
+                const m = ord.datos_motor || {};
+                const vehMain = String(m.modelo || m.marca || m.tipo_pieza || "Pieza").trim();
+                const vehSub = [m.modelo ? m.marca : "", m.tipo_pieza].filter(Boolean).join(" · ");
+                const subs = (db.subtareas || []).filter((s) => s.orden_id === ord.id_orden);
+                const techs = [];
+                subs.forEach((s) => {
+                  const nm = String(s.nombre_tecnico || "").trim();
+                  if (s.tecnico_id && nm && nm !== "Sin asignar" && !techs.includes(nm)) techs.push(nm);
+                });
+                const assigned = techs.length > 0;
+                const saldoN = Math.max(0, Number(ord.saldo_pendiente || 0));
+                const totalN = Number(ord.monto_total || 0);
+                return `
+                  <tr>
+                    <td>
+                      <button type="button" class="home-kanban-troquel" onclick="quickViewOrderDetails('${ord.id_orden}')">#${escapeHtml(ord.codigo_troquel)}</button>
+                      ${ord.garantia_activa ? ` <span class="home-kanban-pill home-kanban-pill--warranty">GAR</span>` : ""}
+                      ${ord.prioridad_alta ? ` <span class="home-kanban-pill home-kanban-pill--prio"><i class="fas fa-bolt"></i></span>` : ""}
+                    </td>
+                    <td style="cursor:pointer;" onclick="quickViewOrderDetails('${ord.id_orden}')">
+                      <strong>${escapeHtml(vehMain.toUpperCase())}</strong>
+                      ${vehSub ? `<div style="font-size:11px; color:var(--text-muted);">${escapeHtml(vehSub)}</div>` : ""}
+                    </td>
+                    <td>${escapeHtml(ord.nombre_cliente || "Sin cliente")}</td>
+                    <td>
+                      <span class="home-kanban-stage-chip" style="--col-accent:${cMeta.accent};">${cMeta.label}</span>
+                    </td>
+                    <td>
+                      <span class="home-kanban-assign-tag ${assigned ? "is-assigned" : "is-unassigned"}" title="${escapeHtml(techs.join(", ") || "Sin asignar")}">
+                        <i class="fas ${assigned ? "fa-user-check" : "fa-user-clock"}"></i> ${assigned ? escapeHtml(techs[0]) + (techs.length > 1 ? ` +${techs.length - 1}` : "") : "Sin asignar"}
+                      </span>
+                    </td>
+                    ${hideFinanceTbl ? "" : `
+                      <td style="font-family:'JetBrains Mono',monospace;">
+                        <div style="font-weight:900;">$${totalN.toFixed(2)}</div>
+                        ${saldoN > 0.01
+                          ? `<span class="home-kanban-debt">Resto $${saldoN.toFixed(2)}</span>`
+                          : `<span class="home-kanban-paid"><i class="fas fa-check-circle"></i> Pagada</span>`}
+                      </td>
+                    `}
+                    <td>
+                      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                        ${cIdx > 0 && canManageTbl ? `<button type="button" class="home-kanban-icon-btn" onclick="moveKanbanOrderStep('${ord.id_orden}', -1)" title="Etapa anterior"><i class="fas fa-arrow-left"></i></button>` : ""}
+                        <button type="button" class="home-kanban-icon-btn" onclick="quickViewOrderDetails('${ord.id_orden}')" title="Ver ficha"><i class="fas fa-eye"></i></button>
+                        <button type="button" class="home-kanban-cta home-kanban-cta--next" onclick="${cIdx === 4 ? `openQualityAndDeliveryModal('${ord.id_orden}')` : (cIdx === 5 ? `openDeliverAndArchiveModal('${ord.id_orden}')` : `moveKanbanOrderStep('${ord.id_orden}', 1)`)}" style="padding:4px 8px;">
+                          ${cIdx === 5 ? "Entregar" : "Avanzar →"}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join("")
+            : `<tr><td colspan="${hideFinanceTbl ? 6 : 7}" style="text-align:center; padding:22px; color:var(--text-muted);">No hay órdenes activas que coincidan con los filtros.</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  // Bloque desplegable de Entregados/Archivados y Anulados al final del tablero (Video #3 Jesús)
+  const filterClosedOrder = (o) => {
+    if (homeKanbanDateFrom || homeKanbanDateTo) {
+      const entIso = getOrderEntryDateIso(o);
+      if (!entIso) return false;
+      if (homeKanbanDateFrom && entIso < homeKanbanDateFrom) return false;
+      if (homeKanbanDateTo && entIso > homeKanbanDateTo) return false;
+    }
+    if (!qNorm) return true;
+    const m = o.datos_motor || {};
+    const hay = normalizeTextPlain(`${o.codigo_troquel || ""} ${o.nombre_cliente || ""} ${m.marca || ""} ${m.modelo || ""} ${m.tipo_pieza || ""}`);
+    return hay.includes(qNorm);
+  };
+  const archivedFiltered = allOrders.filter((o) => o && o.estado_actual === "archivado" && filterClosedOrder(o));
+  const cancelledFiltered = allOrders.filter((o) => o && o.estado_actual === "anulado" && filterClosedOrder(o));
+
+  const renderClosedMiniItem = (o, isCancelled) => {
+    const m = o.datos_motor || {};
+    const veh = `${m.modelo || ""} ${m.marca || ""}`.trim() || (m.tipo_pieza || "Pieza");
+    const exitIso = getOrderExitDateIso(o);
+    return `
+      <div class="home-kanban-closed-item ${isCancelled ? "is-cancelled" : ""}" onclick="quickViewOrderDetails('${o.id_orden}')">
+        <span class="home-kanban-troquel">#${escapeHtml(o.codigo_troquel)}</span>
+        <strong class="home-kanban-closed-veh">${escapeHtml(veh.toUpperCase())}</strong>
+        <span class="home-kanban-closed-cli">${escapeHtml(o.nombre_cliente || "")}</span>
+        ${o.garantia_activa ? `<span class="home-kanban-pill home-kanban-pill--warranty">GAR</span>` : ""}
+        <span class="home-kanban-closed-date">${exitIso ? formatDateHuman(exitIso, false) : formatDateHuman(o.fecha_ingreso, false)}</span>
+      </div>
+    `;
+  };
+
+  const archivedDrawerHtml = homeKanbanShowArchived
+    ? `
+      <div class="home-kanban-closed-drawer">
+        <div class="home-kanban-closed-col">
+          <div class="home-kanban-closed-col__head">
+            <span><i class="fas fa-box-archive" style="color:#10b981;"></i> Entregadas / Archivadas (${archivedFiltered.length})</span>
+          </div>
+          <div class="home-kanban-closed-list">
+            ${archivedFiltered.length
+              ? archivedFiltered.slice(0, 40).map((o) => renderClosedMiniItem(o, false)).join("")
+              : `<div class="home-kanban-empty" style="padding:14px;">Sin órdenes entregadas en este filtro.</div>`}
+          </div>
+        </div>
+        <div class="home-kanban-closed-col">
+          <div class="home-kanban-closed-col__head">
+            <span><i class="fas fa-ban" style="color:#ef4444;"></i> Anuladas (${cancelledFiltered.length})</span>
+          </div>
+          <div class="home-kanban-closed-list">
+            ${cancelledFiltered.length
+              ? cancelledFiltered.slice(0, 40).map((o) => renderClosedMiniItem(o, true)).join("")
+              : `<div class="home-kanban-empty" style="padding:14px;">Sin órdenes anuladas en este filtro.</div>`}
+          </div>
+        </div>
+      </div>
+    `
+    : "";
+
+  const activeBoardBodyHtml = homeKanbanViewMode === "cards"
+    ? cardsGridHtml
+    : homeKanbanViewMode === "table"
+      ? tableViewHtml
+      : `<div id="home-kanban-columns-grid" class="home-kanban-columns">${columnsHtml}</div>`;
+
+  return {
+    stageJumpsHtml,
+    columnsHtml,
+    cardsGridHtml,
+    tableViewHtml,
+    activeBoardBodyHtml,
+    archivedDrawerHtml,
+    totalMatched: filtered.length,
+    totalActive: activeOrders.length,
+    countArchived,
+    countCancelled,
+    countArchivedWarranties,
+    countPriority,
+    countWarranty,
+    countDebt
+  };
+}
+
+function refreshHomeKanbanDom() {
+  const data = buildHomeKanbanBoardData();
+  const bodyWrap = document.getElementById("home-kanban-body-wrap");
+  const jumpsEl = document.getElementById("home-kanban-stage-jumps");
+  const countEl = document.getElementById("home-kanban-count-label");
+  const closedWrap = document.getElementById("home-kanban-closed-wrap");
+  const closedBtn = document.getElementById("home-kanban-closed-toggle-btn");
+  if (bodyWrap) bodyWrap.innerHTML = data.activeBoardBodyHtml;
+  if (jumpsEl) {
+    jumpsEl.innerHTML = data.stageJumpsHtml;
+    jumpsEl.style.display = homeKanbanViewMode === "kanban" ? "" : "none";
+  }
+  if (countEl) countEl.textContent = `${data.totalMatched} de ${data.totalActive} activas`;
+  if (closedWrap) closedWrap.innerHTML = data.archivedDrawerHtml;
+  if (closedBtn) {
+    closedBtn.innerHTML = homeKanbanShowArchived
+      ? `Ocultar <i class="fas fa-chevron-up"></i>`
+      : `Desplegar aquí <i class="fas fa-chevron-down"></i>`;
+  }
+  document.querySelectorAll(".home-kanban-filter-pill").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-kanban-filter") === homeKanbanFilter);
+  });
+  document.querySelectorAll(".home-kanban-date-pill").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-kanban-date") === homeKanbanDatePreset);
+  });
+  document.querySelectorAll(".home-kanban-density-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-kanban-density") === homeKanbanDensity);
+  });
+  document.querySelectorAll(".home-kanban-view-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-kanban-view") === homeKanbanViewMode);
+  });
+  const fromEl = document.getElementById("home-kanban-date-from");
+  const toEl = document.getElementById("home-kanban-date-to");
+  if (fromEl && fromEl.value !== homeKanbanDateFrom) fromEl.value = homeKanbanDateFrom;
+  if (toEl && toEl.value !== homeKanbanDateTo) toEl.value = homeKanbanDateTo;
+}
+
+function setHomeKanbanViewMode(mode) {
+  homeKanbanViewMode = ["kanban", "cards", "table"].includes(mode) ? mode : "kanban";
+  safeLocalStorageSet("RENACER_HOME_BOARD_VIEW", homeKanbanViewMode);
+  refreshHomeKanbanDom();
+}
+
+function toggleHomeKanbanArchivedDrawer() {
+  homeKanbanShowArchived = !homeKanbanShowArchived;
+  refreshHomeKanbanDom();
+}
+
+function onHomeKanbanSearchInput(val) {
+  homeKanbanSearchQuery = String(val || "");
+  refreshHomeKanbanDom();
+}
+
+function setHomeKanbanFilter(mode) {
+  const valid = ["all", "priority", "warranty", "debt"];
+  homeKanbanFilter = valid.includes(mode) ? mode : "all";
+  refreshHomeKanbanDom();
+}
+
+function setHomeKanbanDatePreset(preset) {
+  const p = String(preset || "todas");
+  const todayIso = getLocalIsoDate();
+  if (p === "hoy") {
+    homeKanbanDatePreset = "hoy";
+    homeKanbanDateFrom = todayIso;
+    homeKanbanDateTo = todayIso;
+  } else if (p === "semana") {
+    const wk = getSicsWeekDays(0);
+    homeKanbanDatePreset = "semana";
+    homeKanbanDateFrom = wk[0].iso;
+    homeKanbanDateTo = wk[6].iso;
+  } else if (p === "mes") {
+    const parts = todayIso.split("-");
+    const y = Number(parts[0]) || new Date().getFullYear();
+    const m = Number(parts[1]) || (new Date().getMonth() + 1);
+    const lastDay = new Date(y, m, 0).getDate();
+    homeKanbanDatePreset = "mes";
+    homeKanbanDateFrom = `${y}-${String(m).padStart(2, "0")}-01`;
+    homeKanbanDateTo = `${y}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+  } else {
+    homeKanbanDatePreset = "todas";
+    homeKanbanDateFrom = "";
+    homeKanbanDateTo = "";
+  }
+  refreshHomeKanbanDom();
+}
+
+function setHomeKanbanDateValue(which, val) {
+  const clean = String(val || "").trim();
+  if (which === "from") homeKanbanDateFrom = clean;
+  else if (which === "to") homeKanbanDateTo = clean;
+  homeKanbanDatePreset = (homeKanbanDateFrom || homeKanbanDateTo) ? "custom" : "todas";
+  refreshHomeKanbanDom();
+}
+
+function setHomeKanbanDensity(mode) {
+  homeKanbanDensity = mode === "detailed" ? "detailed" : "compact";
+  safeLocalStorageSet("RENACER_KANBAN_DENSITY", homeKanbanDensity);
+  refreshHomeKanbanDom();
+}
+
+function scrollToHomeKanbanColumn(colKey) {
+  const el = document.getElementById(`home-kanban-col-${colKey}`);
+  if (el && typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }
+}
+
+function openPipelineWarrantyFilter() {
+  pipelineOnlyActiveWarranties = true;
+  pipelineIncludeAllHistory = false;
+  currentTab = "pipeline";
+  renderApp();
+}
+
+function moveKanbanOrderStep(orderId, direction) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const curIdx = getHomeKanbanColumnIndex(order.estado_actual);
+  if (curIdx < 0) return;
+
+  const dir = direction >= 0 ? 1 : -1;
+  const nextIdx = curIdx + dir;
+
+  if (nextIdx < 0) {
+    showToast("Esta orden ya está en la primera etapa (1. Recepción).", "info");
+    return;
+  }
+  if (nextIdx >= HOME_KANBAN_COLUMNS.length) {
+    openDeliverAndArchiveModal(orderId);
+    return;
+  }
+
+  // Flujos con reglas oficiales de Renacer
+  if (curIdx === 3 && nextIdx === 4) {
+    moveOrderToQualityControl(orderId);
+    return;
+  }
+  if (curIdx === 4 && nextIdx === 5) {
+    openQualityAndDeliveryModal(orderId);
+    return;
+  }
+
+  const targetCol = HOME_KANBAN_COLUMNS[nextIdx];
+  const prevCol = HOME_KANBAN_COLUMNS[curIdx];
+  const nowTs = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
+  const nowStr = getLocalIsoDateTime();
+
+  order.estado_actual = targetCol.targetState;
+  order.stage_updated_at = nowTs;
+  order.updated_at = nowTs;
+  if (nextIdx < 5) {
+    order.fecha_entrega = "";
+  }
+
+  db.bitacora.push({
+    id_mensaje: "MSG-" + nowTs,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    autor_id: currentUser ? currentUser.id_usuario : "USR-SYS",
+    autor_nombre: currentUser ? currentUser.nombre : "Gerencia",
+    autor_rol: currentUser ? currentUser.rol_label : "Gerencia",
+    tipo_evento: "cambio_etapa",
+    mensaje: `Tablero Kanban: Orden movida de ${prevCol.label} a ${targetCol.label} por ${currentUser ? currentUser.nombre : "Gerencia"}.`,
+    foto_adjunta_url: "",
+    fecha_hora: nowStr
+  });
+
+  saveDatabase(`Kanban: #${order.codigo_troquel} -> ${targetCol.label}`);
+  flushCloudPush(true, { reason: `Kanban #${order.codigo_troquel} -> ${targetCol.label}`, actorRole: currentUser ? currentUser.rol : null });
+  renderScreen();
+  showToast(`Orden #${order.codigo_troquel} movida a ${targetCol.label}.`, "success");
+}
+
+function renderHomeKanbanBoardSection() {
+  const data = buildHomeKanbanBoardData();
+  return `
+    <section id="home-kanban-board-section" class="home-kanban-shell">
+      <div class="home-kanban-header">
+        <div>
+          <div class="home-kanban-eyebrow">
+            <i class="fas fa-columns"></i> TABLERO KANBAN EN VIVO · SOLO EN INICIO
+          </div>
+          <h3 class="home-kanban-title">
+            Tablero de Órdenes en Taller
+            <span id="home-kanban-count-label" class="home-kanban-total-pill">${data.totalMatched} de ${data.totalActive} activas</span>
+          </h3>
+          <div class="home-kanban-subtitle">
+            Mueve piezas adelante o atrás entre las 6 fases · Seguimiento de Órdenes mantiene su vista clásica completa
+          </div>
+        </div>
+        <div class="home-kanban-header-actions">
+          <div class="home-kanban-density-toggle" title="Cambiar entre vista Kanban, Tarjetas o Tabla (muestra todas las órdenes activas)">
+            <button type="button" class="home-kanban-density-btn home-kanban-view-btn ${homeKanbanViewMode === "kanban" ? "active" : ""}" data-kanban-view="kanban" onclick="setHomeKanbanViewMode('kanban')">
+              <i class="fas fa-columns"></i> Kanban
+            </button>
+            <button type="button" class="home-kanban-density-btn home-kanban-view-btn ${homeKanbanViewMode === "cards" ? "active" : ""}" data-kanban-view="cards" onclick="setHomeKanbanViewMode('cards')">
+              <i class="fas fa-th-large"></i> Tarjetas
+            </button>
+            <button type="button" class="home-kanban-density-btn home-kanban-view-btn ${homeKanbanViewMode === "table" ? "active" : ""}" data-kanban-view="table" onclick="setHomeKanbanViewMode('table')">
+              <i class="fas fa-table-list"></i> Tabla
+            </button>
+          </div>
+          <div class="home-kanban-density-toggle" title="Cambiar entre tarjetas limpias/minimalistas o tarjetas con detalle completo">
+            <button type="button" class="home-kanban-density-btn ${homeKanbanDensity !== "detailed" ? "active" : ""}" data-kanban-density="compact" onclick="setHomeKanbanDensity('compact')">
+              <i class="fas fa-compress-alt"></i> Compacta
+            </button>
+            <button type="button" class="home-kanban-density-btn ${homeKanbanDensity === "detailed" ? "active" : ""}" data-kanban-density="detailed" onclick="setHomeKanbanDensity('detailed')">
+              <i class="fas fa-expand-alt"></i> Detallada
+            </button>
+          </div>
+          ${data.countArchivedWarranties > 0
+            ? `<button type="button" class="btn btn--danger btn--xs" onclick="openPipelineWarrantyFilter()" title="Ver piezas archivadas con garantía activa">
+                 <i class="fas fa-shield-halved"></i> ${data.countArchivedWarranties} Garantía(s) Archivada(s)
+               </button>`
+            : ""}
+          <button type="button" class="btn btn--ghost btn--xs" onclick="navigateTab('pipeline')" title="Abrir vista clásica de Seguimiento de Órdenes">
+            Ver Seguimiento Completo <i class="fas fa-arrow-right"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- FILTRO DE PERÍODO Y RANGO DE FECHAS (Hoy · Semana · Mes · Todas + Rango) -->
+      <div class="home-kanban-datebar">
+        <div class="home-kanban-date-presets">
+          <span class="home-kanban-date-label"><i class="far fa-calendar-alt"></i> Período:</span>
+          <button type="button" class="home-kanban-date-pill ${homeKanbanDatePreset === "hoy" ? "active" : ""}" data-kanban-date="hoy" onclick="setHomeKanbanDatePreset('hoy')">Hoy</button>
+          <button type="button" class="home-kanban-date-pill ${homeKanbanDatePreset === "semana" ? "active" : ""}" data-kanban-date="semana" onclick="setHomeKanbanDatePreset('semana')">Semana</button>
+          <button type="button" class="home-kanban-date-pill ${homeKanbanDatePreset === "mes" ? "active" : ""}" data-kanban-date="mes" onclick="setHomeKanbanDatePreset('mes')">Mes</button>
+          <button type="button" class="home-kanban-date-pill ${homeKanbanDatePreset === "todas" ? "active" : ""}" data-kanban-date="todas" onclick="setHomeKanbanDatePreset('todas')">Todas</button>
+        </div>
+        <div class="home-kanban-date-range">
+          <label>Desde <input type="date" id="home-kanban-date-from" value="${escapeHtml(homeKanbanDateFrom)}" onchange="setHomeKanbanDateValue('from', this.value)" /></label>
+          <label>Hasta <input type="date" id="home-kanban-date-to" value="${escapeHtml(homeKanbanDateTo)}" onchange="setHomeKanbanDateValue('to', this.value)" /></label>
+        </div>
+      </div>
+
+      <div class="home-kanban-toolbar">
+        <div class="home-kanban-search-wrap">
+          <i class="fas fa-search"></i>
+          <input
+            type="text"
+            id="home-kanban-search-input"
+            class="home-kanban-search-input"
+            placeholder="Buscar #troquel, cliente, vehículo o técnico..."
+            value="${escapeHtml(homeKanbanSearchQuery)}"
+            oninput="onHomeKanbanSearchInput(this.value)"
+          />
+        </div>
+        <div class="home-kanban-filters">
+          <button type="button" class="home-kanban-filter-pill ${homeKanbanFilter === "all" ? "active" : ""}" data-kanban-filter="all" onclick="setHomeKanbanFilter('all')">
+            Todas (${data.totalActive})
+          </button>
+          <button type="button" class="home-kanban-filter-pill ${homeKanbanFilter === "priority" ? "active" : ""}" data-kanban-filter="priority" onclick="setHomeKanbanFilter('priority')">
+            <i class="fas fa-bolt" style="color:#22c55e;"></i> Prioridad (${data.countPriority})
+          </button>
+          <button type="button" class="home-kanban-filter-pill ${homeKanbanFilter === "warranty" ? "active" : ""}" data-kanban-filter="warranty" onclick="setHomeKanbanFilter('warranty')">
+            <i class="fas fa-shield-halved" style="color:#ef4444;"></i> Garantías (${data.countWarranty})
+          </button>
+          <button type="button" class="home-kanban-filter-pill ${homeKanbanFilter === "debt" ? "active" : ""}" data-kanban-filter="debt" onclick="setHomeKanbanFilter('debt')">
+            <i class="fas fa-coins" style="color:#f59e0b;"></i> Con Resto (${data.countDebt})
+          </button>
+        </div>
+      </div>
+
+      <div id="home-kanban-stage-jumps" class="home-kanban-stage-jumps" style="${homeKanbanViewMode === "kanban" ? "" : "display:none;"}">
+        ${data.stageJumpsHtml}
+      </div>
+
+      <div id="home-kanban-body-wrap">
+        ${data.activeBoardBodyHtml}
+      </div>
+
+      <div class="home-kanban-footer-bar">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span><i class="fas fa-box-archive"></i> Entregadas / Archivadas: <strong>${data.countArchived}</strong> · <i class="fas fa-ban"></i> Anuladas: <strong>${data.countCancelled}</strong></span>
+          <button type="button" id="home-kanban-closed-toggle-btn" class="btn btn--ghost btn--xs" onclick="toggleHomeKanbanArchivedDrawer()" style="padding:3px 9px; font-size:11px;">
+            ${homeKanbanShowArchived ? `Ocultar <i class="fas fa-chevron-up"></i>` : `Desplegar aquí <i class="fas fa-chevron-down"></i>`}
+          </button>
+        </div>
+        <button type="button" class="btn-clean-link" onclick="navigateTab('pipeline')" style="font-size:11.5px; font-weight:800; color:var(--renacer-gold);">
+          Ir al historial completo en Seguimiento <i class="fas fa-arrow-right"></i>
+        </button>
+      </div>
+      <div id="home-kanban-closed-wrap">
+        ${data.archivedDrawerHtml}
+      </div>
+    </section>
+  `;
+}
+
+/* ============================================================================
    DASHBOARD EJECUTIVO PRINCIPAL (OFICIAL WEB RENACER 2026 - DISEÑO INTEGRAL)
    Métricas Independientes: Ingresos, Egresos, Cuentas por Cobrar y Activos Totales
    Tasas Duales BCV vs Binance/Paralelo + Remuneración y Adelantos de Socios
@@ -10139,11 +11266,6 @@ function renderDashboardScreen() {
   const countQC   = db.ordenes.filter((o) => o.estado_actual === "control_calidad").length;
   const countDone = db.ordenes.filter((o) => o.estado_actual === "entregado").length;
 
-  const recentOrdersHtml = db.ordenes
-    .slice(0, 6)
-    .map((o) => renderOrderCardTelegramStyle(o))
-    .join("");
-
   const configuredAccounts = balancesInfo.accounts || getConfiguredBankAccounts();
 
   return `
@@ -10195,58 +11317,14 @@ function renderDashboardScreen() {
         </div>
       </div>
 
-      <!-- KPI STRIP EJECUTIVO UNIFORME (MISMO ESTILO LIMPIO Y COMPACTO DE FINANZAS — v48) -->
-      <div class="kpi-strip" style="grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); margin-bottom:0;">
-        <div class="kpi-card">
-          <span class="kpi-label"><i class="fas fa-arrow-circle-down" style="color:#16a34a;"></i> Ingresos Totales (Caja)</span>
-          <div class="kpi-value" style="color:#16a34a;">$${totalIngresos.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fde047; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalIngresos * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
-          <span class="kpi-sub">Pagos 100%, abonos y cobros verificados</span>
-        </div>
-
-        <div class="kpi-card">
-          <span class="kpi-label"><i class="fas fa-arrow-circle-up" style="color:#dc2626;"></i> Egresos Totales</span>
-          <div class="kpi-value" style="color:#dc2626;">$${totalEgresos.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalEgresos * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
-          <span class="kpi-sub">Insumos, nómina destajo y servicios</span>
-        </div>
-
-        <div class="kpi-card" style="cursor:pointer; border:1px solid rgba(245, 158, 11, 0.35);" onclick="navigateTab('accounts_receivable')" title="Ver desglose detallado de cuentas por cobrar">
-          <span class="kpi-label" style="display:flex; justify-content:space-between; align-items:center;">
-            <span><i class="fas fa-file-invoice-dollar" style="color:#f59e0b;"></i> Cuentas por Cobrar</span>
-            <span style="font-size:10px; padding:1px 7px; border-radius:99px; background:rgba(245,158,11,0.2); color:#fde047; font-weight:800;">${countCuentasPorCobrar} Fact.</span>
-          </span>
-          <div class="kpi-value" style="color:#f59e0b;">$${totalCuentasPorCobrar.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fef08a; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCuentasPorCobrar * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
-          <span class="kpi-sub">Saldos en calle · Ver detalle <i class="fas fa-arrow-right"></i></span>
-        </div>
-
-        <div class="kpi-card" style="cursor:pointer; border:1px solid rgba(239, 68, 68, 0.35);" onclick="openNewAccountPayableModal()" title="Cuentas por Pagar combinadas: Proveedores/Préstamos + Personal pendiente por liquidar">
-          <span class="kpi-label" style="display:flex; justify-content:space-between; align-items:center; gap:4px; flex-wrap:wrap;">
-            <span><i class="fas fa-industry" style="color:#f87171;"></i> Cuentas por Pagar</span>
-            <span style="font-size:10px; padding:1px 7px; border-radius:99px; background:rgba(239,68,68,0.18); color:#fca5a5; font-weight:800;">${cxpActivas.length} Act.${payrollPayables.pendingCount > 0 ? ` · ${payrollPayables.pendingCount} Pers.` : ""}</span>
-          </span>
-          <div class="kpi-value" style="color:#f87171;">$${totalCxpCombinado.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(totalCxpCombinado * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
-          <span class="kpi-sub" style="display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center;">
-            <span>Prov./Prést.: <strong>$${totalCxpPendiente.toFixed(2)}</strong></span>
-            <span>·</span>
-            <span onclick="event.stopPropagation(); navigateTab('commissions_hr');" style="color:#f59e0b; font-weight:900; text-decoration:underline; cursor:pointer;" title="Ver desglose en Personal y Comisiones (Admin $${payrollPayables.administrativos.toFixed(2)} · Téc $${payrollPayables.tecnicos.toFixed(2)} · Ext $${payrollPayables.externos.toFixed(2)})">Personal: $${payrollPayables.totalPersonal.toFixed(2)} <i class="fas fa-arrow-right" style="font-size:9px;"></i></span>
-          </span>
-        </div>
-
-        <div class="kpi-card" style="border:1.5px solid rgba(245, 223, 0, 0.45);">
-          <span class="kpi-label"><i class="fas fa-vault" style="color:var(--renacer-gold);"></i> Disponibilidad Líquida</span>
-          <div class="kpi-value" style="color:var(--renacer-gold);">$${cajaDisponible.toFixed(2)}</div>
-          <div style="font-size:11.5px; color:#7dd3fc; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${(cajaDisponible * tasaActiva).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bs.</div>
-          <span class="kpi-sub"><i class="fas fa-gears" style="color:var(--renacer-gold);"></i> Motores en Taller: <strong style="color:var(--renacer-gold);">$${valorPiezasEnTaller.toFixed(2)}</strong></span>
-        </div>
-      </div>
-
-      <!-- TIRA HORIZONTAL DE CUENTAS Y BANCOS (IDÉNTICA AL ESTILO LIMPIO DE FINANZAS — v48) -->
+      <!-- TIRA HORIZONTAL DE CUENTAS Y BANCOS (INICIO ULTRALIMPIO v53.5: SOLO TASAS + SALDOS POR CUENTA + TABLERO KANBAN) -->
       <div style="background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:16px; padding:12px 18px;">
         <div style="font-size:11px; font-weight:900; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.6px; margin-bottom:10px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-          <span><i class="fas fa-building-columns" style="color:var(--renacer-gold);"></i> SALDOS LÍQUIDOS DISPONIBLES POR CUENTA Y CAJA (ACUMULADO GLOBAL REAL)</span>
+          <span style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span><i class="fas fa-building-columns" style="color:var(--renacer-gold);"></i> SALDOS LÍQUIDOS DISPONIBLES POR CUENTA Y CAJA (ACUMULADO GLOBAL REAL)</span>
+            <span style="font-size:10.5px; padding:2px 8px; border-radius:99px; background:rgba(245,223,0,0.14); color:var(--renacer-gold); font-family:'JetBrains Mono',monospace;">Líquido: $${cajaDisponible.toFixed(2)} · ≈ ${formatBsAmount(cajaDisponible * tasaActiva)} Bs.</span>
+            <span style="font-size:10.5px; padding:2px 8px; border-radius:99px; background:rgba(56,189,248,0.14); color:#38bdf8; font-family:'JetBrains Mono',monospace;">Motores en Taller: $${valorPiezasEnTaller.toFixed(2)}</span>
+          </span>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button type="button" class="btn btn--ghost btn--xs" onclick="openManageBankAccountsModal()" style="border-color:rgba(2,132,199,0.45); color:#0284c7;">
               <i class="fas fa-sliders"></i> Gestionar Cuentas / Saldo Inicial
@@ -10259,6 +11337,9 @@ function renderDashboardScreen() {
             </button>
             <button type="button" class="btn btn--ghost btn--xs" onclick="navigateTab('finances_ledger')">
               <i class="fas fa-book-open"></i> Libro Diario
+            </button>
+            <button type="button" class="btn btn--ghost btn--xs" onclick="navigateTab('accounts_payable')" style="border-color:rgba(239,68,68,0.4); color:#f87171;">
+              <i class="fas fa-file-invoice"></i> Cuentas por Pagar
             </button>
           </div>
         </div>
@@ -10284,146 +11365,8 @@ function renderDashboardScreen() {
         </div>
       </div>
 
-      <!-- PANEL DE ACCIONES RÁPIDAS DEL TALLER (ESTILO FINANZAS v48) -->
-      <div style="background:var(--bg-card); border:1px solid var(--border-subtle); border-radius:16px; padding:14px 18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-        <div>
-          <div style="font-size:15px; font-weight:900; display:flex; align-items:center; gap:8px;">
-            <i class="fas fa-bolt" style="color:var(--renacer-gold);"></i> Acciones Rápidas de Taller y Caja
-          </div>
-          <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
-            Recepción de motores, movimientos de caja, préstamos y cobros en 1 clic.
-          </div>
-        </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn--gold" onclick="openNewOrderModal()" style="font-weight:900;">
-            <i class="fas fa-plus-circle"></i> Nueva Orden
-          </button>
-          <button type="button" class="btn btn--danger" onclick="openNewFinanceMovementModal('egreso')">
-            <i class="fas fa-minus-circle"></i> Registrar Gasto
-          </button>
-          <button type="button" class="btn btn--warning" onclick="openQuickUniversalAdvanceModal()" style="font-weight:900;" title="Registrar vale o adelanto a Gerencia, Técnicos o Aliados viendo su saldo disponible">
-            <i class="fas fa-money-bill-transfer"></i> Vales / Adelantos
-          </button>
-          <button type="button" class="btn btn--success" onclick="openNewFinanceMovementModal('ingreso')">
-            <i class="fas fa-plus-circle"></i> Ingreso Extra
-          </button>
-          <button type="button" class="btn btn--transfer-sky" onclick="openTransferBetweenAccountsModal()">
-            <i class="fas fa-right-left"></i> Transferencia
-          </button>
-          <button type="button" class="btn btn--ghost" onclick="openNewAccountPayableModal()" style="border-color:rgba(239, 68, 68, 0.4); color:#f87171;">
-            <i class="fas fa-file-invoice"></i> Cuenta por Pagar
-          </button>
-          <button type="button" class="btn btn--ghost" onclick="navigateTab('accounts_receivable')" style="border-color:rgba(245, 158, 11, 0.45); color:#f59e0b;">
-            <i class="fas fa-file-invoice-dollar"></i> Por Cobrar (${countCuentasPorCobrar})
-          </button>
-        </div>
-      </div>
-
-      <!-- MÓDULO DE PRÉSTAMOS Y CUENTAS POR PAGAR (MAQUINARIAS / PROVEEDORES) -->
-      <div style="background:var(--bg-card); border:1px solid var(--border-color); border-radius:16px; padding:18px 20px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
-          <div>
-            <div style="font-size:11px; font-weight:900; color:#f87171; text-transform:uppercase;">PASIVOS Y FINANCIAMIENTOS DE TALLER</div>
-            <h3 style="font-size:17px; font-weight:900; margin-top:2px;">
-              <i class="fas fa-industry" style="color:#f87171;"></i> Cuentas por Pagar &amp; Préstamos de Maquinaria
-            </h3>
-          </div>
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <div style="font-size:12.5px; color:var(--text-secondary);">
-              Deudas/Prov.: <strong style="color:#ef4444; font-family:'JetBrains Mono',monospace;">$${totalCxpPendiente.toFixed(2)}</strong>
-              · Personal: <strong style="color:#f59e0b; font-family:'JetBrains Mono',monospace; cursor:pointer; text-decoration:underline;" onclick="navigateTab('commissions_hr')">$${payrollPayables.totalPersonal.toFixed(2)}</strong>
-              · Total: <strong style="color:#ef4444; font-family:'JetBrains Mono',monospace;">$${totalCxpCombinado.toFixed(2)}</strong>
-            </div>
-            <button type="button" class="btn btn--ghost btn--xs" onclick="navigateTab('commissions_hr')" title="Ir a Personal y Comisiones">
-              <i class="fas fa-users"></i> Personal ($${payrollPayables.totalPersonal.toFixed(2)})
-            </button>
-            <button type="button" class="btn btn--danger btn--xs" onclick="openNewAccountPayableModal()">
-              <i class="fas fa-plus"></i> Registrar Préstamo / Compra
-            </button>
-          </div>
-        </div>
-
-        <div class="data-table-wrapper">
-          <table class="renacer-table">
-            <thead>
-              <tr>
-                <th>Acreedor / Proveedor</th>
-                <th>Concepto / Maquinaria</th>
-                <th>Monto Total</th>
-                <th>Abonado</th>
-                <th>Saldo Pendiente</th>
-                <th>Estado</th>
-                <th>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${(db.cuentas_por_pagar || []).length
-                ? (db.cuentas_por_pagar || [])
-                    .map(
-                      (c) => `
-                    <tr>
-                      <td><strong>${escapeHtml(c.acreedor)}</strong></td>
-                      <td>${escapeHtml(c.concepto)}</td>
-                      <td style="font-family:'JetBrains Mono',monospace;">$${Number(c.monto_total).toFixed(2)}</td>
-                      <td style="font-family:'JetBrains Mono',monospace; color:#22c55e;">$${Number(c.monto_abonado || 0).toFixed(2)}</td>
-                      <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:${c.saldo_pendiente > 0 ? "#ef4444" : "#22c55e"};">
-                        $${Number(c.saldo_pendiente).toFixed(2)}
-                      </td>
-                      <td>
-                        <span class="state-badge ${c.estado === "pagada" ? "state-badge--done" : "state-badge--wait"}">
-                          ${c.estado.toUpperCase()}
-                        </span>
-                      </td>
-                      <td>
-                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                          ${
-                            c.estado === "activa" && c.saldo_pendiente > 0
-                              ? `
-                            <button type="button" class="btn btn--success btn--xs" onclick="openPayAccountPayableModal('${c.id_cxp}')">
-                              <i class="fas fa-hand-holding-dollar"></i> Abonar a Deuda
-                            </button>
-                          `
-                              : `<span style="font-size:11px; color:var(--text-muted);">Saldada y Archivada</span>`
-                          }
-                          ${(() => {
-                            const cxpPhotos = (Array.isArray(c.historial_abonos) ? c.historial_abonos : [])
-                              .map((ab) => ab && ab.comprobante_foto)
-                              .filter(Boolean);
-                            if (!cxpPhotos.length) return "";
-                            const safeFirst = String(cxpPhotos[0]).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-                            const galAttr = JSON.stringify(cxpPhotos).replace(/"/g, "&quot;");
-                            return `<button type="button" class="btn btn--ghost btn--xs" onclick="openPhotoLightbox('${safeFirst}', 'Soporte Abono — ${escapeHtml(c.acreedor).replace(/'/g, "")}', ${galAttr}, 0)" title="Ver ${cxpPhotos.length} foto(s) de soporte de abono"><i class="fas fa-camera"></i>${cxpPhotos.length > 1 ? ` ${cxpPhotos.length}` : ""}</button>`;
-                          })()}
-                          <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444; border-color:rgba(239,68,68,0.35);" onclick="deleteAccountPayable('${c.id_cxp}')" title="Eliminar deuda (en caso de error de asiento)">
-                            <i class="fas fa-trash-alt"></i> Eliminar
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  `
-                    )
-                    .join("")
-                : `<tr><td colspan="7" style="text-align:center; padding:16px; color:var(--text-muted);">No hay deudas ni cuentas por pagar registradas.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- SECCIÓN INFERIOR: ÓRDENES RECIENTES EN EJECUCIÓN (CON BOTÓN DE TICKET Y WHATSAPP) -->
-      <div style="margin-top:10px;">
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
-          <h3 style="font-size:17px; font-weight:900; display:flex; align-items:center; gap:8px;">
-            <i class="fas fa-clipboard-list" style="color:var(--renacer-gold);"></i>
-            Piezas Activas en el Taller (Presupuesto + WhatsApp + Ticket con 4 Políticas)
-          </h3>
-          <button type="button" class="btn btn--ghost" onclick="navigateTab('pipeline')">
-            Ver Seguimiento Completo de Órdenes <i class="fas fa-arrow-right"></i>
-          </button>
-        </div>
-        <div class="orders-grid">
-          ${recentOrdersHtml}
-        </div>
-      </div>
+      <!-- TABLERO KANBAN EN VIVO EXCLUSIVO DEL INICIO (v53.5 — Inicio limpio sin Acciones Rápidas ni tabla CxP) -->
+      ${renderHomeKanbanBoardSection()}
     </div>
   `;
 }
@@ -16138,6 +17081,7 @@ function showLiveEditFloatingBar() {
   const tabNames = {
     pipeline: "Seguimiento de Órdenes",
     accounts_receivable: "Facturas por Cobrar",
+    accounts_payable: "Cuentas por Pagar",
     attendance: "Control de Asistencia",
     commissions_hr: "Personal y Destajo",
     dashboard: "Inicio",
@@ -20867,18 +21811,77 @@ const RENACER_MERCANTIL_WA_BLOCK =
   `      Cédula: 27.421.339\n` +
   `      Pago móvil: 0424-6999635`;
 
+let activeWaCurrencyMode = safeLocalStorageGet("RENACER_WA_CURRENCY_MODE") || "bs_divisas";
+
+function getEffectiveWaCurrencyMode(overrideMode) {
+  const m = String(overrideMode || activeWaCurrencyMode || "bs_divisas").trim();
+  if (m === "bs_divisas" || m === "bs_bcv_usd" || m === "bs_only" || m === "usd_bs_classic") return m;
+  return "bs_divisas";
+}
+
 function formatOrderBsNoRateTag(usdAmount) {
   const rate = getActiveWorkshopRate();
   const amt = Math.max(0, Number(usdAmount) || 0);
   if (!(rate > 0) || !(amt > 0)) return "";
-  const bsStr = (amt * rate).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return ` (Bs. ${bsStr})`;
+  return ` (Bs. ${formatBsAmount(amt * rate)})`;
 }
 
-function buildWhatsAppBudgetPlainText(order) {
+function formatWaLineItemPrice(usdAmount, currencyMode) {
+  const mode = getEffectiveWaCurrencyMode(currencyMode);
+  const p = computeClientCurrencyPricing(usdAmount);
+  if (mode === "usd_bs_classic") {
+    return `*$${p.usdCash.toFixed(2)}*`;
+  }
+  return `*Bs. ${p.bsFormatted}*`;
+}
+
+const RENACER_WA_BS_VALIDITY_NOTE =
+  `⚠️ _Nota: El monto en Bolívares (Bs.) es válido para el día de hoy y está sujeto a cambio según la fecha en que se realice el pago. Por favor, consulte el monto actualizado antes de transferir en una fecha diferente al día de hoy._`;
+
+function formatWaAmountSummaryBlock(label, usdAmount, currencyMode, emphasize) {
+  const mode = getEffectiveWaCurrencyMode(currencyMode);
+  const p = computeClientCurrencyPricing(usdAmount);
+  if (mode === "bs_only") {
+    return `*${label}:* *Bs. ${p.bsFormatted}*`;
+  }
+  if (mode === "usd_bs_classic") {
+    const usdStr = emphasize ? `*$${p.usdCash.toFixed(2)}*` : `$${p.usdCash.toFixed(2)}`;
+    return `*${label}:* ${usdStr}${formatOrderBsNoRateTag(p.usdCash)}`;
+  }
+  if (mode === "bs_bcv_usd") {
+    const lines = [`*${label}:* *Bs. ${p.bsFormatted}*`];
+    if (p.hasSpreadUsd) {
+      lines.push(`• _Ref. en Bs. (tasa BCV $): $${p.bcvUsdEquiv.toFixed(2)}_`);
+      lines.push(`💵 *Con descuento pagando en divisas (efectivo USD o Binance — ${p.savingsUsdPct}% desc.):* *$${p.usdCash.toFixed(2)}*`);
+    } else {
+      lines.push(`💵 *Pago en divisas (efectivo USD o Binance):* *$${p.usdCash.toFixed(2)}*`);
+    }
+    return lines.join("\n");
+  }
+  // Default: "bs_divisas" (Bs. + Ref. BCV € + Descuento por Pago en Divisas USD o Binance)
+  const lines = [`*${label}:* *Bs. ${p.bsFormatted}*`];
+  if (p.hasSpreadEur) {
+    lines.push(`• _Ref. en Bs. (tasa BCV €): €${p.bcvEurEquiv.toFixed(2)}_`);
+    lines.push(`💵 *Con descuento pagando en divisas (efectivo USD o Binance — ${p.savingsEurPct}% desc.):* *$${p.usdCash.toFixed(2)}*`);
+  } else {
+    lines.push(`💵 *Pago en divisas (efectivo USD o Binance):* *$${p.usdCash.toFixed(2)}*`);
+  }
+  return lines.join("\n");
+}
+
+function formatWaSubAmountInline(usdAmount, currencyMode) {
+  const mode = getEffectiveWaCurrencyMode(currencyMode);
+  const p = computeClientCurrencyPricing(usdAmount);
+  if (mode === "bs_only") return `Bs. ${p.bsFormatted}`;
+  if (mode === "usd_bs_classic") return `$${p.usdCash.toFixed(2)}`;
+  return `Bs. ${p.bsFormatted} ($${p.usdCash.toFixed(2)})`;
+}
+
+function buildWhatsAppBudgetPlainText(order, currencyMode) {
+  const mode = getEffectiveWaCurrencyMode(currencyMode);
   const clientServices = getOrderClientServices(order);
   const itemsLines = clientServices
-    .map((s, i) => `  ${i + 1}. ${formatServiceDisplayLabel(s)}: *$${Number(s.monto).toFixed(2)}*`)
+    .map((s, i) => `  ${i + 1}. ${formatServiceDisplayLabel(s)}: ${formatWaLineItemPrice(s.monto, mode)}`)
     .join("\n");
 
   const totalNum = Number(order.monto_total || 0);
@@ -20886,6 +21889,20 @@ function buildWhatsAppBudgetPlainText(order) {
   const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
   const ajusteGar = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
   const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
+  const bsOnlyFooter = mode === "bs_only"
+    ? `_Precios expresados en Bolívares (Bs.). Consulte nuestro descuento preferencial por pago en divisas (efectivo o Binance)._\n\n`
+    : "";
+  const validityBlock = saldoNum > 0.01 ? `${RENACER_WA_BS_VALIDITY_NOTE}\n\n` : "";
+
+  const totalLine = saldoNum > 0.01 && Math.abs(saldoNum - totalNum) > 0.01
+    ? `*Total:* ${mode === "usd_bs_classic" ? `$${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}` : `Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}`}\n`
+    : `${formatWaAmountSummaryBlock("Total", totalNum, mode, false)}\n`;
+
+  const saldoBlock = saldoNum > 0.01
+    ? (Math.abs(saldoNum - totalNum) > 0.01
+        ? `${formatWaAmountSummaryBlock("Resto pendiente", saldoNum, mode, true)}\n\n`
+        : `\n`) + `${RENACER_MERCANTIL_WA_BLOCK}\n\n${validityBlock}`
+    : `*Pago:* 100% CANCELADA\n\n`;
 
   return (
     `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
@@ -20895,12 +21912,11 @@ function buildWhatsAppBudgetPlainText(order) {
     `*Pieza / Motor:* ${motor}\n\n` +
     `*Trabajos:*\n` +
     `${itemsLines || "  1. Evaluación técnica en proceso"}\n\n` +
-    `*Total:* $${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}\n` +
-    (abonadoNum > 0 ? `*Abonado:* $${abonadoNum.toFixed(2)}\n` : "") +
-    (ajusteGar > 0 ? `*Ajuste por garantía:* -$${ajusteGar.toFixed(2)}\n` : "") +
-    (saldoNum > 0.01
-      ? `*Resto pendiente:* $${saldoNum.toFixed(2)}${formatOrderBsNoRateTag(saldoNum)}\n\n${RENACER_MERCANTIL_WA_BLOCK}\n\n`
-      : `*Pago:* 100% CANCELADA\n\n`) +
+    totalLine +
+    (abonadoNum > 0 ? `*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}\n` : "") +
+    (ajusteGar > 0 ? `*Ajuste por garantía:* -${formatWaSubAmountInline(ajusteGar, mode)}\n` : "") +
+    saldoBlock +
+    bsOnlyFooter +
     `Conserve su orden *#${order.codigo_troquel}*. ¡Gracias por confiar en Rectificadora Renacer!`
   );
 }
@@ -21198,18 +22214,27 @@ function openWhatsAppTermsOnlyModal(orderId) {
 
 let activeWaBudgetMode = "pdf_approval";
 
-function buildWhatsAppPdfApprovalMessage(order) {
+function buildWhatsAppPdfApprovalMessage(order, currencyMode) {
+  const mode = getEffectiveWaCurrencyMode(currencyMode);
   const troquel = order.codigo_troquel;
   const motor = `${order.datos_motor.tipo_pieza || "Pieza"} — ${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim();
   const totalNum = Number(order.monto_total || 0);
   const abonadoNum = Number(order.monto_abonado || 0);
   const restoNum = Math.max(0, Number(order.saldo_pendiente || 0));
-  const totalBsPart = formatOrderBsNoRateTag(totalNum);
-  const restoBsPart = formatOrderBsNoRateTag(restoNum);
+  const hasPartialPaid = abonadoNum > 0 && restoNum > 0.01;
+  const totalBlock = hasPartialPaid
+    ? `*Total:* ${mode === "usd_bs_classic" ? `$${totalNum.toFixed(2)}${formatOrderBsNoRateTag(totalNum)}` : `Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}`}\n`
+    : `${formatWaAmountSummaryBlock("Total", totalNum, mode, false)}\n`;
   const abonadoBlock = abonadoNum > 0
-    ? `*Abonado:* $${abonadoNum.toFixed(2)}\n*Saldo pendiente:* $${restoNum.toFixed(2)}${restoBsPart}\n`
+    ? `*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}\n` +
+      (restoNum > 0.01 ? `${formatWaAmountSummaryBlock("Saldo pendiente", restoNum, mode, true)}\n` : `*Pago:* 100% CANCELADA\n`)
     : "";
-  const bankBlock = restoNum > 0.01 || totalNum > 0 ? `\n${RENACER_MERCANTIL_WA_BLOCK}\n` : "";
+  const bankBlock = restoNum > 0.01 || totalNum > 0
+    ? `\n${RENACER_MERCANTIL_WA_BLOCK}\n\n${RENACER_WA_BS_VALIDITY_NOTE}\n`
+    : "";
+  const bsOnlyFooter = mode === "bs_only"
+    ? `\n_Precios expresados en Bolívares (Bs.). Consulte nuestro descuento preferencial por pago en divisas (efectivo o Binance)._\n`
+    : "";
 
   return (
     `⏳ *ESPERANDO SU APROBACIÓN PARA INICIAR*\n\n` +
@@ -21217,33 +22242,48 @@ function buildWhatsAppPdfApprovalMessage(order) {
     `¡Hola *${order.nombre_cliente}*! Le enviamos en el PDF adjunto el presupuesto de su pieza:\n\n` +
     `*Orden:* #${troquel}\n` +
     `*Pieza / Motor:* ${motor}\n` +
-    `*Total:* $${totalNum.toFixed(2)}${totalBsPart}\n` +
+    totalBlock +
     abonadoBlock +
     bankBlock +
+    bsOnlyFooter +
     `\nConfírmenos por este medio si aprueba el presupuesto para comenzar de inmediato.`
   );
 }
 
-function buildWhatsAppDeliveryReadyMessage(order) {
+function buildWhatsAppDeliveryReadyMessage(order, currencyMode) {
+  const mode = getEffectiveWaCurrencyMode(currencyMode);
   const troquel = order.codigo_troquel;
   const vehiculo = `${order.datos_motor.marca || ""} ${order.datos_motor.modelo || ""}`.trim() || (order.datos_motor.tipo_pieza || "Pieza");
   const clientServices = getOrderClientServices(order);
   const itemsSummary = clientServices.length
-    ? clientServices.map((s) => `${formatServiceDisplayLabel(s)} ($${Number(s.monto || 0).toFixed(2)})`).join(", ")
+    ? clientServices.map((s) => {
+        const priceTxt = mode === "usd_bs_classic"
+          ? `$${Number(s.monto || 0).toFixed(2)}`
+          : `Bs. ${formatBsAmount((Number(s.monto) || 0) * getActiveWorkshopRate())}`;
+        return `${formatServiceDisplayLabel(s)} (${priceTxt})`;
+      }).join(", ")
     : "Trabajo de rectificación culminado y verificado";
 
   const totalNum = Number(order.monto_total || 0);
   const abonadoNum = Number(order.monto_abonado || 0);
   const ajusteGar = Math.max(0, Number(order.garantia_ajuste_cliente_usd) || 0);
   const saldoNum = Math.max(0, Number(order.saldo_pendiente || 0));
-  const saldoBsPart = formatOrderBsNoRateTag(saldoNum);
+  const bsOnlyFooter = mode === "bs_only" && saldoNum > 0.01
+    ? `\n_Precios expresados en Bolívares (Bs.). Consulte nuestro descuento preferencial por pago en divisas (efectivo o Binance)._\n`
+    : "";
+
+  const totalLine = mode === "usd_bs_classic"
+    ? `*Total:* $${totalNum.toFixed(2)}\n`
+    : `*Total:* Bs. ${formatBsAmount(totalNum * getActiveWorkshopRate())}\n`;
 
   const paymentBlock =
     saldoNum > 0.01
-      ? (abonadoNum > 0 ? `*Abonado:* $${abonadoNum.toFixed(2)}\n` : "") +
-        (ajusteGar > 0 ? `*Ajuste garantía:* -$${ajusteGar.toFixed(2)}\n` : "") +
-        `*Saldo pendiente:* *$${saldoNum.toFixed(2)}*${saldoBsPart}\n\n` +
-        `${RENACER_MERCANTIL_WA_BLOCK}\n`
+      ? (abonadoNum > 0 ? `*Abonado:* ${formatWaSubAmountInline(abonadoNum, mode)}\n` : "") +
+        (ajusteGar > 0 ? `*Ajuste garantía:* -${formatWaSubAmountInline(ajusteGar, mode)}\n` : "") +
+        `${formatWaAmountSummaryBlock("Saldo pendiente", saldoNum, mode, true)}\n\n` +
+        `${RENACER_MERCANTIL_WA_BLOCK}\n\n` +
+        `${RENACER_WA_BS_VALIDITY_NOTE}\n` +
+        bsOnlyFooter
       : `*Pago:* 100% CANCELADA\n`;
 
   return (
@@ -21253,7 +22293,7 @@ function buildWhatsAppDeliveryReadyMessage(order) {
     `*Orden:* #${troquel}\n` +
     `*Pieza / Motor:* ${vehiculo}\n` +
     `*Trabajo:* ${itemsSummary}\n` +
-    `*Total:* $${totalNum.toFixed(2)}\n` +
+    totalLine +
     paymentBlock +
     `\nIndique su orden *#${troquel}* al retirar en nuestras instalaciones. ¡Gracias por su confianza!`
   );
@@ -21272,12 +22312,12 @@ function buildWhatsAppNewsMessage(order) {
   );
 }
 
-function getWhatsAppMessageByMode(order, mode) {
-  if (mode === "delivery_ready") return buildWhatsAppDeliveryReadyMessage(order);
-  if (mode === "pdf_approval") return buildWhatsAppPdfApprovalMessage(order);
+function getWhatsAppMessageByMode(order, mode, currencyMode) {
+  if (mode === "delivery_ready") return buildWhatsAppDeliveryReadyMessage(order, currencyMode);
+  if (mode === "pdf_approval") return buildWhatsAppPdfApprovalMessage(order, currencyMode);
   if (mode === "novedades") return buildWhatsAppNewsMessage(order);
   if (mode === "terms_only") return buildWhatsAppTermsOnlyPlainText(order);
-  return buildWhatsAppBudgetPlainText(order);
+  return buildWhatsAppBudgetPlainText(order, currencyMode);
 }
 
 function switchWhatsAppBudgetMode(orderId, mode) {
@@ -21286,10 +22326,25 @@ function switchWhatsAppBudgetMode(orderId, mode) {
   activeWaBudgetMode = mode || "pdf_approval";
   const ta = document.getElementById("wa-budget-textarea");
   if (ta) {
-    ta.value = getWhatsAppMessageByMode(order, activeWaBudgetMode);
+    ta.value = getWhatsAppMessageByMode(order, activeWaBudgetMode, activeWaCurrencyMode);
   }
   document.querySelectorAll(".wa-mode-tab").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-wa-mode") === activeWaBudgetMode);
+  });
+  syncWhatsAppBudgetLink(order.telefono_cliente);
+}
+
+function setWhatsAppCurrencyMode(orderId, currencyMode) {
+  activeWaCurrencyMode = getEffectiveWaCurrencyMode(currencyMode);
+  safeLocalStorageSet("RENACER_WA_CURRENCY_MODE", activeWaCurrencyMode);
+  const order = db.ordenes.find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const ta = document.getElementById("wa-budget-textarea");
+  if (ta) {
+    ta.value = getWhatsAppMessageByMode(order, activeWaBudgetMode, activeWaCurrencyMode);
+  }
+  document.querySelectorAll(".wa-currency-pill").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-wa-currency") === activeWaCurrencyMode);
   });
   syncWhatsAppBudgetLink(order.telefono_cliente);
 }
@@ -21319,7 +22374,9 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
   const isReadyForDelivery = order.estado_actual === "entrega" || order.estado_actual === "entregado";
 
   activeWaBudgetMode = initialMode || (isReadyForDelivery ? "delivery_ready" : isWaitingApproval ? "pdf_approval" : "full_budget");
-  const textMsg = getWhatsAppMessageByMode(order, activeWaBudgetMode);
+  const curMode = getEffectiveWaCurrencyMode(activeWaCurrencyMode);
+  const textMsg = getWhatsAppMessageByMode(order, activeWaBudgetMode, curMode);
+  const samplePricing = computeClientCurrencyPricing(Number(order.monto_total || 0));
 
   const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
   const waUrl = intlPhone ? `https://wa.me/${intlPhone}?text=${encodeURIComponent(textMsg)}` : "#";
@@ -21347,6 +22404,28 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
         <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "terms_only" ? "active" : ""}" data-wa-mode="terms_only" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'terms_only')">
           <i class="fas fa-file-contract"></i> Solo Recepción (Sin Precios)
         </button>
+      </div>
+
+      <!-- Selector de Moneda al Cliente (v53.5: Protege Tasa Taller vs BCV + Descuento Divisas) -->
+      <div class="wa-currency-bar">
+        <div class="wa-currency-bar__head">
+          <span><i class="fas fa-coins" style="color:var(--renacer-gold);"></i> Moneda del Mensaje al Cliente:</span>
+          <span class="wa-currency-rate-hint">Tasa Taller: <strong>${formatBsAmount(samplePricing.rateInternal)} Bs</strong>${samplePricing.bcvEurRate > 0 ? ` · BCV €: ${formatBsAmount(samplePricing.bcvEurRate)}` : ""}${samplePricing.bcvUsdRate > 0 ? ` · BCV $: ${formatBsAmount(samplePricing.bcvUsdRate)}` : ""}</span>
+        </div>
+        <div class="wa-currency-pills">
+          <button type="button" class="wa-currency-pill ${curMode === "bs_divisas" ? "active" : ""}" data-wa-currency="bs_divisas" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'bs_divisas')" title="Muestra el monto en Bs., su equivalente BCV (€) y destaca el precio en efectivo USD como descuento">
+            <i class="fas fa-euro-sign"></i> Bs. + BCV (€) + Desc. Divisas
+          </button>
+          <button type="button" class="wa-currency-pill ${curMode === "bs_bcv_usd" ? "active" : ""}" data-wa-currency="bs_bcv_usd" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'bs_bcv_usd')" title="Muestra el monto en Bs., su equivalente BCV ($) y destaca el precio en efectivo USD como descuento">
+            <i class="fas fa-dollar-sign"></i> Bs. + BCV ($) + Desc. Divisas
+          </button>
+          <button type="button" class="wa-currency-pill ${curMode === "bs_only" ? "active" : ""}" data-wa-currency="bs_only" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'bs_only')" title="Ideal para empresas y clientes corporativos: expresa todo exclusivamente en Bolívares sin mostrar $ ni €">
+            <i class="fas fa-building"></i> Solo Bs. (Empresas)
+          </button>
+          <button type="button" class="wa-currency-pill ${curMode === "usd_bs_classic" ? "active" : ""}" data-wa-currency="usd_bs_classic" onclick="setWhatsAppCurrencyMode('${order.id_orden}', 'usd_bs_classic')" title="Formato clásico: muestra $ y (Bs.) sin desglose BCV">
+            <i class="fas fa-tag"></i> Clásico ($ + Bs.)
+          </button>
+        </div>
       </div>
 
       <!-- Guía rápida de flujo PDF + WhatsApp -->
@@ -28089,11 +29168,26 @@ function formatIsoWeekdayShort(iso) {
   return names[d.getDay()] || "";
 }
 
+let workerAttWeekOffset = 0;
+
+function shiftWorkerAttendanceWeek(delta) {
+  if (delta === 0) {
+    workerAttWeekOffset = 0;
+  } else {
+    workerAttWeekOffset = Math.min(0, Math.max(-26, (Number(workerAttWeekOffset) || 0) + Number(delta || 0)));
+  }
+  renderScreen();
+}
+
 function renderTechnicianAttendanceMobileView(todayIso) {
   const pres = getWorkerCurrentPresence(currentUser.id_usuario);
   const todayRec = findBestAttendanceRecordForUserDay(currentUser, todayIso);
-  const weekDays = getSicsWeekDays(0);
+  const weekOffset = Math.min(0, Number(workerAttWeekOffset) || 0);
+  const weekDays = getSicsWeekDays(weekOffset);
   const weekRangeLabel = `${weekDays[0].dayNum} al ${weekDays[6].dayNum}`;
+  const weekTitleLabel = weekOffset === 0
+    ? "Mi Semana"
+    : (weekOffset === -1 ? "Semana Pasada" : `Hace ${Math.abs(weekOffset)} Semanas`);
 
   // Estado visual de Hoy
   let heroStateCls = "worker-att-status--none";
@@ -28286,12 +29380,21 @@ function renderTechnicianAttendanceMobileView(todayIso) {
         </button>
       </div>
 
-      <!-- 2. RESUMEN SEMANAL (KPIs + TIRA LUN-DOM) -->
+      <!-- 2. RESUMEN SEMANAL (KPIs + TIRA LUN-DOM + NAVEGACIÓN SEMANA PASADA v53.5) -->
       <div class="worker-att-week-card">
         <div class="worker-att-section-title">
-          <span><i class="fas fa-calendar-week" style="color:var(--renacer-gold);"></i> Mi Semana (${weekRangeLabel})</span>
-          <span class="worker-att-legend-mini">P=Puntual · T=Tarde · F=Falta</span>
+          <span><i class="fas fa-calendar-week" style="color:var(--renacer-gold);"></i> ${weekTitleLabel} (${weekRangeLabel})</span>
+          <div class="worker-att-week-nav">
+            <button type="button" class="worker-att-wk-nav-btn" onclick="shiftWorkerAttendanceWeek(-1)" title="Ver semana anterior">
+              <i class="fas fa-chevron-left"></i> Ant.
+            </button>
+            ${weekOffset < 0 ? `<button type="button" class="worker-att-wk-nav-btn is-today-jump" onclick="shiftWorkerAttendanceWeek(0)" title="Volver a la semana actual">Hoy</button>` : ""}
+            <button type="button" class="worker-att-wk-nav-btn" onclick="shiftWorkerAttendanceWeek(1)" ${weekOffset >= 0 ? "disabled" : ""} title="Semana siguiente">
+              Sig. <i class="fas fa-chevron-right"></i>
+            </button>
+          </div>
         </div>
+        <div style="font-size:10.5px; color:var(--text-muted); margin-top:-4px;">P=Puntual · T=Tarde · F=Falta</div>
 
         <div class="worker-att-kpi-row">
           <div class="worker-att-kpi-pill">
@@ -29846,28 +30949,51 @@ function renderFinancesLedgerScreen() {
     ? `Período (${ledgerDateFrom ? formatDateHuman(ledgerDateFrom, false) : "Inicio"} → ${ledgerDateTo ? formatDateHuman(ledgerDateTo, false) : "Hoy"})`
     : "Acumulado histórico (sin transferencias ni saldos iniciales)";
 
+  const tasaActivaFin = getActiveWorkshopRate();
+  const cxpActivasFin = (db.cuentas_por_pagar || []).filter((c) => c && c.estado === "activa");
+  const totalCxpPendienteFin = Number(cxpActivasFin.reduce((acc, c) => acc + (Number(c.saldo_pendiente) || 0), 0).toFixed(2));
+  const payrollPayablesFin = computePayrollPayablesSummary();
+  const totalCxpCombinadoFin = Number((totalCxpPendienteFin + payrollPayablesFin.totalPersonal).toFixed(2));
+
   return `
-    <!-- KPI Strip Superior Ejecutivo -->
-    <div class="kpi-strip">
+    <!-- KPI Strip Superior Ejecutivo Completo (5 KPIs incluyendo Cuentas por Pagar + Personal — v53.5) -->
+    <div class="kpi-strip" style="grid-template-columns:repeat(auto-fit, minmax(195px, 1fr));">
       <div class="kpi-card">
         <span class="kpi-label"><i class="fas fa-arrow-circle-down" style="color:#16a34a;"></i> Ingresos Operativos ${isWeekActive ? "(Semana)" : hasDateFilter ? "(Período)" : "(Total)"}</span>
         <div class="kpi-value" style="color:#16a34a;">$${ingresos.toFixed(2)}</div>
+        <div style="font-size:11px; color:#fde047; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(ingresos * tasaActivaFin)} Bs.</div>
         <span class="kpi-sub">${periodLabel}</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label"><i class="fas fa-arrow-circle-up" style="color:#dc2626;"></i> Egresos Operativos ${isWeekActive ? "(Semana)" : hasDateFilter ? "(Período)" : "(Total)"}</span>
         <div class="kpi-value" style="color:#dc2626;">$${egresos.toFixed(2)}</div>
+        <div style="font-size:11px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(egresos * tasaActivaFin)} Bs.</div>
         <span class="kpi-sub">${hasDateFilter ? periodLabel : "Insumos, destajo, nómina y adelantos"}</span>
+      </div>
+      <div class="kpi-card" style="cursor:pointer; border:1px solid rgba(245, 158, 11, 0.35);" onclick="navigateTab('accounts_receivable')">
+        <span class="kpi-label"><i class="fas fa-file-invoice-dollar" style="color:#d97706;"></i> Cuentas por Cobrar (Resto)</span>
+        <div class="kpi-value" style="color:#d97706;">$${cuentasPorCobrar.toFixed(2)}</div>
+        <div style="font-size:11px; color:#fef08a; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(cuentasPorCobrar * tasaActivaFin)} Bs.</div>
+        <span class="kpi-sub">Ver desglose detallado de deudas <i class="fas fa-arrow-right"></i></span>
+      </div>
+      <div class="kpi-card" style="cursor:pointer; border:1px solid rgba(239, 68, 68, 0.35);" onclick="navigateTab('accounts_payable')" title="Abrir módulo dedicado de Cuentas por Pagar (Proveedores/Préstamos + Personal pendiente)">
+        <span class="kpi-label" style="display:flex; justify-content:space-between; align-items:center; gap:4px; flex-wrap:wrap;">
+          <span><i class="fas fa-industry" style="color:#f87171;"></i> Cuentas por Pagar</span>
+          <span style="font-size:10px; padding:1px 7px; border-radius:99px; background:rgba(239,68,68,0.18); color:#fca5a5; font-weight:800;">${cxpActivasFin.length} Act.${payrollPayablesFin.pendingCount > 0 ? ` · ${payrollPayablesFin.pendingCount} Pers.` : ""}</span>
+        </span>
+        <div class="kpi-value" style="color:#f87171;">$${totalCxpCombinadoFin.toFixed(2)}</div>
+        <div style="font-size:11px; color:#fca5a5; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(totalCxpCombinadoFin * tasaActivaFin)} Bs.</div>
+        <span class="kpi-sub" style="display:flex; flex-wrap:wrap; gap:4px 8px; align-items:center;">
+          <span>Prov./Prést.: <strong>$${totalCxpPendienteFin.toFixed(2)}</strong></span>
+          <span>·</span>
+          <span onclick="event.stopPropagation(); navigateTab('commissions_hr');" style="color:#f59e0b; font-weight:900; text-decoration:underline; cursor:pointer;" title="Ver desglose en Personal y Comisiones (Admin $${payrollPayablesFin.administrativos.toFixed(2)} · Téc $${payrollPayablesFin.tecnicos.toFixed(2)} · Ext $${payrollPayablesFin.externos.toFixed(2)})">Personal: $${payrollPayablesFin.totalPersonal.toFixed(2)} <i class="fas fa-arrow-right" style="font-size:9px;"></i></span>
+        </span>
       </div>
       <div class="kpi-card" style="border:1.5px solid rgba(245,223,0,0.4);">
         <span class="kpi-label"><i class="fas fa-vault" style="color:var(--gold-readable, var(--renacer-gold));"></i> Disponibilidad Líquida Real</span>
         <div class="kpi-value kpi-gold-val" style="color:var(--gold-readable, var(--renacer-gold));">$${utilidadNeta.toFixed(2)}</div>
+        <div style="font-size:11px; color:#7dd3fc; font-weight:800; font-family:'JetBrains Mono',monospace;">≈ ${formatBsAmount(utilidadNeta * tasaActivaFin)} Bs.</div>
         <span class="kpi-sub">Acumulado global en efectivo + bancos (incl. saldos iniciales)</span>
-      </div>
-      <div class="kpi-card" style="cursor:pointer;" onclick="navigateTab('accounts_receivable')">
-        <span class="kpi-label"><i class="fas fa-file-invoice-dollar" style="color:#d97706;"></i> Cuentas por Cobrar (Resto)</span>
-        <div class="kpi-value" style="color:#d97706;">$${cuentasPorCobrar.toFixed(2)}</div>
-        <span class="kpi-sub">Ver desglose detallado de deudas <i class="fas fa-arrow-right"></i></span>
       </div>
     </div>
 
@@ -34707,6 +35833,7 @@ function markLunchReturnPrompt(asistId) {
 /* ============================================================================
    PLANILLA / HOJA DE SERVICIO Y PRESUPUESTO PDF (ACTUALIZABLE A FACTURA FÍSICA)
    + ARCHIVO AUTOMÁTICO EN GOOGLE DRIVE Y EXPORTACIÓN POR RANGO DE FECHAS
+   v53.5: Nota de Entrega expresada 100% EXCLUSIVAMENTE en Bolívares (Bs.)
    ============================================================================ */
 function buildOrderPrintableBodySection(order) {
   const clientServices = getOrderClientServices(order);
@@ -34722,6 +35849,9 @@ function buildOrderPrintableBodySection(order) {
     : rawCompanyName;
   const companySub = docCfg.subtitulo || "Especialistas en Rectificación de Motores, Cámaras, Cigüeñales y Bloques · Maracaibo, Zulia";
   const companyRif = docCfg.rif ? ` · RIF: ${escapeHtml(docCfg.rif)}` : "";
+  const rateInternal = getActiveWorkshopRate();
+  const fmtBsCell = (usdVal) => `Bs. ${formatBsAmount((Number(usdVal) || 0) * rateInternal)}`;
+  const totalPricing = computeClientCurrencyPricing(Number(order.monto_total) || 0);
 
   let itemsHtml = "";
   let counter = 1;
@@ -34736,8 +35866,8 @@ function buildOrderPrintableBodySection(order) {
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${counter++}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px;"><strong>${escapeHtml(s.descripcion)}</strong>${qty > 1 ? ` <span style="font-size:11px; color:#475569;">(${qty}${unitDesc})</span>` : ""}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${qty}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right;">$${unitVal.toFixed(2)}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800;">$${totalVal.toFixed(2)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; white-space:nowrap;">${fmtBsCell(unitVal)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800; white-space:nowrap;">${fmtBsCell(totalVal)}</td>
       </tr>
     `;
   });
@@ -34749,14 +35879,16 @@ function buildOrderPrintableBodySection(order) {
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${counter++}</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px;"><strong>${escapeHtml(r.nombre)}</strong> (Repuesto)</td>
         <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:center;">${r.cantidad}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right;">$${Number(r.precio_unitario).toFixed(2)}</td>
-        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800;">$${sub.toFixed(2)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; white-space:nowrap;">${fmtBsCell(r.precio_unitario)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 10px; text-align:right; font-weight:800; white-space:nowrap;">${fmtBsCell(sub)}</td>
       </tr>
     `;
   });
 
+  const totalLabel = docCfg.modo_factura_activa ? "Total Factura:" : "Total:";
+
   return `
-    <div class="order-pdf-sheet">
+    <div class="order-pdf-sheet" data-currency-mode="bs_only">
       <div class="header-box">
         <div>
           <div class="title-company">${escapeHtml(companyName)}</div>
@@ -34798,9 +35930,9 @@ function buildOrderPrintableBodySection(order) {
           <tr>
             <th style="width:42px;">#</th>
             <th style="text-align:left;">Descripción del Trabajo / Repuesto</th>
-            <th style="width:72px;">Cant.</th>
-            <th style="width:98px; text-align:right;">P. Unit ($)</th>
-            <th style="width:98px; text-align:right;">Total ($)</th>
+            <th style="width:66px;">Cant.</th>
+            <th style="width:128px; text-align:right;">P. Unit (Bs.)</th>
+            <th style="width:128px; text-align:right;">Total (Bs.)</th>
           </tr>
         </thead>
         <tbody>
@@ -34810,10 +35942,13 @@ function buildOrderPrintableBodySection(order) {
 
       <table class="totals-table">
         <tr style="border-top:2px solid #0f1638; border-bottom:2px solid #0f1638;">
-          <td style="padding:7px 8px; font-weight:800; font-size:14px; color:#0f1638;">${docCfg.modo_factura_activa ? "Total Factura:" : "Total:"}</td>
-          <td style="padding:7px 8px; text-align:right; font-weight:900; font-size:17px; color:#0f1638;">$${Number(order.monto_total).toFixed(2)}</td>
+          <td style="padding:7px 8px; font-weight:800; font-size:14px; color:#0f1638;">${totalLabel}</td>
+          <td style="padding:7px 8px; text-align:right; font-weight:900; font-size:17px; color:#0f1638; white-space:nowrap;">Bs. ${totalPricing.bsFormatted}</td>
         </tr>
       </table>
+      <div class="currency-legal-note">
+        Montos expresados en Bolívares (Bs.). Válido para la fecha de emisión; sujeto a actualización según el día en que se realice el pago.
+      </div>
 
       <div class="notes-pdf-stack">
         <div class="notes-pdf-box notes-pdf-box--obs">
@@ -34858,7 +35993,8 @@ const ORDER_PDF_SHARED_CSS = `
   .info-card h4 { margin: 0 0 6px 0; font-size: 12px; color: #0f1638; text-transform: uppercase; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
   th { background: #0f1638; color: #ffffff; padding: 8px 10px; font-size: 11px; text-transform: uppercase; }
-  .totals-table { width: 280px; margin-left: auto; margin-bottom: 16px; }
+  .totals-table { width: 310px; margin-left: auto; margin-bottom: 10px; }
+  .currency-legal-note { text-align: right; font-size: 11px; color: #475569; font-style: italic; margin: -2px 0 14px 0; }
   .notes-pdf-stack { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
   .notes-pdf-box { background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #0f1638; border-radius: 8px; padding: 8px 12px; }
   .notes-pdf-box--tech { background: #f0f9ff; border-color: #bae6fd; border-left-color: #0284c7; }
