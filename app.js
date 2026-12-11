@@ -40,6 +40,7 @@ const DELETE_TOMBSTONES_KEY = "RECTIFICADORA_RENACER_DEL_TOMBSTONES_V1";
 const LOCAL_BACKUPS_KEY = "RECTIFICADORA_RENACER_LOCAL_BACKUPS_V8";
 const CATALOGS_VAULT_KEY = "RECTIFICADORA_RENACER_CATALOGS_VAULT_V1";
 const BITACORA_READS_KEY = "RECTIFICADORA_RENACER_BITACORA_READS_V1";
+const PENDING_FINISH_MODAL_KEY = "RENACER_PENDING_FINISH_MODAL_V1";
 
 function detectFriendlyDevicePrefix() {
   try {
@@ -467,7 +468,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.10.v53.6";
+const CURRENT_APP_VERSION = "2026.12.10.v53.7";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -4086,16 +4087,18 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
   return changedDb;
 }
 
-async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", timeoutMs = 15000, driveMeta = null) {
+async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", timeoutMs = 26000, driveMeta = null) {
   if (!dataUrl || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image")) return dataUrl;
   if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) return dataUrl;
-  try {
-    const meta = driveMeta && typeof driveMeta === "object" ? driveMeta : {};
-    const prefix = meta.category || fileNamePrefix || "evidencia";
+  const meta = driveMeta && typeof driveMeta === "object" ? driveMeta : {};
+  const prefix = meta.category || fileNamePrefix || "evidencia";
+  const effectiveTimeout = Math.max(18000, Number(timeoutMs) || 26000);
+
+  const sendAttempt = async (payloadDataUrl, attemptTimeoutMs) => {
     const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
     const bodyObj = {
       action: "upload_photo",
-      base64: dataUrl,
+      base64: payloadDataUrl,
       fileName
     };
     if (meta.orderFolder) bodyObj.orderFolder = meta.orderFolder;
@@ -4110,8 +4113,9 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(bodyObj)
       },
-      timeoutMs
+      attemptTimeoutMs
     );
+    if (!res || !res.ok) return null;
     const json = await res.json();
     if (json && json.success && json.data && json.data.url) {
       if (json.data.rootFolderUrl || json.data.ownerEmail) {
@@ -4122,8 +4126,28 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
       }
       return String(json.data.url);
     }
+    return null;
+  };
+
+  try {
+    const firstUrl = await sendAttempt(dataUrl, effectiveTimeout);
+    if (firstUrl) return firstUrl;
   } catch (err) {
-    console.warn("Subida directa a Drive no disponible (se usará copia local comprimida):", err);
+    console.warn("Primer intento de subida a Drive falló (reintentando con versión ligera):", err);
+  }
+
+  // Reintento automático único (con imagen ligera si está disponible) para redes móviles lentas / teléfonos antiguos
+  try {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return dataUrl;
+    await new Promise((r) => setTimeout(r, 650));
+    const retryPayload =
+      meta.fallbackDataUrl && typeof meta.fallbackDataUrl === "string" && meta.fallbackDataUrl.startsWith("data:image")
+        ? meta.fallbackDataUrl
+        : dataUrl;
+    const retryUrl = await sendAttempt(retryPayload, Math.max(20000, effectiveTimeout));
+    if (retryUrl) return retryUrl;
+  } catch (err2) {
+    console.warn("Subida directa a Drive no disponible tras reintento (se usará copia local comprimida):", err2);
   }
   return dataUrl;
 }
@@ -5071,6 +5095,8 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
 }
 
 function saveLocalSafetyBackup(reason = "Respaldo automático local") {
+  // v53.7: En perfiles de técnicos (teléfonos móviles con cuota ajustada de localStorage), evitar duplicar 5 copias enteras de la BD
+  if (currentUser && currentUser.rol === "tecnico" && reason === "Respaldo automático local") return;
   const now = Date.now();
   if (now - lastLocalBackupSaveTs < 25000 && reason === "Respaldo automático local") return;
   lastLocalBackupSaveTs = now;
@@ -5078,10 +5104,28 @@ function saveLocalSafetyBackup(reason = "Respaldo automático local") {
     const existing = safeJsonParse(localStorage.getItem(LOCAL_BACKUPS_KEY), []);
     const list = Array.isArray(existing) ? existing : [];
     const lightDb = JSON.parse(JSON.stringify(db));
+    const stripInline = (v) => (typeof v === "string" && v.indexOf("data:image") === 0 ? "" : v);
     // Aligerar fotos pesadas en respaldos locales rotativos para no agotar cuota del navegador
     (lightDb.ordenes || []).forEach((o) => {
-      if (Array.isArray(o.galeria_fotos_pieza)) o.galeria_fotos_pieza = o.galeria_fotos_pieza.slice(0, 1);
+      if (!o) return;
+      if (Array.isArray(o.galeria_fotos_pieza)) o.galeria_fotos_pieza = o.galeria_fotos_pieza.map(stripInline).filter(Boolean).slice(0, 1);
       if (Array.isArray(o.galeria_fotos_repuestos)) o.galeria_fotos_repuestos = [];
+      o.comprobante_pago_foto = stripInline(o.comprobante_pago_foto);
+      o.foto_entrega_final = stripInline(o.foto_entrega_final);
+    });
+    (lightDb.subtareas || []).forEach((s) => {
+      if (!s) return;
+      s.foto_terminado_url = stripInline(s.foto_terminado_url);
+      s.foto_evidencia_terminado = stripInline(s.foto_evidencia_terminado);
+    });
+    (lightDb.bitacora || []).forEach((b) => {
+      if (!b) return;
+      b.foto_adjunta_url = stripInline(b.foto_adjunta_url);
+    });
+    (lightDb.finanzas_movimientos || []).forEach((m) => {
+      if (!m) return;
+      m.comprobante_foto = stripInline(m.comprobante_foto);
+      m.comprobante_foto_2 = stripInline(m.comprobante_foto_2);
     });
     list.unshift({
       id: "LOC-" + now,
@@ -5090,7 +5134,7 @@ function saveLocalSafetyBackup(reason = "Respaldo automático local") {
       counts: `Usr:${(db.usuarios || []).length} · Cat:${(db.catalogo_servicios || []).length} · Cli:${(db.clientes || []).length} · Ord:${(db.ordenes || []).length} · CxP:${(db.cuentas_por_pagar || []).length}`,
       snapshot: lightDb
     });
-    localStorage.setItem(LOCAL_BACKUPS_KEY, JSON.stringify(list.slice(0, 5)));
+    localStorage.setItem(LOCAL_BACKUPS_KEY, JSON.stringify(list.slice(0, 3)));
   } catch (e) {}
 }
 
@@ -6728,7 +6772,12 @@ function saveLocalOnly() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
     saveCatalogsSafetyVault(db);
   } catch (e) {
-    console.error("Error al guardar en localStorage (posible exceso de cuota):", e);
+    console.warn("Cuota ajustada en localStorage al guardar BD, liberando respaldos rotativos antiguos...", e);
+    try {
+      localStorage.removeItem(LOCAL_BACKUPS_KEY);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      return;
+    } catch (e1) {}
     try {
       const cloned = JSON.parse(JSON.stringify(db));
       if (Array.isArray(cloned.bitacora)) {
@@ -7132,7 +7181,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.6 · Motor listo";
+      st.textContent = "v53.7 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -16391,19 +16440,31 @@ function advanceOrderStage(orderId, targetStage) {
 /* ============================================================================
    SISTEMA MODAL GENÉRICO Y COMPRESOR DE FOTOS
    ============================================================================ */
-function openModal({ title, icon = "fa-cogs", body, footer = "", wide = false }) {
+let activeModalBackdropLocked = false;
+let finishModalBusySaving = false;
+
+function requestCloseActiveModal() {
+  if (finishModalBusySaving) {
+    showToast("Espera un instante: se está subiendo la foto y confirmando la tarea en la nube...", "info");
+    return;
+  }
+  closeModal(true);
+}
+
+function openModal({ title, icon = "fa-cogs", body, footer = "", wide = false, lockBackdrop = false }) {
   const root = document.getElementById("modal-root");
   if (!root) return;
+  activeModalBackdropLocked = Boolean(lockBackdrop);
   root.classList.remove("hidden");
   root.innerHTML = `
-    <div class="modal-backdrop" onclick="if(event.target === this) closeModal()">
+    <div class="modal-backdrop" onclick="if(event.target === this && !activeModalBackdropLocked && !finishModalBusySaving) closeModal(true)">
       <div class="modal-dialog" style="${wide ? "max-width: 1060px;" : ""}">
         <div class="modal-header">
           <div class="modal-header-title">
             <i class="fas ${icon}" style="color:var(--renacer-gold); font-size:20px;"></i>
             <h3>${title}</h3>
           </div>
-          <button type="button" class="modal-close-btn" onclick="closeModal()">
+          <button type="button" class="modal-close-btn" onclick="requestCloseActiveModal()">
             <i class="fas fa-times"></i>
           </button>
         </div>
@@ -16414,9 +16475,10 @@ function openModal({ title, icon = "fa-cogs", body, footer = "", wide = false })
   `;
 }
 
-function closeModal() {
+function closeModal(userInitiated = false) {
   const root = document.getElementById("modal-root");
   const prevKind = activeModalKind;
+  activeModalBackdropLocked = false;
   setActiveModalKind("");
   if (kioskTimerInterval) {
     clearInterval(kioskTimerInterval);
@@ -16428,6 +16490,17 @@ function closeModal() {
   }
   if (typeof stopActiveQrScannerSafely === "function") {
     stopActiveQrScannerSafely();
+  }
+  if (typeof stopFinishInlineCamera === "function") {
+    stopFinishInlineCamera();
+  }
+  if (userInitiated && (prevKind === "finish_troquel_photo" || prevKind === "finish_subtask_photo")) {
+    if (typeof clearPendingFinishModalIntent === "function") {
+      clearPendingFinishModalIntent();
+    }
+    if (typeof tempFinishPhotoUploadId !== "undefined") {
+      tempFinishPhotoUploadId++;
+    }
   }
   if (root) {
     root.classList.add("hidden");
@@ -17603,64 +17676,164 @@ function handleLightboxMouseDown(e) {
   window.addEventListener("mouseup", onMouseUp);
 }
 
-/* ---------- COMPRESIÓN INTELIGENTE ULTRA-RÁPIDA (v48): ~70-130 KB nítidos en <150ms ---------- */
+/* ---------- COMPRESIÓN INTELIGENTE ULTRA-RÁPIDA Y BAJO CONSUMO RAM (v48 / v53.7 Android Antiguo) ---------- */
+function isLowMemoryMobileDevice() {
+  try {
+    const ua = (typeof navigator !== "undefined" && navigator.userAgent) ? String(navigator.userAgent) : "";
+    const isMob = /Android|iPhone|iPad|iPod|Mobile|Opera Mini|UCBrowser/i.test(ua);
+    const mem = (typeof navigator !== "undefined" && Number(navigator.deviceMemory)) || 0;
+    const cores = (typeof navigator !== "undefined" && Number(navigator.hardwareConcurrency)) || 0;
+    if (mem > 0 && mem <= 3) return true;
+    if (isMob && cores > 0 && cores <= 4) return true;
+    const andMatch = ua.match(/Android\s+(\d+)/i);
+    if (andMatch && Number(andMatch[1]) > 0 && Number(andMatch[1]) <= 10) return true;
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+
+function encodeCanvasToDriveAndFallback(srcDrawable, srcW, srcH, maxDim = 1080, targetMaxChars = 195000) {
+  const safeTarget = typeof targetMaxChars === "number" && targetMaxChars > 1000 ? targetMaxChars : 195000;
+  const lowMem = isLowMemoryMobileDevice();
+  const effectiveMaxDim = lowMem ? Math.min(Number(maxDim) || 1080, 860) : (Number(maxDim) || 1080);
+  const effectiveTargetChars = lowMem ? Math.min(safeTarget, 115000) : safeTarget;
+
+  const mainCanvas = document.createElement("canvas");
+  const mainCtx = mainCanvas.getContext("2d");
+  const drawScaled = (canvasEl, ctxEl, drawable, dSrcW, dSrcH, dim, q) => {
+    let w = Math.max(1, Number(dSrcW) || 1);
+    let h = Math.max(1, Number(dSrcH) || 1);
+    if (w > dim || h > dim) {
+      if (w > h) {
+        h = Math.max(1, Math.round((h * dim) / w));
+        w = dim;
+      } else {
+        w = Math.max(1, Math.round((w * dim) / h));
+        h = dim;
+      }
+    }
+    canvasEl.width = w;
+    canvasEl.height = h;
+    ctxEl.fillStyle = "#ffffff";
+    ctxEl.fillRect(0, 0, w, h);
+    ctxEl.drawImage(drawable, 0, 0, w, h);
+    return canvasEl.toDataURL("image/jpeg", q);
+  };
+
+  let driveDataUrl = drawScaled(mainCanvas, mainCtx, srcDrawable, srcW, srcH, effectiveMaxDim, lowMem ? 0.66 : 0.72);
+  if (driveDataUrl.length > effectiveTargetChars) {
+    driveDataUrl = drawScaled(
+      mainCanvas,
+      mainCtx,
+      srcDrawable,
+      srcW,
+      srcH,
+      Math.min(effectiveMaxDim, lowMem ? 740 : 920),
+      lowMem ? 0.56 : 0.62
+    );
+  }
+
+  // Calcular fallback compacto (<= 32KB garantizado para Google Sheets) DESDE mainCanvas ya reducido (5-10x más rápido y sin picos de RAM)
+  let fallbackDataUrl = driveDataUrl;
+  if (fallbackDataUrl.length > 32000) {
+    const thumbCanvas = document.createElement("canvas");
+    const thumbCtx = thumbCanvas.getContext("2d");
+    const baseW = mainCanvas.width || srcW;
+    const baseH = mainCanvas.height || srcH;
+    let d = Math.min(baseW, baseH) > 0 ? Math.min(600, Math.max(baseW, baseH)) : 600;
+    let q = 0.58;
+    for (let i = 0; i < 6; i++) {
+      fallbackDataUrl = drawScaled(thumbCanvas, thumbCtx, mainCanvas, baseW, baseH, d, q);
+      if (fallbackDataUrl.length <= 32000) break;
+      q = Math.max(0.32, Number((q - 0.08).toFixed(2)));
+      d = Math.max(220, Math.round(d * 0.78));
+    }
+    if (fallbackDataUrl.length > 34000) {
+      fallbackDataUrl = drawScaled(thumbCanvas, thumbCtx, mainCanvas, baseW, baseH, 220, 0.28);
+    }
+    try { thumbCanvas.width = 0; thumbCanvas.height = 0; } catch (e0) {}
+  }
+
+  // Liberar memoria GPU/RAM inmediatamente (clave en Android con 2-3 GB RAM)
+  try { mainCanvas.width = 0; mainCanvas.height = 0; } catch (e1) {}
+
+  return {
+    driveDataUrl,
+    dataUrl: fallbackDataUrl,
+    fallbackDataUrl,
+    getFallback: () => fallbackDataUrl
+  };
+}
+
 async function compressImageFastLocal(file, maxDim = 1080, targetMaxChars = 195000) {
   return new Promise((resolve) => {
-    const finishFromSrc = (src, revokeFn) => {
+    if (!file) {
+      resolve({ driveDataUrl: "", dataUrl: "", fallbackDataUrl: "", getFallback: () => "" });
+      return;
+    }
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(safetyTimer);
+      resolve(result);
+    };
+    const emptyResult = () => ({ driveDataUrl: "", dataUrl: "", fallbackDataUrl: "", getFallback: () => "" });
+    const safetyTimer = setTimeout(() => {
+      console.warn("Tiempo límite alcanzado al comprimir fotografía localmente.");
+      done(emptyResult());
+    }, 18000);
+
+    const loadViaFileReader = () => {
+      try {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const dataSrc = ev && ev.target ? ev.target.result : "";
+          if (!dataSrc) {
+            done(emptyResult());
+            return;
+          }
+          finishFromSrc(dataSrc, null, false);
+        };
+        reader.onerror = () => done(emptyResult());
+        reader.readAsDataURL(file);
+      } catch (e) {
+        done(emptyResult());
+      }
+    };
+
+    const finishFromSrc = (src, revokeFn, allowReaderFallback) => {
       const img = new Image();
       img.onload = () => {
         try {
-          const canvas = document.createElement("canvas");
-          const drawAt = (dim, q) => {
-            let w = img.width;
-            let h = img.height;
-            if (w > dim || h > dim) {
-              if (w > h) {
-                h = Math.round((h * dim) / w);
-                w = dim;
-              } else {
-                w = Math.round((w * dim) / h);
-                h = dim;
-              }
-            }
-            canvas.width = Math.max(1, w);
-            canvas.height = Math.max(1, h);
-            const ctx = canvas.getContext("2d");
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            return canvas.toDataURL("image/jpeg", q);
-          };
-
-          // 1 sola pasada rápida en HD (1080px, q=0.72 -> ~75-130 KB, excelente nitidez en móvil y Drive)
-          let driveDataUrl = drawAt(maxDim, 0.72);
-          if (driveDataUrl.length > targetMaxChars) {
-            driveDataUrl = drawAt(Math.min(maxDim, 960), 0.62);
-          }
-
-          // Fallback offline compacto (<34KB) solo se usa si no hubiera conexión a Drive
-          const getFallback = () => {
-            if (driveDataUrl.length <= 34000) return driveDataUrl;
-            let d = 640;
-            let q = 0.62;
-            let out = driveDataUrl;
-            for (let i = 0; i < 4; i++) {
-              out = drawAt(d, q);
-              if (out.length <= 32000) break;
-              q = Math.max(0.35, q - 0.1);
-              d = Math.round(d * 0.78);
-            }
-            return out;
-          };
-
+          const w = img.naturalWidth || img.width || 1;
+          const h = img.naturalHeight || img.height || 1;
+          // Precomputar driveDataUrl y fallbackDataUrl ANTES de revocar el blob URL y liberar img
+          const result = encodeCanvasToDriveAndFallback(img, w, h, maxDim, targetMaxChars);
+          try { img.onload = null; img.onerror = null; img.src = ""; } catch (e0) {}
           if (revokeFn) revokeFn();
-          resolve({ driveDataUrl, getFallback });
+          done(result);
         } catch (e) {
+          console.warn("Error al dibujar/comprimir imagen:", e);
+          try { img.onload = null; img.onerror = null; img.src = ""; } catch (e0) {}
           if (revokeFn) revokeFn();
-          resolve({ driveDataUrl: "", getFallback: () => "" });
+          if (allowReaderFallback) {
+            loadViaFileReader();
+          } else {
+            done(emptyResult());
+          }
         }
       };
       img.onerror = () => {
+        try { img.onload = null; img.onerror = null; img.src = ""; } catch (e0) {}
         if (revokeFn) revokeFn();
-        resolve({ driveDataUrl: "", getFallback: () => "" });
+        if (allowReaderFallback) {
+          // Respaldo automático con FileReader si Android content:// rechazó createObjectURL
+          loadViaFileReader();
+        } else {
+          done(emptyResult());
+        }
       };
       img.src = src;
     };
@@ -17668,16 +17841,17 @@ async function compressImageFastLocal(file, maxDim = 1080, targetMaxChars = 1950
     if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
       try {
         const objUrl = URL.createObjectURL(file);
-        finishFromSrc(objUrl, () => {
-          try { URL.revokeObjectURL(objUrl); } catch (e) {}
-        });
+        finishFromSrc(
+          objUrl,
+          () => {
+            try { URL.revokeObjectURL(objUrl); } catch (e) {}
+          },
+          true
+        );
         return;
       } catch (e) {}
     }
-    const reader = new FileReader();
-    reader.onload = (ev) => finishFromSrc(ev.target.result, null);
-    reader.onerror = () => resolve({ driveDataUrl: "", getFallback: () => "" });
-    reader.readAsDataURL(file);
+    loadViaFileReader();
   });
 }
 
@@ -17686,7 +17860,8 @@ async function compressImageForSheets(file, maxDim = 1080, maxChars = 34000, upl
   if (!local.driveDataUrl) return "";
 
   if (uploadToDrive && GAS_API_URL && (typeof navigator === "undefined" || navigator.onLine !== false)) {
-    const uploadedUrl = await uploadImageDataUrlToDrive(local.driveDataUrl, "renacer_foto", 14000, driveMeta);
+    const metaWithFallback = { ...(driveMeta && typeof driveMeta === "object" ? driveMeta : {}), fallbackDataUrl: local.getFallback() };
+    const uploadedUrl = await uploadImageDataUrlToDrive(local.driveDataUrl, "renacer_foto", 26000, metaWithFallback);
     if (uploadedUrl && uploadedUrl.startsWith("http")) {
       return uploadedUrl;
     }
@@ -24870,9 +25045,275 @@ function pauseSubtaskWork(subtaskId) {
   openPauseSubtaskModal(subtaskId);
 }
 
-/* ---------- FASE 3 PUNTO 5: REQUISITO FOTOGRÁFICO OBLIGATORIO DE FINALIZACIÓN ---------- */
+/* ---------- FASE 3 PUNTO 5: REQUISITO FOTOGRÁFICO OBLIGATORIO DE FINALIZACIÓN (v53.7 COMPATIBILIDAD ANDROID ANTIGUO) ---------- */
 let tempFinishSubtaskPhoto = "";
+let tempFinishSubtaskFallbackPhoto = "";
+let tempFinishSubtaskDrivePayload = "";
 let currentFinishSubtaskOrderId = "";
+let tempFinishPhotoUploadId = 0;
+let activeFinishPhotoUploadPromise = null;
+let activeFinishPhotoDriveStatus = "idle"; // 'idle' | 'processing' | 'uploading' | 'uploaded' | 'fallback'
+let activeFinishCameraStream = null;
+let pendingFinishRetryContext = null;
+
+function savePendingFinishModalIntent(orderId, workerId, stage = "modal_open") {
+  try {
+    if (!orderId || !currentUser || !currentUser.id_usuario) return;
+    const payload = {
+      orderId: String(orderId),
+      workerId: String(workerId || currentUser.id_usuario),
+      userId: String(currentUser.id_usuario),
+      stage: String(stage || "modal_open"),
+      ts: Date.now()
+    };
+    safeLocalStorageSet(PENDING_FINISH_MODAL_KEY, JSON.stringify(payload));
+  } catch (e) {}
+}
+
+function markPendingFinishModalPicking(stage) {
+  try {
+    const raw = safeLocalStorageGet(PENDING_FINISH_MODAL_KEY);
+    const parsed = raw ? safeJsonParse(raw, null) : null;
+    if (parsed && parsed.orderId) {
+      parsed.stage = String(stage || "picking");
+      parsed.ts = Date.now();
+      safeLocalStorageSet(PENDING_FINISH_MODAL_KEY, JSON.stringify(parsed));
+    }
+  } catch (e) {}
+}
+
+function clearPendingFinishModalIntent() {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      localStorage.removeItem(PENDING_FINISH_MODAL_KEY);
+    }
+  } catch (e) {}
+}
+
+function checkAndRecoverPendingFinishModal() {
+  try {
+    if (!currentUser || !currentUser.id_usuario || isAnyModalOpen()) return false;
+    const raw = safeLocalStorageGet(PENDING_FINISH_MODAL_KEY);
+    if (!raw) return false;
+    const saved = safeJsonParse(raw, null);
+    if (!saved || !saved.orderId || String(saved.userId || "") !== String(currentUser.id_usuario)) {
+      return false;
+    }
+    const ageMs = Date.now() - (Number(saved.ts) || 0);
+    if (ageMs < 0 || ageMs > 10 * 60 * 1000) {
+      clearPendingFinishModalIntent();
+      return false;
+    }
+    const scopeIds = getWorkerPanelScopeIds(saved.workerId || currentUser.id_usuario);
+    const pendingSubs = (db.subtareas || []).filter(
+      (s) => s.orden_id === saved.orderId && scopeIds.includes(s.tecnico_id) && s.estado_subtarea !== "terminado"
+    );
+    if (!pendingSubs.length) {
+      clearPendingFinishModalIntent();
+      return false;
+    }
+    openCompleteWorkerTroquelModal(saved.orderId, saved.workerId || currentUser.id_usuario, {
+      recoveredAfterReload: true,
+      recoveredStage: saved.stage || "native_camera"
+    });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function canUseInlineFinishCamera() {
+  try {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      return false;
+    }
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      return false;
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function stopFinishInlineCamera() {
+  try {
+    if (activeFinishCameraStream && typeof activeFinishCameraStream.getTracks === "function") {
+      activeFinishCameraStream.getTracks().forEach((tr) => {
+        try { tr.stop(); } catch (e0) {}
+      });
+    }
+  } catch (e) {}
+  activeFinishCameraStream = null;
+  try {
+    const vid = document.getElementById("finish-inline-camera-video");
+    if (vid) {
+      try { vid.pause(); } catch (e1) {}
+      try { vid.srcObject = null; } catch (e2) {}
+    }
+    const box = document.getElementById("finish-inline-camera-box");
+    if (box) box.style.display = "none";
+  } catch (e3) {}
+}
+
+async function openInlineFinishCamera() {
+  if (!canUseInlineFinishCamera()) {
+    showToast("Tu navegador no soporta cámara integrada. Usa 'Subir de Galería' o 'Cámara del Teléfono'.", "warning");
+    return;
+  }
+  stopFinishInlineCamera();
+  const box = document.getElementById("finish-inline-camera-box");
+  const vid = document.getElementById("finish-inline-camera-video");
+  const banner = document.getElementById("finish-photo-status-banner");
+  if (!box || !vid) return;
+
+  if (banner) {
+    banner.style.background = "rgba(56,189,248,0.14)";
+    banner.style.color = "#0284c7";
+    banner.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Abriendo cámara ligera dentro de la app (sin reiniciar navegador)...';
+  }
+
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } },
+      audio: false
+    });
+  } catch (errPrimary) {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    } catch (errFallback) {
+      console.warn("No se pudo abrir cámara integrada:", errFallback);
+      if (banner) {
+        banner.style.background = "rgba(245,158,11,0.14)";
+        banner.style.color = "#b45309";
+        banner.innerHTML = '<i class="fas fa-exclamation-triangle"></i> No se obtuvo permiso de cámara integrada. Usa <strong>Subir de Galería</strong> (recomendado en teléfonos antiguos) o <strong>Cámara del Teléfono</strong>.';
+      }
+      showToast("Permiso de cámara no disponible. Puedes usar 'Subir de Galería'.", "warning");
+      return;
+    }
+  }
+
+  activeFinishCameraStream = stream;
+  box.style.display = "block";
+  vid.setAttribute("playsinline", "true");
+  vid.muted = true;
+  vid.srcObject = stream;
+  try {
+    const playPromise = vid.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {});
+    }
+  } catch (e) {}
+
+  if (banner) {
+    banner.style.background = "rgba(56,189,248,0.14)";
+    banner.style.color = "#0284c7";
+    banner.innerHTML = '<i class="fas fa-camera"></i> Enfoca la pieza terminada y pulsa <strong>"Capturar Foto Ahora"</strong>.';
+  }
+}
+
+function captureInlineFinishCameraPhoto() {
+  const vid = document.getElementById("finish-inline-camera-video");
+  if (!vid || !activeFinishCameraStream || !vid.videoWidth || !vid.videoHeight) {
+    showToast("Espera 1 segundo a que enfoque la cámara y vuelve a tocar Capturar.", "warning");
+    return;
+  }
+  try {
+    const local = encodeCanvasToDriveAndFallback(vid, vid.videoWidth, vid.videoHeight, 960, 135000);
+    stopFinishInlineCamera();
+    applyCompressedFinishPhoto(local);
+  } catch (err) {
+    console.warn("Error capturando foto de cámara integrada:", err);
+    stopFinishInlineCamera();
+    showToast("No se pudo capturar la imagen. Intenta con 'Subir de Galería'.", "error");
+  }
+}
+
+function setFinishPhotoStatusBanner(kind, htmlText) {
+  const banner = document.getElementById("finish-photo-status-banner");
+  if (!banner) return;
+  if (kind === "ok") {
+    banner.style.background = "rgba(22,163,74,0.12)";
+    banner.style.color = "#15803d";
+  } else if (kind === "info") {
+    banner.style.background = "rgba(56,189,248,0.14)";
+    banner.style.color = "#0284c7";
+  } else if (kind === "warning") {
+    banner.style.background = "rgba(245,158,11,0.15)";
+    banner.style.color = "#b45309";
+  } else {
+    banner.style.background = "rgba(220,38,38,0.1)";
+    banner.style.color = "#dc2626";
+  }
+  banner.innerHTML = htmlText;
+}
+
+function applyCompressedFinishPhoto(local) {
+  if (!local || !local.driveDataUrl) {
+    activeFinishPhotoDriveStatus = "idle";
+    setFinishPhotoStatusBanner(
+      "error",
+      '<i class="fas fa-exclamation-triangle"></i> No se pudo leer la fotografía seleccionada. Intenta tomarla con <strong>Cámara Rápida</strong> o elegir otra desde <strong>Subir de Galería</strong>.'
+    );
+    showToast("No se pudo procesar la imagen. Intenta de nuevo o usa Galería.", "error");
+    return;
+  }
+
+  const ord = (db.ordenes || []).find((o) => o.id_orden === currentFinishSubtaskOrderId);
+  const orderFolder = ord ? buildOrderDriveFolderName(ord) : "General_Pedidos";
+  const previewUrl = local.getFallback();
+  const uploadId = ++tempFinishPhotoUploadId;
+
+  tempFinishSubtaskFallbackPhoto = previewUrl;
+  tempFinishSubtaskDrivePayload = local.driveDataUrl;
+  activeFinishPhotoDriveStatus = "uploading";
+
+  unlockFinishSubtaskButton(previewUrl);
+  setFinishPhotoStatusBanner(
+    "ok",
+    '<i class="fas fa-check-circle" style="color:#22c55e;"></i> Fotografía cargada. <span style="color:#0284c7;"><i class="fas fa-cloud-upload-alt"></i> Respaldando en Google Drive...</span> Ya puedes pulsar el botón verde para terminar.'
+  );
+  showToast("Foto lista · subiendo respaldo a Drive...", "info");
+
+  const uploadPromise = uploadImageDataUrlToDrive(local.driveDataUrl, "evidencia_terminado", 26000, {
+    orderFolder,
+    codigoTroquel: ord ? ord.codigo_troquel : "",
+    category: "evidencia_terminado",
+    fallbackDataUrl: previewUrl
+  })
+    .then((driveUrl) => {
+      if (uploadId !== tempFinishPhotoUploadId) return driveUrl;
+      if (driveUrl && typeof driveUrl === "string" && driveUrl.startsWith("http")) {
+        activeFinishPhotoDriveStatus = "uploaded";
+        tempFinishSubtaskPhoto = driveUrl;
+        replacePhotoDataUrlEverywhere(previewUrl, driveUrl);
+        if (!finishModalBusySaving) {
+          setFinishPhotoStatusBanner(
+            "ok",
+            '<i class="fas fa-check-circle" style="color:#22c55e;"></i> <strong>Foto respaldada en Google Drive.</strong> Toca el botón verde para terminar y enviar a Control de Calidad.'
+          );
+        }
+      } else {
+        activeFinishPhotoDriveStatus = "fallback";
+        if (!finishModalBusySaving) {
+          setFinishPhotoStatusBanner(
+            "ok",
+            '<i class="fas fa-check-circle" style="color:#22c55e;"></i> Foto comprimida en modo ligero (lista para señal móvil). Toca el botón verde para terminar y enviar.'
+          );
+        }
+      }
+      return driveUrl;
+    })
+    .catch(() => {
+      if (uploadId === tempFinishPhotoUploadId) {
+        activeFinishPhotoDriveStatus = "fallback";
+      }
+      return previewUrl;
+    });
+
+  activeFinishPhotoUploadPromise = uploadPromise;
+}
 
 function openCompleteSubtaskModal(subtaskId) {
   const sub = db.subtareas.find((s) => s.id_subtarea === subtaskId);
@@ -24882,13 +25323,28 @@ function openCompleteSubtaskModal(subtaskId) {
 
   // Fase 3 Punto 5: La foto inicia VACÍA y el botón de envío permanece BLOQUEADO hasta adjuntarla
   tempFinishSubtaskPhoto = "";
+  tempFinishSubtaskFallbackPhoto = "";
+  tempFinishSubtaskDrivePayload = "";
+  activeFinishPhotoUploadPromise = null;
+  activeFinishPhotoDriveStatus = "idle";
+  pendingFinishRetryContext = null;
+  finishModalBusySaving = false;
+  tempFinishPhotoUploadId++;
+  setActiveModalKind("finish_subtask_photo");
+
+  const inlineCamBtn = canUseInlineFinishCamera()
+    ? `<button type="button" class="btn btn--gold" onclick="openInlineFinishCamera()">
+         <i class="fas fa-camera"></i> Cámara Rápida (En la App)
+       </button>`
+    : "";
 
   openModal({
     title: `Terminar Tarea y Enviar a Control de Calidad — Troquel #${ord ? ord.codigo_troquel : ""}`,
     icon: "fa-camera",
+    lockBackdrop: true,
     body: `
       <div style="background:rgba(22,163,74,0.1); border:1px solid rgba(22,163,74,0.35); border-radius:12px; padding:12px; margin-bottom:14px; font-size:13px;">
-        <strong>Requisito Fotográfico Obligatorio (Fase 3 - Punto 5):</strong> Para dar por concluida tu labor sobre la pieza (<strong>${sub.descripcion_servicio}</strong>), el sistema exige obligatoriamente adjuntar la fotografía del artículo finalizado. <strong>Si la foto no es adjuntada, el botón de envío se mantiene bloqueado.</strong>
+        <strong>Requisito Fotográfico Obligatorio (Fase 3 - Punto 5):</strong> Para dar por concluida tu labor sobre la pieza (<strong>${escapeHtml(sub.descripcion_servicio)}</strong>), el sistema exige obligatoriamente adjuntar la fotografía del artículo finalizado. <strong>Si la foto no es adjuntada, el botón de envío se mantiene bloqueado.</strong>
       </div>
 
       <div class="form-section-box">
@@ -24897,7 +25353,7 @@ function openCompleteSubtaskModal(subtaskId) {
           <input type="checkbox" checked required /> Superficie / trabajo maquinado dentro de las tolerancias indicadas
         </label>
         <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:6px;">
-          <input type="checkbox" checked required /> Pieza limpia e identificada con su Código de Troquel #${ord ? ord.codigo_troquel : ""}
+          <input type="checkbox" checked required /> Pieza limpia e identificada con su Código de Troquel #${ord ? escapeHtml(ord.codigo_troquel) : ""}
         </label>
       </div>
 
@@ -24913,22 +25369,39 @@ function openCompleteSubtaskModal(subtaskId) {
           <i class="fas fa-lock"></i> Pendiente: Debes tomar o subir la foto de la pieza terminada para desbloquear el envío a Control de Calidad.
         </div>
 
-        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+        <div id="finish-inline-camera-box" style="display:none; margin-bottom:12px; padding:10px; border-radius:12px; background:rgba(15,23,42,0.88); border:1.5px solid rgba(245,223,0,0.5);">
+          <video id="finish-inline-camera-video" autoplay playsinline muted style="width:100%; max-height:260px; object-fit:cover; border-radius:10px; background:#000; display:block;"></video>
+          <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn--gold" style="flex:1; justify-content:center; font-weight:900;" onclick="captureInlineFinishCameraPhoto()">
+              <i class="fas fa-camera"></i> Capturar Foto Ahora
+            </button>
+            <button type="button" class="btn btn--ghost" onclick="stopFinishInlineCamera()">
+              Cerrar Cámara
+            </button>
+          </div>
+        </div>
+
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <img
             id="finish-subtask-photo-preview"
             src=""
             alt="Vista previa pieza terminada"
             style="display:none; width:120px; height:88px; object-fit:cover; border-radius:10px; border:2px solid #16a34a;"
           />
-          <label class="btn btn--primary" style="cursor:pointer;">
-            <i class="fas fa-camera"></i> Tomar / Subir Fotografía de Pieza Terminada
-            <input type="file" accept="image/*" style="display:none;" onchange="handleSubtaskFinishPhoto(event)" />
+          ${inlineCamBtn}
+          <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(56,189,248,0.55); color:#38bdf8;">
+            <i class="fas fa-images"></i> Subir de Galería
+            <input type="file" accept="image/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
+          </label>
+          <label class="btn btn--primary" style="position:relative; cursor:pointer;">
+            <i class="fas fa-mobile-alt"></i> Cámara del Teléfono
+            <input type="file" accept="image/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           </label>
         </div>
       </div>
     `,
     footer: `
-      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+      <button type="button" id="btn-cancel-finish-subtask" class="btn btn--ghost" onclick="requestCloseActiveModal()">Cancelar</button>
       <button
         type="button"
         id="btn-confirm-finish-subtask"
@@ -24950,12 +25423,10 @@ function unlockFinishSubtaskButton(photoUrl) {
     img.src = tempFinishSubtaskPhoto;
     img.style.display = "block";
   }
-  const banner = document.getElementById("finish-photo-status-banner");
-  if (banner) {
-    banner.style.background = "rgba(22,163,74,0.12)";
-    banner.style.color = "#15803d";
-    banner.innerHTML = "<i class=\"fas fa-check-circle\" style=\"color:#22c55e;\"></i> Fotografía del artículo finalizado validada. Ya puedes confirmar y enviar a Control de Calidad.";
-  }
+  setFinishPhotoStatusBanner(
+    "ok",
+    '<i class="fas fa-check-circle" style="color:#22c55e;"></i> Fotografía del artículo finalizado validada. Ya puedes confirmar y enviar a Control de Calidad.'
+  );
   const box = document.getElementById("finish-photo-validation-box");
   if (box) {
     box.style.borderColor = "rgba(22,163,74,0.5)";
@@ -24970,34 +25441,129 @@ function unlockFinishSubtaskButton(photoUrl) {
 }
 
 async function handleSubtaskFinishPhoto(event) {
-  const file = event.target.files && event.target.files[0];
+  const inputEl = event && event.target ? event.target : null;
+  const file = inputEl && inputEl.files && inputEl.files[0];
   if (!file) return;
-  const ord = (db.ordenes || []).find((o) => o.id_orden === currentFinishSubtaskOrderId);
-  const orderFolder = ord ? buildOrderDriveFolderName(ord) : "General_Pedidos";
-  // Compresión local ultrarrápida (<150ms): desbloquea el botón AL INSTANTE
-  const local = await compressImageFastLocal(file, 1080, 195000);
-  if (!local || !local.driveDataUrl) return;
-  const previewUrl = local.getFallback();
-  unlockFinishSubtaskButton(previewUrl);
-  showToast("Foto comprimida lista · respaldando en Drive...", "info");
-  // Subida en segundo plano directa a la subcarpeta del pedido en Drive
-  uploadImageDataUrlToDrive(local.driveDataUrl, "evidencia_terminado", 14000, {
-    orderFolder,
-    codigoTroquel: ord ? ord.codigo_troquel : "",
-    category: "evidencia_terminado"
-  }).then((driveUrl) => {
-    if (driveUrl && driveUrl.startsWith("http")) {
-      replacePhotoDataUrlEverywhere(previewUrl, driveUrl);
-    }
-  });
+  stopFinishInlineCamera();
+  activeFinishPhotoDriveStatus = "processing";
+  setFinishPhotoStatusBanner(
+    "info",
+    '<i class="fas fa-spinner fa-spin"></i> Procesando y optimizando fotografía para tu teléfono... Espera un momento.'
+  );
+  try {
+    // Compresión ligera adaptada a dispositivos móviles antiguos (sin picos de RAM)
+    const local = await compressImageFastLocal(file, 960, 150000);
+    applyCompressedFinishPhoto(local);
+  } catch (err) {
+    console.warn("Error procesando foto de finalización:", err);
+    activeFinishPhotoDriveStatus = "idle";
+    setFinishPhotoStatusBanner(
+      "error",
+      '<i class="fas fa-exclamation-triangle"></i> Ocurrió un error al leer la foto. Intenta de nuevo usando <strong>Cámara Rápida</strong> o <strong>Subir de Galería</strong>.'
+    );
+    showToast("Error al leer la foto. Intenta nuevamente.", "error");
+  } finally {
+    // Limpiar el valor del input para permitir volver a elegir la misma foto si falla
+    try { if (inputEl) inputEl.value = ""; } catch (e0) {}
+  }
 }
 
 function useDemoFinishSubtaskPhoto() {
+  tempFinishSubtaskFallbackPhoto = DEMO_PHOTOS.trabajoTerminado;
+  tempFinishSubtaskDrivePayload = "";
+  activeFinishPhotoDriveStatus = "uploaded";
+  activeFinishPhotoUploadPromise = null;
   unlockFinishSubtaskButton(DEMO_PHOTOS.trabajoTerminado);
   showToast("Foto de prueba cargada y botón de envío habilitado.");
 }
 
-function confirmSubtaskCompletion(subtaskId) {
+function showFinishTaskCloudRetryModalState(errText) {
+  const ctx = pendingFinishRetryContext || {};
+  const troquelTxt = ctx.troquel ? `Troquel #${escapeHtml(ctx.troquel)}` : "tu tarea";
+  const reason = escapeHtml(errText || lastCloudSyncError || "Conexión lenta o interrumpida con el servidor");
+  const root = document.getElementById("modal-root");
+  if (!root) {
+    showToast("Tarea guardada localmente, pero faltó confirmar en la nube. Toca el botón de nube para reintentar.", "warning");
+    return;
+  }
+  const bodyEl = root.querySelector(".modal-body");
+  const footerEl = root.querySelector(".modal-footer");
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div style="background:rgba(245,158,11,0.14); border:1.5px solid #f59e0b; border-radius:14px; padding:16px; margin-bottom:12px;">
+        <div style="font-size:15px; font-weight:900; color:#d97706; margin-bottom:6px;">
+          <i class="fas fa-wifi"></i> Falta confirmar el envío en la nube (${troquelTxt})
+        </div>
+        <p style="font-size:13px; margin:0 0 8px 0; line-height:1.45;">
+          Tu foto y el cierre de la tarea <strong>ya quedaron guardados en tu teléfono</strong>, pero la conexión de internet tardó en confirmar con el servidor del taller.
+        </p>
+        <div style="font-size:11.5px; color:var(--text-muted); background:rgba(0,0,0,0.08); padding:8px 10px; border-radius:8px;">
+          Detalle: ${reason}
+        </div>
+      </div>
+      <div style="font-size:12.5px; color:var(--text-muted);">
+        <i class="fas fa-info-circle" style="color:#38bdf8;"></i> Toca el botón amarillo <strong>"Reintentar Envío a la Nube"</strong> para subirlo ahora mismo y confirmar que le aparezca a Gerencia.
+      </div>
+    `;
+  }
+  if (footerEl) {
+    footerEl.innerHTML = `
+      <button type="button" class="btn btn--ghost" onclick="pendingFinishRetryContext=null; closeModal(true);">
+        Dejar en segundo plano
+      </button>
+      <button type="button" id="btn-retry-finish-cloud" class="btn btn--gold btn--lg" onclick="retryFinishTaskCloudSync()">
+        <i class="fas fa-cloud-upload-alt"></i> Reintentar Envío a la Nube Ahora
+      </button>
+    `;
+  }
+}
+
+async function retryFinishTaskCloudSync() {
+  if (finishModalBusySaving) return;
+  const ctx = pendingFinishRetryContext || {};
+  const retryBtn = document.getElementById("btn-retry-finish-cloud");
+  finishModalBusySaving = true;
+  if (retryBtn) {
+    retryBtn.disabled = true;
+    retryBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Subiendo y confirmando en la nube...';
+  }
+  try {
+    // Si la foto aún está en base64, intentar subirla a Drive primero para aligerar el push
+    if (ctx.fallbackPhotoUrl && ctx.drivePayload && typeof ctx.fallbackPhotoUrl === "string" && ctx.fallbackPhotoUrl.startsWith("data:image")) {
+      const driveUrl = await uploadImageDataUrlToDrive(ctx.drivePayload, "evidencia_terminado", 26000, {
+        orderFolder: ctx.orderFolder || "General_Pedidos",
+        codigoTroquel: ctx.troquel || "",
+        category: "evidencia_terminado",
+        fallbackDataUrl: ctx.fallbackPhotoUrl
+      });
+      if (driveUrl && typeof driveUrl === "string" && driveUrl.startsWith("http")) {
+        replacePhotoDataUrlEverywhere(ctx.fallbackPhotoUrl, driveUrl);
+        ctx.fallbackPhotoUrl = driveUrl;
+      }
+    }
+    const ok = await flushCloudPush(true, {
+      reason: ctx.pushReason || "Reintento de subida de tarea finalizada",
+      actorRole: currentUser ? currentUser.rol : null
+    });
+    if (ok) {
+      pendingFinishRetryContext = null;
+      finishModalBusySaving = false;
+      closeModal();
+      renderApp();
+      showToast(ctx.successMessage || "¡Confirmado en la nube! Tu foto y tarea ya están visibles en el taller.", "success");
+      return;
+    }
+    finishModalBusySaving = false;
+    showFinishTaskCloudRetryModalState(lastCloudSyncError);
+    showToast("Aún sin respuesta de la nube. Verifica tu señal e intenta de nuevo.", "warning");
+  } catch (err) {
+    finishModalBusySaving = false;
+    showFinishTaskCloudRetryModalState(err && err.message ? err.message : String(err));
+  }
+}
+
+async function confirmSubtaskCompletion(subtaskId) {
+  if (finishModalBusySaving) return;
   if (isDoubleActionGuard(`finish_sub_${subtaskId}`, 2500)) return;
   const sub = db.subtareas.find((s) => s.id_subtarea === subtaskId);
   if (!sub) return;
@@ -25007,6 +25573,32 @@ function confirmSubtaskCompletion(subtaskId) {
     return;
   }
 
+  stopFinishInlineCamera();
+  finishModalBusySaving = true;
+  const btn = document.getElementById("btn-confirm-finish-subtask");
+  const cancelBtn = document.getElementById("btn-cancel-finish-subtask");
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.style.opacity = "0.85";
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Subiendo foto y guardando en la nube...';
+  }
+  setFinishPhotoStatusBanner(
+    "info",
+    '<i class="fas fa-cloud-upload-alt"></i> <strong>No cierres esta ventana:</strong> subiendo la fotografía y confirmando en el servidor...'
+  );
+
+  // Esperar hasta 15s a que termine la subida a Drive para enviar solo el enlace ligero a Google Sheets
+  if (activeFinishPhotoUploadPromise && activeFinishPhotoDriveStatus === "uploading") {
+    try {
+      await Promise.race([
+        activeFinishPhotoUploadPromise,
+        new Promise((r) => setTimeout(r, 15000))
+      ]);
+    } catch (e) {}
+  }
+
+  const finalPhotoUrl = tempFinishSubtaskPhoto || tempFinishSubtaskFallbackPhoto;
   const nowTs = Date.now();
   // Detener el cronómetro en vivo y sumar el tiempo real invertido con precisión exacta de segundos
   accumulateSubtaskActiveTime(sub);
@@ -25017,8 +25609,8 @@ function confirmSubtaskCompletion(subtaskId) {
 
   sub.estado_subtarea = "terminado";
   sub.inicio_activo_ts = null;
-  sub.foto_terminado_url = tempFinishSubtaskPhoto;
-  sub.foto_evidencia_terminado = tempFinishSubtaskPhoto;
+  sub.foto_terminado_url = finalPhotoUrl;
+  sub.foto_evidencia_terminado = finalPhotoUrl;
   sub.fecha_terminado = getLocalIsoDate();
   sub.fecha_fin = sub.fecha_terminado;
   sub.updated_at = Math.max(nowTs, (Number(sub.updated_at) || 0) + 1, (Number(sub.qc_reset_ts) || 0) + 1);
@@ -25071,11 +25663,42 @@ function confirmSubtaskCompletion(subtaskId) {
     });
   }
 
+  const successMsg = `¡Confirmado en la nube! Tarea finalizada con foto y comisión de $${Number(sub.comision_base_tecnico).toFixed(2)} acreditada.`;
+  pendingFinishRetryContext = {
+    troquel: ord ? ord.codigo_troquel : "",
+    orderFolder: ord ? buildOrderDriveFolderName(ord) : "General_Pedidos",
+    fallbackPhotoUrl: finalPhotoUrl,
+    drivePayload: tempFinishSubtaskDrivePayload,
+    pushReason: `Tarea finalizada ${sub.id_subtarea}`,
+    successMessage: successMsg
+  };
+
   saveDatabase(`Tarea finalizada (${sub.descripcion_servicio})`);
-  flushCloudPush(true, { reason: `Tarea finalizada ${sub.id_subtarea}`, actorRole: currentUser ? currentUser.rol : null });
-  closeModal();
-  renderApp();
-  showToast(`¡Excelente! Tarea finalizada con foto y comisión de $${Number(sub.comision_base_tecnico).toFixed(2)} acreditada.`);
+  let pushedOk = await flushCloudPush(true, { reason: `Tarea finalizada ${sub.id_subtarea}`, actorRole: currentUser ? currentUser.rol : null });
+  if (!pushedOk) {
+    if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Señal débil · Reintentando envío...';
+    await new Promise((r) => setTimeout(r, 1200));
+    pushedOk = await flushCloudPush(true, { reason: `Tarea finalizada ${sub.id_subtarea}`, actorRole: currentUser ? currentUser.rol : null });
+  }
+
+  tempFinishSubtaskPhoto = "";
+  tempFinishSubtaskFallbackPhoto = "";
+  tempFinishSubtaskDrivePayload = "";
+  activeFinishPhotoUploadPromise = null;
+  activeFinishPhotoDriveStatus = "idle";
+  finishModalBusySaving = false;
+  clearPendingFinishModalIntent();
+
+  if (pushedOk) {
+    pendingFinishRetryContext = null;
+    closeModal();
+    renderApp();
+    showToast(successMsg, "success");
+  } else {
+    renderApp();
+    showFinishTaskCloudRetryModalState(lastCloudSyncError);
+    showToast("Guardado en tu teléfono, pero faltó confirmar con la nube. Toca 'Reintentar Envío'.", "warning");
+  }
 }
 
 /* ============================================================================
@@ -25222,7 +25845,7 @@ function confirmPauseWorkerTroquelWithNote(orderId, workerId) {
   showToast(`⏸️ Trabajo del Troquel #${ord ? ord.codigo_troquel : ""} pausado y gerencia notificada.`, "info");
 }
 
-function openCompleteWorkerTroquelModal(orderId, workerId) {
+function openCompleteWorkerTroquelModal(orderId, workerId, opts = {}) {
   if (isWorkerBlockedByAttendanceGate()) {
     showToast("Debes escanear tu asistencia presencial de hoy antes de reportar trabajos terminados.", "warning");
     openTechnicianQrScanModal();
@@ -25240,10 +25863,32 @@ function openCompleteWorkerTroquelModal(orderId, workerId) {
   const elapsedBatchMins = getWorkerTroquelElapsedMinutes(orderId, targetWorkerId);
 
   tempFinishSubtaskPhoto = "";
+  tempFinishSubtaskFallbackPhoto = "";
+  tempFinishSubtaskDrivePayload = "";
+  activeFinishPhotoUploadPromise = null;
+  activeFinishPhotoDriveStatus = "idle";
+  pendingFinishRetryContext = null;
+  finishModalBusySaving = false;
+  tempFinishPhotoUploadId++;
+  setActiveModalKind("finish_troquel_photo");
+  savePendingFinishModalIntent(orderId, targetWorkerId, "modal_open");
 
   const tasksSummaryHtml = pendingSubs
     .map((s) => `<li style="margin-bottom:3px;"><strong>${escapeHtml(formatSubtaskDisplayLabel(s))}</strong> <span style="color:#22c55e;">(+$${Number(s.comision_base_tecnico || 0).toFixed(2)})</span></li>`)
     .join("");
+
+  const recoveredBannerHtml = opts && opts.recoveredAfterReload
+    ? `
+      <div style="background:rgba(245,158,11,0.16); border:1.5px solid #f59e0b; border-radius:12px; padding:12px 14px; margin-bottom:14px; font-size:12.5px; line-height:1.45;">
+        <div style="font-weight:900; color:#d97706; margin-bottom:4px;">
+          <i class="fas fa-rotate-right"></i> Tu teléfono reinició el navegador al usar la cámara — LA TAREA AÚN NO SE HA CERRADO
+        </div>
+        <div>
+          No se alcanzó a subir la foto anterior. Para evitar que tu teléfono vuelva a cerrar la ventana por memoria, usa <strong>"Cámara Rápida (En la App)"</strong> o toca <strong>"Subir de Galería"</strong> para elegir la foto que ya tomaste.
+        </div>
+      </div>
+    `
+    : "";
 
   const isQcRework = Boolean(ord && ord.devuelto_calidad);
   const qcReworkBoxHtml = isQcRework
@@ -25263,13 +25908,21 @@ function openCompleteWorkerTroquelModal(orderId, workerId) {
     `
     : "";
 
+  const inlineCamBtn = canUseInlineFinishCamera()
+    ? `<button type="button" class="btn btn--gold" onclick="openInlineFinishCamera()" title="Toma la foto sin salir de la aplicación (ideal para teléfonos con poca memoria)">
+         <i class="fas fa-camera"></i> Cámara Rápida (En la App)
+       </button>`
+    : "";
+
   openModal({
     title: isQcRework
       ? `Documentar Corrección de Calidad — Troquel #${ord ? ord.codigo_troquel : ""}`
       : `Terminar Troquel #${ord ? ord.codigo_troquel : ""} — 1 Sola Foto General`,
     icon: "fa-camera",
     wide: true,
+    lockBackdrop: true,
     body: `
+      ${recoveredBannerHtml}
       ${qcReworkBoxHtml}
       <div style="background:rgba(22,163,74,0.1); border:1px solid rgba(22,163,74,0.35); border-radius:12px; padding:12px 14px; margin-bottom:14px; font-size:13px;">
         <strong>${isQcRework ? "Cierre de Corrección (Nueva Foto Obligatoria):" : "Cierre Unificado por Troquel (1 sola foto):"}</strong> Con una única fotografía general de la pieza ${isQcRework ? "corregida " : "finalizada "}marcarás como <strong>LISTAS</strong> todas tus tareas en el <strong>Troquel #${ord ? escapeHtml(ord.codigo_troquel) : ""}</strong> (<strong>+$${totalCommBatch.toFixed(2)}</strong> en destajo · <i class="fas fa-clock"></i> Tiempo desde asignación: <strong>${formatMinutes(elapsedBatchMins)}</strong>):
@@ -25295,6 +25948,18 @@ function openCompleteWorkerTroquelModal(orderId, workerId) {
           <i class="fas fa-lock"></i> Pendiente: Toma o sube 1 foto general de la pieza terminada para desbloquear el envío.
         </div>
 
+        <div id="finish-inline-camera-box" style="display:none; margin-bottom:12px; padding:10px; border-radius:12px; background:rgba(15,23,42,0.88); border:1.5px solid rgba(245,223,0,0.5);">
+          <video id="finish-inline-camera-video" autoplay playsinline muted style="width:100%; max-height:260px; object-fit:cover; border-radius:10px; background:#000; display:block;"></video>
+          <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn--gold" style="flex:1; justify-content:center; font-weight:900;" onclick="captureInlineFinishCameraPhoto()">
+              <i class="fas fa-camera"></i> Capturar Foto Ahora
+            </button>
+            <button type="button" class="btn btn--ghost" onclick="stopFinishInlineCamera()">
+              Cerrar Cámara
+            </button>
+          </div>
+        </div>
+
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <img
             id="finish-subtask-photo-preview"
@@ -25302,19 +25967,23 @@ function openCompleteWorkerTroquelModal(orderId, workerId) {
             alt="Vista previa troquel terminado"
             style="display:none; width:120px; height:88px; object-fit:cover; border-radius:10px; border:2px solid #16a34a;"
           />
-          <label class="btn btn--gold" style="cursor:pointer;">
-            <i class="fas fa-camera"></i> Tomar Foto (Cámara)
-            <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleSubtaskFinishPhoto(event)" />
-          </label>
-          <label class="btn btn--ghost" style="cursor:pointer; border-color:rgba(56,189,248,0.5); color:#38bdf8;">
+          ${inlineCamBtn}
+          <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(56,189,248,0.55); color:#38bdf8;" onclick="markPendingFinishModalPicking('gallery')">
             <i class="fas fa-images"></i> Subir de Galería
-            <input type="file" accept="image/*" style="display:none;" onchange="handleSubtaskFinishPhoto(event)" />
+            <input type="file" accept="image/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           </label>
+          <label class="btn btn--primary" style="position:relative; cursor:pointer;" onclick="markPendingFinishModalPicking('native_camera')">
+            <i class="fas fa-mobile-alt"></i> Cámara del Teléfono
+            <input type="file" accept="image/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
+          </label>
+        </div>
+        <div style="font-size:11px; color:var(--text-muted); margin-top:8px;">
+          <i class="fas fa-lightbulb" style="color:var(--renacer-gold);"></i> Consejo: Si tu teléfono tiene poca memoria o Android antiguo, usa <strong>Cámara Rápida (En la App)</strong> o toma la foto primero y súbela desde <strong>Subir de Galería</strong>.
         </div>
       </div>
     `,
     footer: `
-      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+      <button type="button" id="btn-cancel-finish-subtask" class="btn btn--ghost" onclick="requestCloseActiveModal()">Cancelar</button>
       <button
         type="button"
         id="btn-confirm-finish-subtask"
@@ -25329,7 +25998,8 @@ function openCompleteWorkerTroquelModal(orderId, workerId) {
   });
 }
 
-function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
+async function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
+  if (finishModalBusySaving) return;
   if (isDoubleActionGuard(`finish_troquel_${orderId}_${workerId || "me"}`, 2500)) return;
   const targetWorkerId = workerId || (currentUser ? currentUser.id_usuario : "");
   const scopeIds = getWorkerPanelScopeIds(targetWorkerId);
@@ -25343,6 +26013,32 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
     return;
   }
 
+  stopFinishInlineCamera();
+  finishModalBusySaving = true;
+  const btn = document.getElementById("btn-confirm-finish-subtask");
+  const cancelBtn = document.getElementById("btn-cancel-finish-subtask");
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.style.opacity = "0.85";
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Subiendo foto y guardando en la nube...';
+  }
+  setFinishPhotoStatusBanner(
+    "info",
+    '<i class="fas fa-cloud-upload-alt"></i> <strong>No cierres esta ventana:</strong> enviando la fotografía y confirmando el cierre en el servidor del taller...'
+  );
+
+  // Esperar hasta 15s a que termine la subida a Drive para evitar competir con push_state y enviar solo el link ligero
+  if (activeFinishPhotoUploadPromise && activeFinishPhotoDriveStatus === "uploading") {
+    try {
+      await Promise.race([
+        activeFinishPhotoUploadPromise,
+        new Promise((r) => setTimeout(r, 15000))
+      ]);
+    } catch (e) {}
+  }
+
+  const finalPhotoUrl = tempFinishSubtaskPhoto || tempFinishSubtaskFallbackPhoto;
   const nowTs = Date.now();
   const todayIso = getLocalIsoDate();
   const ordRefForTime = (db.ordenes || []).find((o) => o && o.id_orden === orderId) || null;
@@ -25375,8 +26071,8 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
     s.tiempo_neto_min = Number(s.minutos_acumulados) || 0;
     s.estado_subtarea = "terminado";
     s.inicio_activo_ts = null;
-    s.foto_terminado_url = tempFinishSubtaskPhoto;
-    s.foto_evidencia_terminado = tempFinishSubtaskPhoto;
+    s.foto_terminado_url = finalPhotoUrl;
+    s.foto_evidencia_terminado = finalPhotoUrl;
     s.fecha_terminado = todayIso;
     s.fecha_fin = todayIso;
     s.updated_at = Math.max(nowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
@@ -25434,17 +26130,48 @@ function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
             ? `Comisión acreditada. La orden permanece anclada en 4. Servicio porque faltan ${remainingOpenOrUnassigned} trabajo(s) por asignar o terminar.`
             : "")
       }`.trim(),
-      foto_adjunta_url: tempFinishSubtaskPhoto,
+      foto_adjunta_url: finalPhotoUrl,
       fecha_hora: getLocalIsoDateTime()
     });
   }
 
+  const troquelCode = ord ? ord.codigo_troquel : orderId;
+  const successMsg = `¡Confirmado en la nube! Troquel #${ord ? ord.codigo_troquel : ""} marcado como LISTO (${pendingSubs.length} tarea/s · ${formatMinutes(totalBatchMinutes)} · +$${totalCommBatch.toFixed(2)}).`;
+  pendingFinishRetryContext = {
+    troquel: ord ? ord.codigo_troquel : "",
+    orderFolder: ord ? buildOrderDriveFolderName(ord) : "General_Pedidos",
+    fallbackPhotoUrl: finalPhotoUrl,
+    drivePayload: tempFinishSubtaskDrivePayload,
+    pushReason: `Troquel #${troquelCode} finalizado`,
+    successMessage: successMsg
+  };
+
+  saveDatabase(`Troquel #${troquelCode} finalizado con foto general`);
+  let pushedOk = await flushCloudPush(true, { reason: `Troquel #${troquelCode} finalizado`, actorRole: currentUser ? currentUser.rol : null });
+  if (!pushedOk) {
+    if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Señal débil · Reintentando envío...';
+    await new Promise((r) => setTimeout(r, 1200));
+    pushedOk = await flushCloudPush(true, { reason: `Troquel #${troquelCode} finalizado`, actorRole: currentUser ? currentUser.rol : null });
+  }
+
   tempFinishSubtaskPhoto = "";
-  saveDatabase(`Troquel #${ord ? ord.codigo_troquel : orderId} finalizado con foto general`);
-  flushCloudPush(true, { reason: `Troquel #${ord ? ord.codigo_troquel : orderId} finalizado`, actorRole: currentUser ? currentUser.rol : null });
-  closeModal();
-  renderApp();
-  showToast(`¡Excelente! Troquel #${ord ? ord.codigo_troquel : ""} marcado como LISTO (${pendingSubs.length} tarea/s · ${formatMinutes(totalBatchMinutes)} · +$${totalCommBatch.toFixed(2)}).`, "success");
+  tempFinishSubtaskFallbackPhoto = "";
+  tempFinishSubtaskDrivePayload = "";
+  activeFinishPhotoUploadPromise = null;
+  activeFinishPhotoDriveStatus = "idle";
+  finishModalBusySaving = false;
+  clearPendingFinishModalIntent();
+
+  if (pushedOk) {
+    pendingFinishRetryContext = null;
+    closeModal();
+    renderApp();
+    showToast(successMsg, "success");
+  } else {
+    renderApp();
+    showFinishTaskCloudRetryModalState(lastCloudSyncError);
+    showToast("Guardado en tu teléfono, pero faltó confirmar en la nube. Toca 'Reintentar Envío'.", "warning");
+  }
 }
 
 /* ============================================================================
@@ -26966,7 +27693,8 @@ function openOrderCrmModal(orderId) {
 }
 
 async function handleCrmPhotoSelect(event) {
-  const file = event.target.files && event.target.files[0];
+  const inputEl = event && event.target ? event.target : null;
+  const file = inputEl && inputEl.files && inputEl.files[0];
   if (!file) return;
   const st = document.getElementById("crm-photo-status");
   if (st) st.innerHTML = '<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Comprimiendo...';
@@ -26974,31 +27702,41 @@ async function handleCrmPhotoSelect(event) {
   const ord = (db.ordenes || []).find((o) => o.id_orden === currentCrmOrderId);
   const orderFolder = ord ? buildOrderDriveFolderName(ord) : "General_Pedidos";
 
-  // Compresión local ultrarrápida (<150ms) -> permite publicar al instante sin esperar 10s
-  const local = await compressImageFastLocal(file, 1080, 195000);
-  if (!local || !local.driveDataUrl) {
-    if (st) st.innerHTML = "";
-    return;
-  }
-  const previewUrl = local.getFallback();
-  tempCrmPhotoUrl = previewUrl;
-  if (st) st.innerHTML = '<i class="fas fa-check-circle" style="color:#16a34a;"></i> Foto lista <span style="color:#38bdf8; font-size:10.5px;">(respaldando en Drive...)</span>';
-
-  // Subir en segundo plano directo a la subcarpeta del pedido y actualizar URL (incluso si ya pulsó Publicar)
-  uploadImageDataUrlToDrive(local.driveDataUrl, "bitacora", 14000, {
-    orderFolder,
-    codigoTroquel: ord ? ord.codigo_troquel : "",
-    clienteNombre: ord ? ord.nombre_cliente : "",
-    category: "bitacora"
-  }).then((driveUrl) => {
-    if (driveUrl && driveUrl.startsWith("http")) {
-      replacePhotoDataUrlEverywhere(previewUrl, driveUrl);
-      const stNow = document.getElementById("crm-photo-status");
-      if (stNow && tempCrmPhotoUrl === driveUrl) {
-        stNow.innerHTML = '<i class="fas fa-cloud-check" style="color:#16a34a;"></i> Foto lista y respaldada en Drive';
-      }
+  try {
+    // Compresión ligera adaptada a dispositivos antiguos -> permite publicar al instante sin agotar RAM
+    const local = await compressImageFastLocal(file, 960, 150000);
+    if (!local || !local.driveDataUrl) {
+      if (st) st.innerHTML = '<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> No se pudo leer la foto. Intenta de nuevo.</span>';
+      showToast("No se pudo procesar la foto seleccionada.", "error");
+      return;
     }
-  });
+    const previewUrl = local.getFallback();
+    tempCrmPhotoUrl = previewUrl;
+    if (st) st.innerHTML = '<i class="fas fa-check-circle" style="color:#16a34a;"></i> Foto lista <span style="color:#38bdf8; font-size:10.5px;">(respaldando en Drive...)</span>';
+
+    // Subir en segundo plano directo a la subcarpeta del pedido y actualizar URL (incluso si ya pulsó Publicar)
+    uploadImageDataUrlToDrive(local.driveDataUrl, "bitacora", 26000, {
+      orderFolder,
+      codigoTroquel: ord ? ord.codigo_troquel : "",
+      clienteNombre: ord ? ord.nombre_cliente : "",
+      category: "bitacora",
+      fallbackDataUrl: previewUrl
+    }).then((driveUrl) => {
+      if (driveUrl && driveUrl.startsWith("http")) {
+        replacePhotoDataUrlEverywhere(previewUrl, driveUrl);
+        const stNow = document.getElementById("crm-photo-status");
+        if (stNow && tempCrmPhotoUrl === driveUrl) {
+          stNow.innerHTML = '<i class="fas fa-cloud-check" style="color:#16a34a;"></i> Foto lista y respaldada en Drive';
+        }
+      }
+    });
+  } catch (err) {
+    console.warn("Error al adjuntar foto en bitácora:", err);
+    if (st) st.innerHTML = '<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> Error al leer la foto.</span>';
+    showToast("Error al procesar la foto para bitácora.", "error");
+  } finally {
+    try { if (inputEl) inputEl.value = ""; } catch (e0) {}
+  }
 }
 
 function sendCrmMessage(orderId) {
@@ -27132,7 +27870,6 @@ function renderCommissionsAndStaffScreen() {
       const inProgress = subs.filter((s) => s.estado_subtarea !== "terminado");
       const totalToPay = completedUnpaid.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
       const totalPending = inProgress.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
-      const totalMinutes = subs.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
 
       // Subtareas en el periodo seleccionado por el filtro de fecha superior
       const subsInPeriod = subs.filter((s) => {
@@ -27199,9 +27936,6 @@ function renderCommissionsAndStaffScreen() {
                 <i class="fas fa-list-check"></i> <strong>${periodTroquelesCount}</strong> en periodo
               </button>
             </div>
-          </td>
-          <td style="font-family:'JetBrains Mono',monospace; font-weight:800;">
-            ${formatMinutes(totalMinutes)}
           </td>
           <td>
             <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:#16a34a;">
@@ -27422,7 +28156,6 @@ function renderCommissionsAndStaffScreen() {
             <th>Técnico / Especialista</th>
             <th>Estado y Días Activos</th>
             <th>Piezas / Troqueles Trabajados</th>
-            <th>Tiempo Invertido</th>
             <th>Comisión Acumulada</th>
             <th>Ficha, Ajuste y Liquidación</th>
           </tr>
@@ -37229,6 +37962,9 @@ window.addEventListener("DOMContentLoaded", () => {
       });
     }
     await syncFromGoogleSheets(true);
+    if (currentUser && typeof checkAndRecoverPendingFinishModal === "function") {
+      checkAndRecoverPendingFinishModal();
+    }
     fetchLiveExchangeRates(true);
     setInterval(() => fetchLiveExchangeRates(true), 30 * 60 * 1000);
   };
@@ -37246,6 +37982,11 @@ window.addEventListener("DOMContentLoaded", () => {
       ((_o2) => (_o2 != null ? _o2.classList.add("hidden") : undefined))(document.getElementById("login-view"));
       ((_o2) => (_o2 != null ? _o2.classList.remove("hidden") : undefined))(document.getElementById("workspace"));
       renderApp();
+      setTimeout(() => {
+        if (typeof checkAndRecoverPendingFinishModal === "function") {
+          checkAndRecoverPendingFinishModal();
+        }
+      }, 260);
       startInitialSync();
       return;
     } else if (user && isExternalUser(user)) {
