@@ -468,7 +468,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.11.v53.8";
+const CURRENT_APP_VERSION = "2026.12.11.v53.9";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -2901,6 +2901,7 @@ function prepareSheetsPayload(sourceDb) {
       mapa_lista_a_b: Object.keys(mapaListaAB).length ? mapaListaAB : (((_o1) => (_o1 != null ? _o1.mapa_lista_a_b : undefined))(d.config) || undefined),
       rentabilidad_grupos: Array.isArray(((_o1) => (_o1 != null ? _o1.rentabilidad_grupos : undefined))(d.config)) ? d.config.rentabilidad_grupos : undefined,
       costos_report_selected_cats: Array.isArray(((_o1) => (_o1 != null ? _o1.costos_report_selected_cats : undefined))(d.config)) ? d.config.costos_report_selected_cats : undefined,
+      insumos_alert_phones: (((_o1) => (_o1 != null ? _o1.insumos_alert_phones : undefined))(d.config) && typeof d.config.insumos_alert_phones === "object") ? d.config.insumos_alert_phones : undefined,
       migrations: ((_o1) => (_o1 != null ? _o1.migrations : undefined))(d.config) || { javier_gerencia_v38: true },
       doc_template: ((_o1) => (_o1 != null ? _o1.doc_template : undefined))(d.config) || {
         tipo_documento: "NOTA DE ENTREGA",
@@ -5066,6 +5067,12 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
 
   const canEditInventory = Boolean(canEditCommercial || isJavierRestrictedUser(actorUser) || isJavierRestrictedUser(currentUser));
   const canDeleteInventory = Boolean(localCanOverrideCatalogs || isJavierRestrictedUser(actorUser) || isJavierRestrictedUser(currentUser));
+  // v53.9: Técnicos y Recepción pueden reportar salidas de Insumos del Taller (nunca borrar ítems ni tocar Repuestos Venta)
+  const canReportWorkshopSupplies = Boolean(
+    canEditInventory ||
+    (actorUser && (actorUser.rol === "tecnico" || actorUser.rol === "recepcion")) ||
+    (currentUser && (currentUser.rol === "tecnico" || currentUser.rol === "recepcion"))
+  );
 
   const mergedMovInventario = canEditInventory
     ? mergeCollection3Way(
@@ -5119,7 +5126,7 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
       )
     : (Array.isArray(s.inventario_repuestos) ? s.inventario_repuestos : []);
 
-  const mergedInventarioInsumos = canEditInventory
+  const mergedInventarioInsumos = canReportWorkshopSupplies
     ? mergeCollection3Way(
         s.inventario_insumos,
         l.inventario_insumos,
@@ -5135,7 +5142,7 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
       )
     : (Array.isArray(s.inventario_insumos) ? s.inventario_insumos : []);
 
-  const mergedMovInsumos = canEditInventory
+  const mergedMovInsumos = canReportWorkshopSupplies
     ? mergeCollection3Way(
         s.movimientos_insumos,
         l.movimientos_insumos,
@@ -5147,7 +5154,7 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
       )
     : (Array.isArray(s.movimientos_insumos) ? s.movimientos_insumos : []);
 
-  const mergedListaCompras = canEditInventory
+  const mergedListaCompras = canReportWorkshopSupplies
     ? mergeCollection3Way(
         s.lista_compras,
         l.lista_compras,
@@ -7297,7 +7304,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.8 · Motor listo";
+      st.textContent = "v53.9 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -8512,8 +8519,12 @@ function getTabsForRole(role) {
 
   if (role === "tecnico") {
     const myTasks = db.subtareas.filter((s) => s.tecnico_id === currentUser.id_usuario && s.estado_subtarea !== "terminado").length;
+    const availSuppliesCnt = typeof getActiveWorkshopSuppliesSorted === "function"
+      ? getActiveWorkshopSuppliesSorted("todos").filter((x) => Number(x.stock_actual || 0) > 0).length
+      : 0;
     return [
       { id: "worker_panel", label: "Mis Trabajos", shortLabel: "Trabajos", icon: "fa-hammer", badge: myTasks },
+      { id: "tech_insumos", label: "Insumos", shortLabel: "Insumos", icon: "fa-oil-can", badge: availSuppliesCnt || undefined },
       { id: "worker_earnings", label: "Mis Comisiones", shortLabel: "Ganancias", icon: "fa-wallet" },
       { id: "attendance", label: "Mis Días Activos", shortLabel: "Días", icon: "fa-calendar-check" }
     ];
@@ -8526,6 +8537,7 @@ function getTabsForRole(role) {
     return [
       { id: "dashboard", label: "Recepción y Entregas", shortLabel: "Inicio", icon: "fa-concierge-bell", badge: readyDeliveryCount || undefined },
       { id: "pipeline", label: "Seguimiento de Órdenes", shortLabel: "Órdenes", icon: "fa-clipboard-list", badge: db.ordenes.length },
+      { id: "tech_insumos", label: "Insumos", shortLabel: "Insumos", icon: "fa-oil-can" },
       { id: "attendance", label: "Control de Asistencia", shortLabel: "Asistencia", icon: "fa-calendar-check" }
     ];
   }
@@ -8619,9 +8631,9 @@ function navigateTab(tabId) {
     if (tabId === "default") tabId = "worker_panel";
   }
   if (currentUser && currentUser.rol === "tecnico") {
-    const allowedForTech = ["worker_panel", "worker_earnings", "attendance", "default"];
+    const allowedForTech = ["worker_panel", "tech_insumos", "worker_earnings", "attendance", "default"];
     if (!allowedForTech.includes(tabId)) {
-      showToast("Acceso restringido: Tu perfil técnico solo tiene acceso a Mis Trabajos, Mis Comisiones y Asistencia.", "warning");
+      showToast("Acceso restringido: Tu perfil técnico solo tiene acceso a Mis Trabajos, Insumos, Mis Comisiones y Asistencia.", "warning");
       tabId = "worker_panel";
     }
   }
@@ -8845,6 +8857,10 @@ function renderApp() {
           <i class="fas fa-hammer"></i>
           <span>Trabajos</span>
         </button>
+        <button type="button" class="bottom-nav-item ${currentTab === "tech_insumos" ? "active" : ""}" onclick="navigateTab('tech_insumos')">
+          <i class="fas fa-oil-can"></i>
+          <span>Insumos</span>
+        </button>
         <button type="button" class="bottom-nav-item ${currentTab === "worker_earnings" ? "active" : ""}" onclick="navigateTab('worker_earnings')">
           <i class="fas fa-wallet"></i>
           <span>Ganancias</span>
@@ -8942,6 +8958,9 @@ function renderScreen() {
       break;
     case "inventario":
       screen.innerHTML = renderInventoryScreen();
+      break;
+    case "tech_insumos":
+      screen.innerHTML = renderTechInsumosScreen();
       break;
     default:
       screen.innerHTML = renderDashboardScreen();
@@ -9430,6 +9449,29 @@ let insumosCategoryFilter = "todos"; // 'todos' | 'Insumos del Taller' | 'Desgas
 let insumosMachineryTypeFilter = "todas"; // 'todas' | 'Maquinaria Principal / Rectificadoras' | 'Maquinaria / Herramientas Auxiliares'
 let insumosSearchQuery = "";
 let kardexScopeFilter = "todos"; // 'todos' | 'insumos' | 'repuestos'
+let shoppingListScope = "insumos"; // 'insumos' (Taller) | 'repuestos' (Javier Venta)
+
+function getShoppingItemGroup(c) {
+  if (!c) return "insumos";
+  if (c.lista_grupo === "repuestos" || c.origen === "repuesto") return "repuestos";
+  return "insumos";
+}
+
+function getShoppingListByGroup(scope) {
+  const target = scope === "repuestos" ? "repuestos" : "insumos";
+  return (Array.isArray(db && db.lista_compras) ? db.lista_compras : []).filter((c) => c && getShoppingItemGroup(c) === target);
+}
+
+function setShoppingListScope(scope) {
+  shoppingListScope = scope === "repuestos" ? "repuestos" : "insumos";
+  renderScreen();
+}
+
+function openQuickShoppingListFromHome(scope) {
+  shoppingListScope = scope === "repuestos" ? "repuestos" : "insumos";
+  inventoryActiveSubTab = "compras";
+  navigateTab("inventario");
+}
 
 const WORKSHOP_SUPPLY_CATEGORIES = [
   "Insumos del Taller",
@@ -9842,7 +9884,7 @@ function renderWorkshopSuppliesSubTabHtml() {
     const lf = computeInsumoLifeStatus(x);
     return lf.hasControl && (lf.estado === "vencido" || lf.estado === "proximo");
   });
-  const pendingShopCount = (db.lista_compras || []).filter((c) => c && !c.comprado).length;
+  const pendingShopCount = getShoppingListByGroup("insumos").filter((c) => !c.comprado).length;
   const filtered = getFilteredWorkshopSupplies();
 
   return `
@@ -9850,9 +9892,12 @@ function renderWorkshopSuppliesSubTabHtml() {
     <div style="background:rgba(14,165,233,0.09); border:1.5px solid rgba(14,165,233,0.4); border-radius:14px; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
       <div style="font-size:12px; line-height:1.45; flex:1; min-width:240px;">
         <strong style="color:#38bdf8;"><i class="fas fa-clipboard-check"></i> Control Visual del Taller (Cuenta de Orden — No afecta facturación):</strong>
-        Lleva el inventario de <strong>Insumos del Taller</strong> y <strong>Desgaste de Maquinarias</strong> con <strong>tiempo de vida útil estimado vs real</strong>. Al tocar <strong>➖</strong> cuando se acaba o cambia algo, el sistema calcula automáticamente <em>cuántos días duró</em>. Al comprar, puedes decidir si registrar el egreso en Finanzas para cruzarlo en <em>Informes → Análisis de Costos</em>.
+        Lleva el inventario de <strong>Insumos del Taller</strong> y <strong>Desgaste de Maquinarias</strong> con <strong>tiempo de vida útil estimado vs real</strong>. Al tocar <strong>➖</strong> cuando se acaba o cambia algo (o cuando un técnico reporta salida), el sistema calcula automáticamente <em>cuántos días duró</em> y lo manda a la Lista de Compras del taller.
       </div>
       <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" class="btn btn--ghost btn--sm" onclick="openSupplyAlertWhatsAppConfigModal()" title="Configurar teléfonos WhatsApp de Jesús y Sr. Enrique (Papi) para avisos de técnicos">
+          <i class="fab fa-whatsapp" style="color:#22c55e;"></i> WhatsApp Avisos
+        </button>
         <button type="button" class="btn btn--ghost btn--sm" onclick="openInsumoExitModal('')" title="Registrar que se acabó un insumo o se cambió una herramienta">
           <i class="fas fa-minus-circle" style="color:#ef4444;"></i> Salida / Cambio
         </button>
@@ -9882,10 +9927,10 @@ function renderWorkshopSuppliesSubTabHtml() {
         <div class="kpi-value" style="color:${(lowInsCount + lifeAlertItems.length) > 0 ? "#ef4444" : "#22c55e"};">${lowInsCount} / ${lifeAlertItems.length}</div>
         <span class="kpi-sub">${lowInsCount} stock bajo · ${lifeAlertItems.length} por vencer o vencido</span>
       </div>
-      <div class="kpi-card" style="cursor:pointer;" onclick="setInventorySubTab('compras')">
-        <span class="kpi-label"><i class="fas fa-cart-shopping" style="color:var(--renacer-gold);"></i> Lista de Compras</span>
+      <div class="kpi-card" style="cursor:pointer;" onclick="shoppingListScope='insumos'; setInventorySubTab('compras')">
+        <span class="kpi-label"><i class="fas fa-cart-shopping" style="color:var(--renacer-gold);"></i> Lista de Compras (Taller)</span>
         <div class="kpi-value" style="color:var(--renacer-gold);">${pendingShopCount}</div>
-        <span class="kpi-sub">Pendientes por reponer</span>
+        <span class="kpi-sub">Solo Insumos y Maquinaria</span>
       </div>
     </div>
 
@@ -9960,6 +10005,60 @@ function renderInventoryAlertsSubTabHtml(isJavierOnly) {
   return `
     <div style="display:flex; flex-direction:column; gap:14px;">
       ${!isJavierOnly ? `
+        <!-- 1. ALERTAS DE STOCK BAJO — INSUMOS Y MAQUINARIA (SEPARADO DE REPUESTOS VENTA — v53.9) -->
+        <div style="background:var(--bg-card); border-radius:16px; border:1.5px solid ${lowSupplies.length ? "rgba(14,165,233,0.55)" : "var(--border-subtle)"}; overflow:hidden;">
+          <div style="padding:12px 16px; border-bottom:1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <strong style="font-size:13.5px; color:var(--text-main);">
+              <i class="fas fa-oil-can" style="color:#38bdf8;"></i> Stock Bajo — Insumos y Maquinaria del Taller (${lowSupplies.length})
+            </strong>
+            ${lowSupplies.length > 0 ? `
+              <button type="button" class="btn btn--gold btn--xs" onclick="autoPopulateRenacerShoppingListFromLowStock('insumos'); shoppingListScope='insumos'; setInventorySubTab('compras');">
+                <i class="fas fa-bolt"></i> Enviar Insumos a Lista de Compras (Taller)
+              </button>
+            ` : ""}
+          </div>
+          ${!lowSupplies.length ? `
+            <div style="padding:20px; text-align:center; color:var(--text-muted); font-size:12.5px;">
+              <i class="fas fa-check-circle" style="color:#22c55e;"></i> Todos los insumos y repuestos de maquinaria están por encima del mínimo.
+            </div>
+          ` : `
+            <div style="overflow-x:auto;">
+              <table style="width:100%; border-collapse:collapse; font-size:12.5px; text-align:left;">
+                <thead>
+                  <tr style="background:rgba(0,0,0,0.12); color:var(--text-secondary); font-size:11px; text-transform:uppercase;">
+                    <th style="padding:9px 12px;">Insumo / Maquinaria</th>
+                    <th style="padding:9px 12px;">Categoría</th>
+                    <th style="padding:9px 12px; text-align:center;">Actual / Mínimo</th>
+                    <th style="padding:9px 12px; text-align:center;">Falta</th>
+                    <th style="padding:9px 12px; text-align:center;">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${lowSupplies.map((it) => {
+                    const def = calcItemReplenishDeficit(it.stock_actual, it.stock_minimo);
+                    const safeId = escapeHtml(it.id_insumo).replace(/'/g, "");
+                    return `
+                      <tr style="border-bottom:1px solid var(--border-subtle);">
+                        <td style="padding:9px 12px;"><strong>${escapeHtml(it.nombre)}</strong><div style="font-size:11px; color:var(--text-muted);">${escapeHtml(it.codigo || "")}${it.maquina_nombre ? ` · ${escapeHtml(it.maquina_nombre)}` : ""}</div></td>
+                        <td style="padding:9px 12px;"><span class="insumo-cat-pill ${it.categoria === "Desgaste de Maquinarias" ? "insumo-cat-pill--mach1" : "insumo-cat-pill--supply"}">${escapeHtml(it.categoria)}</span></td>
+                        <td style="padding:9px 12px; text-align:center; font-family:'JetBrains Mono',monospace;"><strong style="color:#ef4444;">${it.stock_actual}</strong> / ${it.stock_minimo} ${escapeHtml(it.unidad || "Unidad")}</td>
+                        <td style="padding:9px 12px; text-align:center; font-family:'JetBrains Mono',monospace; font-weight:900; color:#f59e0b;">${def > 0 ? def : "En límite"}</td>
+                        <td style="padding:9px 12px; text-align:center;">
+                          <div style="display:inline-flex; gap:5px;">
+                            <button type="button" class="btn btn--warning btn--xs" onclick="addItemToRenacerShoppingList('insumo', '${safeId}')"><i class="fas fa-cart-plus"></i> Compras Taller</button>
+                            <button type="button" class="btn btn--success btn--xs" onclick="openInsumoRestockModal('${safeId}')"><i class="fas fa-plus"></i> Reponer</button>
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+
+        <!-- 2. ALERTAS DE VIDA ÚTIL — INSUMOS Y MAQUINARIA -->
         <div style="background:var(--bg-card); border-radius:16px; border:1.5px solid ${lifeAlerts.length ? "rgba(245,158,11,0.55)" : "var(--border-subtle)"}; overflow:hidden;">
           <div style="padding:12px 16px; border-bottom:1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <strong style="font-size:13.5px; color:var(--text-main);">
@@ -9968,7 +10067,7 @@ function renderInventoryAlertsSubTabHtml(isJavierOnly) {
             <span style="font-size:11.5px; color:var(--text-muted);">Ítems que alcanzaron el 80% o más de su tiempo útil estimado</span>
           </div>
           ${!lifeAlerts.length ? `
-            <div style="padding:20px; text-align:center; color:var(--text-muted); font-size:12.5px;">
+            <div style="padding:18px; text-align:center; color:var(--text-muted); font-size:12.5px;">
               <i class="fas fa-check-circle" style="color:#22c55e;"></i> Todos los insumos y componentes con vida útil configurada están dentro de su tiempo normal.
             </div>
           ` : `
@@ -10009,64 +10108,47 @@ function renderInventoryAlertsSubTabHtml(isJavierOnly) {
         </div>
       ` : ""}
 
-      <div style="background:var(--bg-card); border-radius:16px; border:1.5px solid ${(lowSpares.length + lowSupplies.length) ? "rgba(239,68,68,0.5)" : "var(--border-subtle)"}; overflow:hidden;">
+      <!-- 3. ALERTAS DE STOCK BAJO — REPUESTOS VENTA (SEPARADO PARA JAVIER — v53.9) -->
+      <div style="background:var(--bg-card); border-radius:16px; border:1.5px solid ${lowSpares.length ? "rgba(239,68,68,0.5)" : "var(--border-subtle)"}; overflow:hidden;">
         <div style="padding:12px 16px; border-bottom:1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
           <strong style="font-size:13.5px; color:var(--text-main);">
-            <i class="fas fa-triangle-exclamation" style="color:#ef4444;"></i> Stock Bajo / Por Debajo del Mínimo (${lowSpares.length + lowSupplies.length})
+            <i class="fas fa-boxes-stacked" style="color:#22c55e;"></i> Stock Bajo — Repuestos Venta / Javier (${lowSpares.length})
           </strong>
-          ${(lowSpares.length + lowSupplies.length) > 0 ? `
-            <button type="button" class="btn btn--gold btn--xs" onclick="autoPopulateRenacerShoppingListFromLowStock(); setInventorySubTab('compras');">
-              <i class="fas fa-bolt"></i> Enviar Todo a Lista de Compras
+          ${lowSpares.length > 0 ? `
+            <button type="button" class="btn btn--primary btn--xs" onclick="autoPopulateRenacerShoppingListFromLowStock('repuestos'); shoppingListScope='repuestos'; setInventorySubTab('compras');">
+              <i class="fas fa-bolt"></i> Enviar Repuestos a Lista de Compras (Repuestos)
             </button>
           ` : ""}
         </div>
-        ${!(lowSpares.length + lowSupplies.length) ? `
-          <div style="padding:24px; text-align:center; color:var(--text-muted); font-size:12.5px;">
-            <i class="fas fa-check-circle" style="color:#22c55e;"></i> ¡Excelente! No hay ítems por debajo del stock mínimo.
+        ${!lowSpares.length ? `
+          <div style="padding:20px; text-align:center; color:var(--text-muted); font-size:12.5px;">
+            <i class="fas fa-check-circle" style="color:#22c55e;"></i> Todos los repuestos de venta están por encima del mínimo.
           </div>
         ` : `
           <div style="overflow-x:auto;">
             <table style="width:100%; border-collapse:collapse; font-size:12.5px; text-align:left;">
               <thead>
                 <tr style="background:rgba(0,0,0,0.12); color:var(--text-secondary); font-size:11px; text-transform:uppercase;">
-                  <th style="padding:9px 12px;">Ítem</th>
-                  <th style="padding:9px 12px;">Tipo</th>
+                  <th style="padding:9px 12px;">Repuesto</th>
+                  <th style="padding:9px 12px;">Categoría</th>
                   <th style="padding:9px 12px; text-align:center;">Actual / Mínimo</th>
                   <th style="padding:9px 12px; text-align:center;">Falta</th>
                   <th style="padding:9px 12px; text-align:center;">Acciones</th>
                 </tr>
               </thead>
               <tbody>
-                ${lowSupplies.map((it) => {
-                  const def = calcItemReplenishDeficit(it.stock_actual, it.stock_minimo);
-                  const safeId = escapeHtml(it.id_insumo).replace(/'/g, "");
-                  return `
-                    <tr style="border-bottom:1px solid var(--border-subtle);">
-                      <td style="padding:9px 12px;"><strong>${escapeHtml(it.nombre)}</strong><div style="font-size:11px; color:var(--text-muted);">${escapeHtml(it.codigo || "")}${it.maquina_nombre ? ` · ${escapeHtml(it.maquina_nombre)}` : ""}</div></td>
-                      <td style="padding:9px 12px;"><span class="insumo-cat-pill ${it.categoria === "Desgaste de Maquinarias" ? "insumo-cat-pill--mach1" : "insumo-cat-pill--supply"}">${escapeHtml(it.categoria)}</span></td>
-                      <td style="padding:9px 12px; text-align:center; font-family:'JetBrains Mono',monospace;"><strong style="color:#ef4444;">${it.stock_actual}</strong> / ${it.stock_minimo} ${escapeHtml(it.unidad || "Unidad")}</td>
-                      <td style="padding:9px 12px; text-align:center; font-family:'JetBrains Mono',monospace; font-weight:900; color:#f59e0b;">${def > 0 ? def : "En límite"}</td>
-                      <td style="padding:9px 12px; text-align:center;">
-                        <div style="display:inline-flex; gap:5px;">
-                          <button type="button" class="btn btn--warning btn--xs" onclick="addItemToRenacerShoppingList('insumo', '${safeId}')"><i class="fas fa-cart-plus"></i> Compras</button>
-                          <button type="button" class="btn btn--success btn--xs" onclick="openInsumoRestockModal('${safeId}')"><i class="fas fa-plus"></i> Reponer</button>
-                        </div>
-                      </td>
-                    </tr>
-                  `;
-                }).join("")}
                 ${lowSpares.map((r) => {
                   const def = calcItemReplenishDeficit(r.stock_actual, r.stock_minimo);
                   const safeId = escapeHtml(r.id_repuesto).replace(/'/g, "");
                   return `
                     <tr style="border-bottom:1px solid var(--border-subtle);">
-                      <td style="padding:9px 12px;"><strong>${escapeHtml(r.nombre)}</strong><div style="font-size:11px; color:var(--text-muted);">${escapeHtml(r.codigo || r.id_repuesto)} · ${escapeHtml(r.categoria || "Repuesto")}</div></td>
-                      <td style="padding:9px 12px;"><span class="insumo-cat-pill insumo-cat-pill--spare">Repuesto Venta</span></td>
+                      <td style="padding:9px 12px;"><strong>${escapeHtml(r.nombre)}</strong><div style="font-size:11px; color:var(--text-muted);">${escapeHtml(r.codigo || r.id_repuesto)}</div></td>
+                      <td style="padding:9px 12px;"><span class="insumo-cat-pill insumo-cat-pill--spare">${escapeHtml(r.categoria || "Repuesto Venta")}</span></td>
                       <td style="padding:9px 12px; text-align:center; font-family:'JetBrains Mono',monospace;"><strong style="color:#ef4444;">${r.stock_actual}</strong> / ${r.stock_minimo} ${escapeHtml(r.unidad || "Pieza")}</td>
                       <td style="padding:9px 12px; text-align:center; font-family:'JetBrains Mono',monospace; font-weight:900; color:#f59e0b;">${def > 0 ? def : "En límite"}</td>
                       <td style="padding:9px 12px; text-align:center;">
                         <div style="display:inline-flex; gap:5px;">
-                          <button type="button" class="btn btn--warning btn--xs" onclick="addItemToRenacerShoppingList('repuesto', '${safeId}')"><i class="fas fa-cart-plus"></i> Compras</button>
+                          <button type="button" class="btn btn--warning btn--xs" onclick="addItemToRenacerShoppingList('repuesto', '${safeId}')"><i class="fas fa-cart-plus"></i> Compras Repuestos</button>
                           <button type="button" class="btn btn--primary btn--xs" onclick="openAdjustStockModal('${safeId}')"><i class="fas fa-boxes-packing"></i> Stock</button>
                         </div>
                       </td>
@@ -10083,8 +10165,11 @@ function renderInventoryAlertsSubTabHtml(isJavierOnly) {
 }
 
 function renderInventoryShoppingListSubTabHtml(isJavierOnly) {
-  const rawList = Array.isArray(db.lista_compras) ? db.lista_compras : [];
-  const list = isJavierOnly ? rawList.filter((x) => x && x.origen !== "insumo") : rawList;
+  const effectiveScope = isJavierOnly ? "repuestos" : (shoppingListScope === "repuestos" ? "repuestos" : "insumos");
+  const insumosPendingCnt = getShoppingListByGroup("insumos").filter((x) => !x.comprado).length;
+  const repuestosPendingCnt = getShoppingListByGroup("repuestos").filter((x) => !x.comprado).length;
+
+  const list = getShoppingListByGroup(effectiveScope);
   const pending = list.filter((x) => x && !x.comprado);
   const bought = list.filter((x) => x && x.comprado);
   const resolvedMap = new Map();
@@ -10098,13 +10183,30 @@ function renderInventoryShoppingListSubTabHtml(isJavierOnly) {
     const inf = resolvedMap.get(x.id_compra);
     return inf && inf.isAuto && inf.sourceObj && inf.qty <= 0;
   }).length;
+  const isRepScope = effectiveScope === "repuestos";
 
   return `
-    <div style="background:var(--bg-card); border-radius:16px; border:1px solid var(--border-subtle); overflow:hidden;">
+    ${!isJavierOnly ? `
+      <!-- SELECTOR DE 2 LISTAS DE COMPRA INDEPENDIENTES (v53.9: NUNCA SE MEZCLAN) -->
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; background:var(--bg-card); padding:10px 14px; border-radius:14px; border:1px solid var(--border-subtle);">
+        <span style="font-size:11px; font-weight:900; color:var(--text-muted); text-transform:uppercase; margin-right:4px;">
+          <i class="fas fa-layer-group" style="color:var(--renacer-gold);"></i> Listas Separadas:
+        </span>
+        <button type="button" class="btn ${!isRepScope ? "btn--gold" : "btn--ghost"} btn--sm" onclick="setShoppingListScope('insumos')">
+          <i class="fas fa-oil-can"></i> Insumos y Maquinaria (${insumosPendingCnt} pend.)
+        </button>
+        <button type="button" class="btn ${isRepScope ? "btn--gold" : "btn--ghost"} btn--sm" onclick="setShoppingListScope('repuestos')">
+          <i class="fas fa-boxes-stacked"></i> Repuestos Venta — Javier (${repuestosPendingCnt} pend.)
+        </button>
+      </div>
+    ` : ""}
+
+    <div style="background:var(--bg-card); border-radius:16px; border:1.5px solid ${isRepScope ? "rgba(34,197,94,0.35)" : "rgba(245,223,0,0.38)"}; overflow:hidden;">
       <div style="padding:14px 18px; border-bottom:1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div>
           <h3 style="margin:0; font-size:15.5px; font-weight:900; color:var(--text-main);">
-            <i class="fas fa-cart-shopping" style="color:var(--renacer-gold);"></i> Lista de Compras (${pending.length} pendientes)
+            <i class="fas ${isRepScope ? "fa-boxes-stacked" : "fa-cart-shopping"}" style="color:${isRepScope ? "#22c55e" : "var(--renacer-gold)"};"></i>
+            ${isRepScope ? "Lista de Compras — Repuestos Venta (Javier)" : "Lista de Compras — Insumos y Maquinaria (Taller)"} (${pending.length} pendientes)
           </h3>
           <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
             Estimado: <strong style="font-family:'JetBrains Mono',monospace; color:var(--gold-readable);">$${estTotal.toFixed(2)}</strong>
@@ -10112,23 +10214,23 @@ function renderInventoryShoppingListSubTabHtml(isJavierOnly) {
           </div>
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          ${coveredCount > 0 ? `<button type="button" class="btn btn--ghost btn--sm" onclick="clearCoveredRenacerShoppingItems()"><i class="fas fa-broom"></i> Quitar cubiertos (${coveredCount})</button>` : ""}
-          <button type="button" class="btn btn--warning btn--sm" onclick="autoPopulateRenacerShoppingListFromLowStock()"><i class="fas fa-bolt"></i> Traer Stock Bajo</button>
-          <button type="button" class="btn btn--gold btn--sm" onclick="openAddRenacerShoppingItemModal('')"><i class="fas fa-plus"></i> Agregar Ítem</button>
-          <button type="button" class="btn btn--success btn--sm" onclick="shareRenacerShoppingListWhatsApp()"><i class="fab fa-whatsapp"></i> Enviar / Copiar Lista</button>
+          ${coveredCount > 0 ? `<button type="button" class="btn btn--ghost btn--sm" onclick="clearCoveredRenacerShoppingItems('${effectiveScope}')"><i class="fas fa-broom"></i> Quitar cubiertos (${coveredCount})</button>` : ""}
+          <button type="button" class="btn btn--warning btn--sm" onclick="autoPopulateRenacerShoppingListFromLowStock('${effectiveScope}')"><i class="fas fa-bolt"></i> Traer Stock Bajo (${isRepScope ? "Repuestos" : "Insumos"})</button>
+          <button type="button" class="btn btn--gold btn--sm" onclick="openAddRenacerShoppingItemModal('', '${effectiveScope}')"><i class="fas fa-plus"></i> Agregar Ítem</button>
+          <button type="button" class="btn btn--success btn--sm" onclick="shareRenacerShoppingListWhatsApp('${effectiveScope}')"><i class="fab fa-whatsapp"></i> Enviar / Copiar Lista</button>
         </div>
       </div>
 
       ${!list.length ? `
         <div style="padding:30px 18px; text-align:center; color:var(--text-muted); font-size:13px;">
-          La Lista de Compras está vacía. Pulsa <strong>"⚡ Traer Stock Bajo"</strong> para cargar lo que falta en el taller o <strong>"+ Agregar Ítem"</strong>.
+          Esta lista (${isRepScope ? "<strong>Repuestos Venta</strong>" : "<strong>Insumos y Maquinaria</strong>"}) está vacía. Pulsa <strong>"⚡ Traer Stock Bajo"</strong> o <strong>"+ Agregar Ítem"</strong>.
         </div>
       ` : `
         <div style="overflow-x:auto;">
           <table style="width:100%; border-collapse:collapse; font-size:12.5px; text-align:left;">
             <thead>
               <tr style="background:rgba(0,0,0,0.12); color:var(--text-secondary); font-size:11px; text-transform:uppercase;">
-                <th style="padding:10px 12px;">Insumo / Repuesto</th>
+                <th style="padding:10px 12px;">${isRepScope ? "Repuesto" : "Insumo / Maquinaria"}</th>
                 <th style="padding:10px 12px;">Cantidad</th>
                 <th style="padding:10px 12px; text-align:right;">Est. Total</th>
                 <th style="padding:10px 12px;">Proveedor</th>
@@ -10926,8 +11028,10 @@ function addItemToRenacerShoppingList(origen, itemId, silent) {
   }
   const qty = deficit > 0 ? deficit : 1;
   const unitCost = origen === "repuesto" ? (Number(src.precio_costo) || 0) : (Number(src.costo_unitario) || 0);
+  const listaGrupo = origen === "repuesto" ? "repuestos" : "insumos";
   db.lista_compras.unshift({
     id_compra: "CMP-" + Date.now() + "-" + Math.random().toString(36).slice(2, 4),
+    lista_grupo: listaGrupo,
     origen: origen,
     item_id: itemId,
     nombre: src.nombre,
@@ -10948,14 +11052,15 @@ function addItemToRenacerShoppingList(origen, itemId, silent) {
     saveDatabase(`Lista compras +${src.nombre}`);
     flushCloudPush(true, { reason: `Lista compras +${src.nombre}` });
     renderApp();
-    showToast(`"${src.nombre}" agregado a la Lista de Compras (${qty} ${src.unidad || "uds"}).`, "success");
+    showToast(`"${src.nombre}" agregado a Lista de Compras (${listaGrupo === "repuestos" ? "Repuestos Venta" : "Insumos Taller"}: ${qty} ${src.unidad || "uds"}).`, "success");
   }
 }
 
-function autoPopulateRenacerShoppingListFromLowStock() {
+function autoPopulateRenacerShoppingListFromLowStock(scope) {
   if (!Array.isArray(db.lista_compras)) db.lista_compras = [];
   const updated = syncRenacerShoppingListFromInventory();
   const isJavierOnly = isJavierRestrictedUser(currentUser);
+  const targetScope = isJavierOnly ? "repuestos" : (scope === "repuestos" ? "repuestos" : (scope === "insumos" ? "insumos" : (shoppingListScope === "repuestos" ? "repuestos" : "insumos")));
   let added = 0;
   const baseTs = Date.now();
 
@@ -10965,6 +11070,7 @@ function autoPopulateRenacerShoppingListFromLowStock() {
     if (db.lista_compras.some((c) => c && !c.comprado && c.origen === origen && c.item_id === id)) return;
     db.lista_compras.unshift({
       id_compra: `CMP-${baseTs}-${added}`,
+      lista_grupo: origen === "repuesto" ? "repuestos" : "insumos",
       origen: origen,
       item_id: id,
       nombre: item.nombre,
@@ -10984,33 +11090,37 @@ function autoPopulateRenacerShoppingListFromLowStock() {
     added++;
   };
 
-  if (!isJavierOnly) {
+  if (targetScope === "insumos") {
     getActiveWorkshopSuppliesSorted("todos").forEach((it) => {
       tryPush("insumo", it.id_insumo, it, Number(it.costo_unitario) || 0);
     });
+  } else {
+    (db.inventario_repuestos || []).forEach((r) => {
+      if (r && r.id_repuesto) tryPush("repuesto", r.id_repuesto, r, Number(r.precio_costo) || 0);
+    });
   }
-  (db.inventario_repuestos || []).forEach((r) => {
-    if (r && r.id_repuesto) tryPush("repuesto", r.id_repuesto, r, Number(r.precio_costo) || 0);
-  });
 
   if (added > 0 || updated > 0) {
-    saveDatabase("Traer stock bajo a Lista de Compras");
-    flushCloudPush(true, { reason: "Lista de Compras actualizada" });
+    saveDatabase(`Traer stock bajo (${targetScope}) a Lista de Compras`);
+    flushCloudPush(true, { reason: `Lista de Compras (${targetScope}) actualizada` });
   }
   renderApp();
+  const labelScope = targetScope === "repuestos" ? "Repuestos Venta" : "Insumos y Maquinaria";
   if (added > 0) {
-    showToast(`${added} ítem(s) con stock bajo agregados a la Lista de Compras.`, "success");
+    showToast(`${added} ítem(s) de ${labelScope} agregados a su Lista de Compras.`, "success");
   } else if (updated > 0) {
     showToast(`${updated} cantidad(es) recalculadas según Stock Mínimo − Actual.`, "info");
   } else {
-    showToast("Todo el stock bajo ya está cargado y actualizado en la Lista de Compras.", "info");
+    showToast(`Todo el stock bajo de ${labelScope} ya está cargado y actualizado.`, "info");
   }
 }
 
-function clearCoveredRenacerShoppingItems() {
+function clearCoveredRenacerShoppingItems(scope) {
   if (!Array.isArray(db.lista_compras)) return;
+  const targetScope = scope === "repuestos" ? "repuestos" : (scope === "insumos" ? "insumos" : null);
   const toRemove = db.lista_compras.filter((c) => {
     if (!c || c.comprado) return false;
+    if (targetScope && getShoppingItemGroup(c) !== targetScope) return false;
     const info = resolveShoppingItemLiveValues(c);
     return info.isAuto && info.sourceObj && info.qty <= 0;
   });
@@ -11027,20 +11137,27 @@ function clearCoveredRenacerShoppingItems() {
   showToast(`${toRemove.length} ítem(s) ya cubiertos removidos de la lista.`, "success");
 }
 
-function openAddRenacerShoppingItemModal(preselectComposite) {
+function openAddRenacerShoppingItemModal(preselectComposite, forceScope) {
   const isJavierOnly = isJavierRestrictedUser(currentUser);
-  const supplies = isJavierOnly ? [] : getActiveWorkshopSuppliesSorted("todos");
-  const spares = (db.inventario_repuestos || []).slice().sort((a, b) => String(a.nombre || "").localeCompare(String(b.nombre || ""), "es"));
+  let targetScope = isJavierOnly ? "repuestos" : (forceScope === "repuestos" ? "repuestos" : (forceScope === "insumos" ? "insumos" : (shoppingListScope === "repuestos" ? "repuestos" : "insumos")));
+  if (preselectComposite && String(preselectComposite).indexOf("repuesto::") === 0) targetScope = "repuestos";
+  if (preselectComposite && String(preselectComposite).indexOf("insumo::") === 0 && !isJavierOnly) targetScope = "insumos";
+
+  const supplies = targetScope === "insumos" ? getActiveWorkshopSuppliesSorted("todos") : [];
+  const spares = targetScope === "repuestos"
+    ? (db.inventario_repuestos || []).slice().sort((a, b) => String(a.nombre || "").localeCompare(String(b.nombre || ""), "es"))
+    : [];
+  const isRep = targetScope === "repuestos";
 
   openModal({
-    title: "Agregar Ítem a Lista de Compras",
+    title: isRep ? "Agregar a Lista de Compras — Repuestos Venta" : "Agregar a Lista de Compras — Insumos y Maquinaria",
     icon: "fa-cart-plus",
     body: `
-      <form id="form-renacer-shop-item" onsubmit="event.preventDefault(); saveRenacerCustomShoppingItem();">
+      <form id="form-renacer-shop-item" onsubmit="event.preventDefault(); saveRenacerCustomShoppingItem('${targetScope}');">
         <div class="form-field">
-          <label>Vincular con Inventario (Opcional)</label>
+          <label>Vincular con ${isRep ? "Repuestos Venta" : "Insumos y Maquinaria"} (Opcional)</label>
           <select id="rsh-pick" onchange="prefillRenacerShopModalFromPick(this.value)">
-            <option value="">— Ítem libre (no registrado en inventario) —</option>
+            <option value="">— Ítem libre (${isRep ? "Repuestos" : "Taller"}) —</option>
             ${supplies.length ? `
               <optgroup label="🧴 Insumos del Taller y Desgaste de Maquinarias">
                 ${supplies.map((x) => {
@@ -11062,7 +11179,7 @@ function openAddRenacerShoppingItemModal(preselectComposite) {
         <div id="rsh-hint" class="hidden" style="margin-top:8px; padding:8px 10px; border-radius:9px; background:var(--bg-subtle); border:1px solid var(--border-subtle); font-size:11.5px;"></div>
         <div class="form-field" style="margin-top:10px;">
           <label>Nombre del Ítem *</label>
-          <input type="text" id="rsh-nombre" required placeholder="Ej: Bidón desengrasante 20L, Piedra rectificar..." />
+          <input type="text" id="rsh-nombre" required placeholder="${isRep ? "Ej: Guías de válvula, Gomitas, Sellos..." : "Ej: Bidón desengrasante 20L, Lijas 120, Piedra rectificar..."}" />
         </div>
         <div class="form-grid-2" style="margin-top:10px;">
           <div class="form-field">
@@ -11097,7 +11214,7 @@ function openAddRenacerShoppingItemModal(preselectComposite) {
     `,
     footer: `
       <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
-      <button type="button" class="btn btn--gold" onclick="saveRenacerCustomShoppingItem()"><i class="fas fa-plus"></i> Agregar a Lista</button>
+      <button type="button" class="btn btn--gold" onclick="saveRenacerCustomShoppingItem('${targetScope}')"><i class="fas fa-plus"></i> Agregar a Lista</button>
     `
   });
   if (preselectComposite) prefillRenacerShopModalFromPick(preselectComposite);
@@ -11138,7 +11255,7 @@ function prefillRenacerShopModalFromPick(val) {
   }
 }
 
-function saveRenacerCustomShoppingItem() {
+function saveRenacerCustomShoppingItem(scope) {
   const nombre = String((document.getElementById("rsh-nombre") || {}).value || "").trim();
   const qty = invRound2(Number((document.getElementById("rsh-qty") || {}).value || 0));
   if (!nombre || qty <= 0) {
@@ -11167,10 +11284,14 @@ function saveRenacerCustomShoppingItem() {
       }
     }
   }
+  const listaGrupo = origen === "repuesto"
+    ? "repuestos"
+    : (origen === "insumo" ? "insumos" : (scope === "repuestos" || isJavierRestrictedUser(currentUser) ? "repuestos" : "insumos"));
   const unitCost = invRound2(Math.max(0, Number((document.getElementById("rsh-cost") || {}).value || 0)));
   if (!Array.isArray(db.lista_compras)) db.lista_compras = [];
   db.lista_compras.unshift({
     id_compra: "CMP-" + Date.now(),
+    lista_grupo: listaGrupo,
     origen: origen,
     item_id: itemId,
     nombre: nombre,
@@ -11187,11 +11308,11 @@ function saveRenacerCustomShoppingItem() {
     fecha_agregado: getLocalIsoDate(),
     updated_at: Date.now()
   });
-  saveDatabase(`Agregar a Lista de Compras: ${nombre}`);
+  saveDatabase(`Agregar a Lista de Compras (${listaGrupo}): ${nombre}`);
   flushCloudPush(true, { reason: `Lista compras +${nombre}` });
   closeModal();
   renderApp();
-  showToast(`"${nombre}" agregado a la Lista de Compras.`, "success");
+  showToast(`"${nombre}" agregado a Lista de Compras (${listaGrupo === "repuestos" ? "Repuestos Venta" : "Insumos y Maquinaria"}).`, "success");
 }
 
 function markRenacerShoppingItemPurchased(compraId) {
@@ -11367,27 +11488,31 @@ function deleteRenacerShoppingItem(compraId) {
   showToast(`"${item.nombre}" quitado de la Lista de Compras.`, "info");
 }
 
-function shareRenacerShoppingListWhatsApp() {
+function shareRenacerShoppingListWhatsApp(scope) {
   const isJavierOnly = isJavierRestrictedUser(currentUser);
-  const pending = (db.lista_compras || [])
-    .filter((c) => c && !c.comprado && (!isJavierOnly || c.origen !== "insumo"))
+  const targetScope = isJavierOnly ? "repuestos" : (scope === "repuestos" ? "repuestos" : (scope === "insumos" ? "insumos" : (shoppingListScope === "repuestos" ? "repuestos" : "insumos")));
+  const isRep = targetScope === "repuestos";
+  const pending = getShoppingListByGroup(targetScope)
+    .filter((c) => c && !c.comprado)
     .map((c) => ({ item: c, info: resolveShoppingItemLiveValues(c) }))
     .filter((x) => x.info.qty > 0);
   if (!pending.length) {
-    showToast("No hay ítems pendientes por comprar.", "warning");
+    showToast(`No hay ítems pendientes en la lista de ${isRep ? "Repuestos Venta" : "Insumos y Maquinaria"}.`, "warning");
     return;
   }
   const total = invRound2(pending.reduce((s, x) => s + (x.info.totalCost || 0), 0));
   const rateNow = getActiveWorkshopRate();
   const lines = [
-    `🛒 *LISTA DE COMPRAS — RECTIFICADORA RENACER*`,
+    isRep
+      ? `📦 *LISTA DE COMPRAS (REPUESTOS VENTA) — RECTIFICADORA RENACER*`
+      : `🛒 *LISTA DE COMPRAS (INSUMOS Y MAQUINARIA) — RECTIFICADORA RENACER*`,
     `Fecha: ${formatDateHuman(getLocalIsoDate(), false)}`,
     ``
   ];
   pending.forEach((x, idx) => {
     const tag = x.info.origen === "insumo"
       ? (x.info.categoria === "Desgaste de Maquinarias" ? "[Maquinaria] " : "[Insumo] ")
-      : (x.info.origen === "repuesto" ? "[Repuesto] " : "");
+      : "";
     lines.push(`${idx + 1}. ${x.item.prioridad === "alta" ? "🔴 " : "• "}${tag}*${x.info.nombre}* — ${x.info.qty} ${x.info.unidad}${x.info.totalCost > 0 ? ` (~$${x.info.totalCost.toFixed(2)})` : ""}`);
   });
   if (total > 0) {
@@ -11397,6 +11522,488 @@ function shareRenacerShoppingListWhatsApp() {
   const txt = lines.join("\n");
   copyTextToClipboard(txt);
   window.open(buildWhatsAppSendUrl("", txt), "_blank", "noopener");
+}
+
+/* ============================================================================
+   v53.9: APARTADO ULTRA-SIMPLE "INSUMOS" PARA TÉCNICOS (SOLO STOCK DISPONIBLE,
+   REPORTAR SALIDA / SE ACABÓ + AVISO DIRECTO POR WHATSAPP A JESÚS Y ENRIQUE)
+   ============================================================================ */
+let techInsumosStockFilter = "disponibles"; // 'disponibles' (solo en stock) | 'agotados'
+let techInsumosCatFilter = "todos"; // 'todos' | 'Insumos del Taller' | 'Desgaste de Maquinarias'
+let techInsumosSearchQuery = "";
+let techExitModalMode = "agotado"; // 'agotado' | 'parcial'
+
+function getSupplyAlertWhatsAppTargets() {
+  const cfg = (db && db.config && db.config.insumos_alert_phones && typeof db.config.insumos_alert_phones === "object")
+    ? db.config.insumos_alert_phones
+    : {};
+  const users = Array.isArray(db && db.usuarios) ? db.usuarios : [];
+  const uJesus = users.find((u) => u && (u.id_usuario === "USR-JESUS" || normalizeLoginString(u.nombre || "").indexOf("jesus") !== -1));
+  const uEnrique = users.find((u) => u && (u.id_usuario === "USR-ENRIQUE" || normalizeLoginString(u.nombre || "").indexOf("enrique") !== -1));
+
+  const jesusTel = String(cfg.jesus_tel || (uJesus && uJesus.telefono) || "").trim();
+  const enriqueTel = String(cfg.enrique_tel || (uEnrique && uEnrique.telefono) || "").trim();
+  return {
+    jesusNombre: String(cfg.jesus_nombre || (uJesus && uJesus.nombre) || "Jesús Andrade").trim(),
+    jesusTel: jesusTel,
+    enriqueNombre: String(cfg.enrique_nombre || (uEnrique && uEnrique.nombre) || "Sr. Enrique (Papi)").trim(),
+    enriqueTel: enriqueTel
+  };
+}
+
+function openSupplyAlertWhatsAppConfigModal() {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia / Administración puede configurar los números de avisos.", "warning");
+    return;
+  }
+  const t = getSupplyAlertWhatsAppTargets();
+  openModal({
+    title: "Teléfonos WhatsApp para Avisos de Insumos",
+    icon: "fa-comment-dots",
+    body: `
+      <div style="font-size:12px; color:var(--text-muted); margin-bottom:12px; line-height:1.45; padding:10px 12px; border-radius:10px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.3);">
+        Cuando un técnico marque que se acabó o sacó un insumo desde su apartado <strong>Insumos</strong>, le aparecerán los botones directos de WhatsApp para avisar al instante a <strong>Jesús</strong> y/o a <strong>Sr. Enrique</strong>.
+      </div>
+      <form id="form-supply-wa-cfg" onsubmit="event.preventDefault(); saveSupplyAlertWhatsAppConfig();">
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label>Nombre Contacto 1 (Jesús)</label>
+            <input type="text" id="swa-jesus-name" value="${escapeHtml(t.jesusNombre)}" placeholder="Jesús Andrade" />
+          </div>
+          <div class="form-field">
+            <label>WhatsApp Contacto 1 *</label>
+            <input type="text" id="swa-jesus-tel" value="${escapeHtml(t.jesusTel)}" placeholder="Ej: 0414-1234567" />
+          </div>
+        </div>
+        <div class="form-grid-2" style="margin-top:10px;">
+          <div class="form-field">
+            <label>Nombre Contacto 2 (Papi / Enrique)</label>
+            <input type="text" id="swa-enrique-name" value="${escapeHtml(t.enriqueNombre)}" placeholder="Sr. Enrique (Papi)" />
+          </div>
+          <div class="form-field">
+            <label>WhatsApp Contacto 2 *</label>
+            <input type="text" id="swa-enrique-tel" value="${escapeHtml(t.enriqueTel)}" placeholder="Ej: 0414-7654321" />
+          </div>
+        </div>
+      </form>
+    `,
+    footer: `
+      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+      <button type="button" class="btn btn--success" onclick="saveSupplyAlertWhatsAppConfig()"><i class="fas fa-save"></i> Guardar Teléfonos</button>
+    `
+  });
+}
+
+function saveSupplyAlertWhatsAppConfig() {
+  if (!db.config) db.config = {};
+  db.config.insumos_alert_phones = {
+    jesus_nombre: String((document.getElementById("swa-jesus-name") || {}).value || "").trim() || "Jesús Andrade",
+    jesus_tel: String((document.getElementById("swa-jesus-tel") || {}).value || "").trim(),
+    enrique_nombre: String((document.getElementById("swa-enrique-name") || {}).value || "").trim() || "Sr. Enrique (Papi)",
+    enrique_tel: String((document.getElementById("swa-enrique-tel") || {}).value || "").trim()
+  };
+  saveDatabase("Configurar WhatsApp avisos de insumos");
+  flushCloudPush(true, { reason: "WhatsApp avisos insumos actualizado" });
+  closeModal();
+  showToast("Teléfonos de aviso por WhatsApp guardados y sincronizados.", "success");
+}
+
+function setTechInsumosStockFilter(mode) {
+  techInsumosStockFilter = mode === "agotados" ? "agotados" : "disponibles";
+  renderScreen();
+}
+
+function setTechInsumosCatFilter(cat) {
+  techInsumosCatFilter = cat || "todos";
+  renderScreen();
+}
+
+function getTechFilteredInsumosList() {
+  let list = getActiveWorkshopSuppliesSorted(techInsumosCatFilter);
+  if (techInsumosStockFilter === "agotados") {
+    list = list.filter((x) => Number(x.stock_actual || 0) <= 0);
+  } else {
+    list = list.filter((x) => Number(x.stock_actual || 0) > 0);
+  }
+  const q = normalizeLoginString(techInsumosSearchQuery || "");
+  if (q) {
+    list = list.filter((it) => {
+      const hay = normalizeLoginString(`${it.nombre || ""} ${it.codigo || ""} ${it.categoria || ""} ${it.maquina_nombre || ""} ${it.ubicacion || ""}`);
+      return hay.indexOf(q) !== -1;
+    });
+  }
+  return list;
+}
+
+function renderTechInsumosCardsHtml(list) {
+  if (!list.length) {
+    const qTxt = String(techInsumosSearchQuery || "").trim();
+    return `
+      <div style="grid-column:1 / -1; background:var(--bg-card); border:1px dashed var(--border-subtle); border-radius:16px; padding:30px 18px; text-align:center; color:var(--text-muted); font-size:13px;">
+        ${qTxt
+          ? `No se encontró ningún insumo para "<strong>${escapeHtml(qTxt)}</strong>".`
+          : (techInsumosStockFilter === "agotados"
+              ? `No hay insumos marcados como agotados en este momento.`
+              : `No hay insumos registrados en stock todavía. Cuando Gerencia los cargue aparecerán aquí automáticamente.`)}
+      </div>
+    `;
+  }
+  return list.map((it) => {
+    const stk = Number(it.stock_actual) || 0;
+    const isMach = String(it.categoria || "") === "Desgaste de Maquinarias";
+    const isLow = stk > 0 && stk <= Number(it.stock_minimo || 0);
+    const safeId = escapeHtml(it.id_insumo).replace(/'/g, "");
+    return `
+      <div class="tech-insumo-card ${stk <= 0 ? "is-empty" : (isLow ? "is-low" : "")}">
+        <div class="tech-insumo-card__top">
+          <span class="insumo-cat-pill ${isMach ? "insumo-cat-pill--mach1" : "insumo-cat-pill--supply"}">
+            <i class="fas ${isMach ? "fa-gears" : "fa-oil-can"}"></i> ${isMach ? "Maquinaria / Herramienta" : "Insumo Taller"}
+          </span>
+          <span class="tech-insumo-stock-pill ${stk <= 0 ? "is-zero" : (isLow ? "is-low" : "is-ok")}">
+            ${stk <= 0 ? "AGOTADO (0)" : `Disponible: ${stk} ${escapeHtml(it.unidad || "Unidad")}`}
+          </span>
+        </div>
+        <div class="tech-insumo-card__name">${escapeHtml(it.nombre)}</div>
+        <div class="tech-insumo-card__meta">
+          ${it.maquina_nombre ? `<span><i class="fas fa-industry"></i> ${escapeHtml(it.maquina_nombre)}</span>` : ""}
+          ${it.ubicacion ? `<span><i class="fas fa-location-dot"></i> ${escapeHtml(it.ubicacion)}</span>` : ""}
+          ${it.presentacion_compra ? `<span><i class="fas fa-box-open"></i> ${escapeHtml(it.presentacion_compra)}</span>` : ""}
+        </div>
+        <div class="tech-insumo-card__actions">
+          ${stk > 0 ? `
+            <button type="button" class="btn btn--danger tech-insumo-exit-btn" onclick="openTechReportInsumoExitModal('${safeId}')">
+              <i class="fas fa-arrow-right-from-bracket"></i> Reportar Salida / Se Acabó
+            </button>
+            <button type="button" class="btn btn--success btn--sm" onclick="openTechQuickWhatsAppForSupply('${safeId}')" title="Avisar faltante directo por WhatsApp">
+              <i class="fab fa-whatsapp"></i>
+            </button>
+          ` : `
+            <button type="button" class="btn btn--success tech-insumo-exit-btn" onclick="openTechQuickWhatsAppForSupply('${safeId}')">
+              <i class="fab fa-whatsapp"></i> Avisar Faltante por WhatsApp
+            </button>
+          `}
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function handleTechInsumosSearchInput(val) {
+  techInsumosSearchQuery = String(val || "");
+  const grid = document.getElementById("tech-insumos-cards-grid");
+  if (grid) {
+    grid.innerHTML = renderTechInsumosCardsHtml(getTechFilteredInsumosList());
+  }
+}
+
+function renderTechInsumosScreen() {
+  const all = getActiveWorkshopSuppliesSorted("todos");
+  const availCount = all.filter((x) => Number(x.stock_actual || 0) > 0).length;
+  const emptyCount = all.filter((x) => Number(x.stock_actual || 0) <= 0).length;
+  const filtered = getTechFilteredInsumosList();
+
+  return `
+    <div style="display:flex; flex-direction:column; gap:14px;">
+      <div style="background:var(--bg-card); border:1.5px solid rgba(14,165,233,0.38); border-radius:16px; padding:15px 18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <h2 style="margin:0; font-size:18px; font-weight:900; color:var(--text-main); display:flex; align-items:center; gap:8px;">
+              <i class="fas fa-oil-can" style="color:#38bdf8;"></i> INSUMOS DEL TALLER
+            </h2>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:3px;">
+              Aquí ves lo disponible en stock. Cuando algo <strong>se acabe o ya no sirva</strong>, pulsa <strong>Reportar Salida</strong> y avisa por WhatsApp en 1 toque.
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn ${techInsumosStockFilter === "disponibles" ? "btn--gold" : "btn--ghost"} btn--sm" onclick="setTechInsumosStockFilter('disponibles')">
+              <i class="fas fa-check-circle"></i> En Stock (${availCount})
+            </button>
+            <button type="button" class="btn ${techInsumosStockFilter === "agotados" ? "btn--danger" : "btn--ghost"} btn--sm" onclick="setTechInsumosStockFilter('agotados')">
+              <i class="fas fa-ban"></i> Agotados (${emptyCount})
+            </button>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; padding-top:10px; border-top:1px solid var(--border-subtle);">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn ${techInsumosCatFilter === "todos" ? "btn--primary" : "btn--ghost"} btn--xs" onclick="setTechInsumosCatFilter('todos')">Todos</button>
+            <button type="button" class="btn ${techInsumosCatFilter === "Insumos del Taller" ? "btn--primary" : "btn--ghost"} btn--xs" onclick="setTechInsumosCatFilter('Insumos del Taller')"><i class="fas fa-oil-can"></i> Insumos</button>
+            <button type="button" class="btn ${techInsumosCatFilter === "Desgaste de Maquinarias" ? "btn--primary" : "btn--ghost"} btn--xs" onclick="setTechInsumosCatFilter('Desgaste de Maquinarias')"><i class="fas fa-gears"></i> Maquinaria / Herramientas</button>
+          </div>
+          <input
+            type="search"
+            id="tech-insumos-search"
+            value="${escapeHtml(techInsumosSearchQuery)}"
+            oninput="handleTechInsumosSearchInput(this.value)"
+            placeholder="Buscar lija, desengrasante, piedra..."
+            style="padding:7px 11px; border-radius:9px; border:1px solid var(--border-color); background:var(--bg-input); color:var(--text-main); font-size:12.5px; width:240px; max-width:100%;"
+          />
+        </div>
+      </div>
+
+      <div id="tech-insumos-cards-grid" class="tech-insumos-grid">
+        ${renderTechInsumosCardsHtml(filtered)}
+      </div>
+    </div>
+  `;
+}
+
+function setTechExitModalMode(mode, maxStock) {
+  techExitModalMode = mode === "parcial" ? "parcial" : "agotado";
+  const btnA = document.getElementById("tech-exit-mode-agotado");
+  const btnP = document.getElementById("tech-exit-mode-parcial");
+  const qtyWrap = document.getElementById("tech-exit-qty-wrap");
+  const qtyInp = document.getElementById("tech-exit-qty");
+  if (btnA) btnA.classList.toggle("active", techExitModalMode === "agotado");
+  if (btnP) btnP.classList.toggle("active", techExitModalMode === "parcial");
+  if (qtyWrap) qtyWrap.classList.toggle("hidden", techExitModalMode !== "parcial");
+  if (qtyInp) {
+    if (techExitModalMode === "agotado") qtyInp.value = maxStock;
+    else qtyInp.value = Math.min(1, maxStock) > 0 ? Math.min(1, maxStock) : 1;
+  }
+}
+
+function openTechReportInsumoExitModal(insumoId) {
+  const it = getWorkshopSupplyById(insumoId);
+  if (!it) return;
+  const stk = Math.max(0, Number(it.stock_actual) || 0);
+  const safeId = escapeHtml(it.id_insumo).replace(/'/g, "");
+  techExitModalMode = stk <= 1 ? "agotado" : "parcial";
+  const defaultQty = techExitModalMode === "agotado" ? stk : 1;
+
+  openModal({
+    title: `Reportar Salida — ${it.nombre}`,
+    icon: "fa-arrow-right-from-bracket",
+    body: `
+      <div style="padding:10px 12px; border-radius:11px; background:var(--bg-subtle); border:1px solid var(--border-subtle); margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div>
+          <strong style="font-size:14px;">${escapeHtml(it.nombre)}</strong>
+          ${it.maquina_nombre ? `<div style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(it.maquina_nombre)}</div>` : ""}
+        </div>
+        <span class="tech-insumo-stock-pill is-ok">En stock: ${stk} ${escapeHtml(it.unidad || "Unidad")}</span>
+      </div>
+
+      <div style="font-size:12px; font-weight:800; color:var(--text-muted); margin-bottom:6px;">¿Qué pasó con este insumo?</div>
+      <div class="tech-exit-mode-grid">
+        <button type="button" id="tech-exit-mode-agotado" class="tech-exit-mode-btn ${techExitModalMode === "agotado" ? "active" : ""}" onclick="setTechExitModalMode('agotado', ${stk})">
+          <i class="fas fa-circle-xmark" style="color:#ef4444; font-size:18px;"></i>
+          <strong>Se acabó por completo</strong>
+          <small>Dejar stock en 0 y pedir reposición</small>
+        </button>
+        <button type="button" id="tech-exit-mode-parcial" class="tech-exit-mode-btn ${techExitModalMode === "parcial" ? "active" : ""}" onclick="setTechExitModalMode('parcial', ${stk})">
+          <i class="fas fa-minus-circle" style="color:#f59e0b; font-size:18px;"></i>
+          <strong>Salida / Se gastó unidad</strong>
+          <small>Descontar la cantidad usada</small>
+        </button>
+      </div>
+
+      <div id="tech-exit-qty-wrap" class="form-field ${techExitModalMode === "parcial" ? "" : "hidden"}" style="margin-top:12px;">
+        <label>Cantidad que se gastó / sacó (${escapeHtml(it.unidad || "Unidad")}) *</label>
+        <input type="number" id="tech-exit-qty" min="0.05" max="${stk}" step="0.05" value="${defaultQty}" style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900;" />
+      </div>
+
+      <div class="form-field" style="margin-top:12px;">
+        <label>Nota corta (Opcional)</label>
+        <input type="text" id="tech-exit-note" placeholder="Ej: La lija ya no corta / Se terminó el último galón..." />
+      </div>
+    `,
+    footer: `
+      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+      <button type="button" class="btn btn--danger btn--lg" onclick="confirmTechReportInsumoExit('${safeId}')">
+        <i class="fas fa-check"></i> Confirmar Salida
+      </button>
+    `
+  });
+}
+
+function buildTechSupplyWhatsAppMessage(info) {
+  const isOut = Number(info.stockRestante) <= 0;
+  const lines = [
+    isOut
+      ? `🔴 *AVISO DE INSUMO AGOTADO — RECTIFICADORA RENACER*`
+      : `⚠️ *AVISO DE SALIDA / FALTANTE — RECTIFICADORA RENACER*`,
+    ``,
+    `👤 *Reportado por:* ${info.tecnico}`,
+    `🧴 *Insumo / Equipo:* ${info.nombre}${info.maquina ? ` (${info.maquina})` : ""}`,
+    `📤 *Reporte:* ${info.accionLabel}`,
+    `📦 *Stock restante:* ${info.stockRestante} ${info.unidad}${info.stockMin > 0 ? ` (Mínimo: ${info.stockMin})` : ""}`
+  ];
+  if (info.duracionDias !== null && info.duracionDias !== undefined && info.duracionDias >= 0) {
+    lines.push(`⏱️ *Duración registrada:* ${info.duracionDias} día(s)${info.vidaEst > 0 ? ` (Est: ${info.vidaEst}d)` : ""}`);
+  }
+  if (info.nota) {
+    lines.push(`📝 *Nota:* ${info.nota}`);
+  }
+  lines.push(``);
+  lines.push(`_Registrado en el sistema · Lista de Compras actualizada._`);
+  return lines.join("\n");
+}
+
+function openTechSupplyWhatsAppNotifyModal(info) {
+  const targets = getSupplyAlertWhatsAppTargets();
+  const msg = buildTechSupplyWhatsAppMessage(info);
+  const urlJesus = targets.jesusTel ? buildWhatsAppSendUrl(targets.jesusTel, msg) : "";
+  const urlEnrique = targets.enriqueTel ? buildWhatsAppSendUrl(targets.enriqueTel, msg) : "";
+  const urlAnyChat = buildWhatsAppSendUrl("", msg);
+
+  openModal({
+    title: "Salida Registrada — Avisar por WhatsApp",
+    icon: "fa-comment-dots",
+    body: `
+      <div style="background:rgba(34,197,94,0.1); border:1.5px solid rgba(34,197,94,0.45); border-radius:12px; padding:11px 14px; margin-bottom:12px; font-size:12.5px; line-height:1.45;">
+        <strong style="color:#22c55e;"><i class="fas fa-check-circle"></i> ¡Listo! Stock actualizado en el sistema</strong>
+        (${escapeHtml(info.nombre)} → <strong>${info.stockRestante} ${escapeHtml(info.unidad)}</strong>).<br/>
+        Toca un botón verde para avisar directo por WhatsApp a <strong>${escapeHtml(targets.jesusNombre)}</strong>, a <strong>${escapeHtml(targets.enriqueNombre)}</strong> o al grupo del taller:
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:12px;">
+        ${urlJesus ? `
+          <a id="tech-wa-link-jesus" href="${urlJesus}" target="_blank" rel="noopener" class="btn btn--success btn--lg" style="width:100%; justify-content:center; text-decoration:none;">
+            <i class="fab fa-whatsapp"></i> Avisar por WhatsApp a ${escapeHtml(targets.jesusNombre)}
+          </a>
+        ` : ""}
+        ${urlEnrique ? `
+          <a id="tech-wa-link-enrique" href="${urlEnrique}" target="_blank" rel="noopener" class="btn btn--success btn--lg" style="width:100%; justify-content:center; text-decoration:none; background:#15803d;">
+            <i class="fab fa-whatsapp"></i> Avisar por WhatsApp a ${escapeHtml(targets.enriqueNombre)}
+          </a>
+        ` : ""}
+        <a id="tech-wa-link-group" href="${urlAnyChat}" target="_blank" rel="noopener" class="btn btn--gold" style="width:100%; justify-content:center; text-decoration:none;">
+          <i class="fab fa-whatsapp"></i> Enviar al Grupo / Elegir Chat en WhatsApp
+        </a>
+      </div>
+
+      <div style="font-size:11px; font-weight:800; color:var(--text-muted); margin-bottom:4px;">Mensaje listo (puedes editarlo antes de enviar):</div>
+      <textarea
+        id="tech-wa-notify-ta"
+        rows="7"
+        oninput="syncTechSupplyWhatsAppLinks()"
+        style="width:100%; padding:10px; border-radius:10px; border:1px solid var(--border-color); background:var(--bg-input); color:var(--text-main); font-family:'JetBrains Mono',monospace; font-size:11.5px; line-height:1.4;"
+      >${escapeHtml(msg)}</textarea>
+    `,
+    footer: `
+      <button type="button" class="btn btn--ghost" onclick="copyTextToClipboard((document.getElementById('tech-wa-notify-ta')||{}).value||'')">
+        <i class="fas fa-copy"></i> Copiar Aviso
+      </button>
+      <button type="button" class="btn btn--primary" onclick="closeModal()">Listo / Cerrar</button>
+    `
+  });
+}
+
+function syncTechSupplyWhatsAppLinks() {
+  const ta = document.getElementById("tech-wa-notify-ta");
+  if (!ta) return;
+  const targets = getSupplyAlertWhatsAppTargets();
+  const txt = ta.value || "";
+  const aJ = document.getElementById("tech-wa-link-jesus");
+  const aE = document.getElementById("tech-wa-link-enrique");
+  const aG = document.getElementById("tech-wa-link-group");
+  if (aJ && targets.jesusTel) aJ.href = buildWhatsAppSendUrl(targets.jesusTel, txt);
+  if (aE && targets.enriqueTel) aE.href = buildWhatsAppSendUrl(targets.enriqueTel, txt);
+  if (aG) aG.href = buildWhatsAppSendUrl("", txt);
+}
+
+function openTechQuickWhatsAppForSupply(insumoId) {
+  const it = getWorkshopSupplyById(insumoId);
+  if (!it) return;
+  const stk = Number(it.stock_actual || 0);
+  openTechSupplyWhatsAppNotifyModal({
+    tecnico: currentUser ? currentUser.nombre : "Técnico",
+    nombre: it.nombre,
+    maquina: it.maquina_nombre || "",
+    accionLabel: stk <= 0 ? "Insumo agotado (requiere reposición)" : "Aviso de faltante / revisión de stock",
+    stockRestante: stk,
+    stockMin: Number(it.stock_minimo || 0),
+    unidad: it.unidad || "Unidad",
+    duracionDias: null,
+    vidaEst: Number(it.vida_util_dias || 0),
+    nota: ""
+  });
+}
+
+function confirmTechReportInsumoExit(insumoId) {
+  const it = getWorkshopSupplyById(insumoId);
+  if (!it) return;
+  const cur = Math.max(0, Number(it.stock_actual) || 0);
+  const qty = techExitModalMode === "agotado"
+    ? cur
+    : invRound2(Number((document.getElementById("tech-exit-qty") || {}).value || 0));
+  if (qty <= 0) {
+    showToast("Indica una cantidad mayor a 0.", "warning");
+    return;
+  }
+  const next = Math.max(0, invRound2(cur - qty));
+  const delta = invRound2(next - cur);
+  const noteRaw = String((document.getElementById("tech-exit-note") || {}).value || "").trim();
+  const isMach = String(it.categoria || "") === "Desgaste de Maquinarias";
+  const tipoMov = isMach ? "cambio_desgaste" : "salida_agotamiento";
+  const defaultNote = techExitModalMode === "agotado"
+    ? "Reportado agotado por técnico"
+    : "Salida reportada por técnico";
+
+  // Calcular duración real y reiniciar ciclo de vida útil
+  const todayIso = getLocalIsoDate();
+  const life = computeInsumoLifeStatus(it);
+  let recordedDuration = null;
+  if (life.inicioIso) {
+    recordedDuration = life.diasTranscurridos;
+    if (recordedDuration > 0) {
+      it.ultimo_uso_dias = recordedDuration;
+      if (!Array.isArray(it.duraciones_historial)) it.duraciones_historial = [];
+      it.duraciones_historial.push(recordedDuration);
+      if (it.duraciones_historial.length > 20) it.duraciones_historial = it.duraciones_historial.slice(-20);
+    }
+  }
+  it.fecha_ultimo_inicio = todayIso;
+  it.stock_actual = next;
+  it.updated_at = Date.now();
+
+  if (!Array.isArray(db.movimientos_insumos)) db.movimientos_insumos = [];
+  db.movimientos_insumos.unshift({
+    id_mov: "MINS-" + Date.now(),
+    fecha: getLocalIsoDateTime(),
+    insumo_id: it.id_insumo,
+    insumo_nombre: it.nombre,
+    categoria: it.categoria || "Insumos del Taller",
+    tipo: tipoMov,
+    cantidad: delta,
+    unidad: it.unidad || "Unidad",
+    costo_unitario: Number(it.costo_unitario) || 0,
+    costo_total: invRound2(Math.abs(delta) * (Number(it.costo_unitario) || 0)),
+    stock_anterior: cur,
+    stock_nuevo: next,
+    duracion_real_dias: recordedDuration,
+    vida_util_est_dias: Number(it.vida_util_dias) || 0,
+    nota: noteRaw || defaultNote,
+    responsable: currentUser ? currentUser.nombre : "Técnico",
+    origen_reporte: "tecnico"
+  });
+
+  if (next <= Number(it.stock_minimo || 0)) {
+    addItemToRenacerShoppingList("insumo", it.id_insumo, true);
+  }
+  syncRenacerShoppingListFromInventory();
+  saveDatabase(`Salida insumo por técnico (${it.nombre})`);
+  flushCloudPush(true, {
+    reason: `Salida insumo técnico: ${it.nombre}`,
+    actorRole: currentUser ? currentUser.rol : "tecnico"
+  });
+  closeModal();
+  renderApp();
+
+  openTechSupplyWhatsAppNotifyModal({
+    tecnico: currentUser ? currentUser.nombre : "Técnico",
+    nombre: it.nombre,
+    maquina: it.maquina_nombre || "",
+    accionLabel: techExitModalMode === "agotado"
+      ? `Se acabó por completo (-${qty} ${it.unidad || "Unidad"})`
+      : `Salida de ${qty} ${it.unidad || "Unidad"}`,
+    stockRestante: next,
+    stockMin: Number(it.stock_minimo || 0),
+    unidad: it.unidad || "Unidad",
+    duracionDias: recordedDuration,
+    vidaEst: Number(it.vida_util_dias || 0),
+    nota: noteRaw
+  });
 }
 
 function renderInventoryScreen() {
@@ -11410,7 +12017,9 @@ function renderInventoryScreen() {
   const suppliesAll = isJavierOnly ? [] : getActiveWorkshopSuppliesSorted("todos");
   const suppliesAlertsCount = isJavierOnly ? 0 : getWorkshopSuppliesTotalAlertsCount();
   const totalAlertsCount = lowStock.length + suppliesAlertsCount;
-  const shopPendingCount = (db.lista_compras || []).filter((c) => c && !c.comprado && (!isJavierOnly || c.origen !== "insumo")).length;
+  const shopPendingCount = isJavierOnly
+    ? getShoppingListByGroup("repuestos").filter((c) => !c.comprado).length
+    : (db.lista_compras || []).filter((c) => c && !c.comprado).length;
   const totalKardexCount = (db.movimientos_inventario || []).length + (isJavierOnly ? 0 : (db.movimientos_insumos || []).length);
 
   const subTabsBarHtml = `
@@ -13536,6 +14145,20 @@ function renderDashboardScreen() {
 
   const configuredAccounts = balancesInfo.accounts || getConfiguredBankAccounts();
 
+  // Resumen en vivo de Lista de Compras (Insumos y Maquinaria del Taller) para el botón destacado del Inicio (v53.9)
+  const homeShopPendingItems = getShoppingListByGroup("insumos")
+    .filter((c) => c && !c.comprado)
+    .map((c) => ({ item: c, info: resolveShoppingItemLiveValues(c) }))
+    .filter((x) => x.info.qty > 0);
+  const homeSuppliesAll = getActiveWorkshopSuppliesSorted("todos");
+  const homeLowSuppliesCount = homeSuppliesAll.filter((x) => Number(x.stock_actual || 0) <= Number(x.stock_minimo || 0)).length;
+  const homeLifeAlertsCount = homeSuppliesAll.filter((x) => {
+    const lf = computeInsumoLifeStatus(x);
+    return lf.hasControl && (lf.estado === "vencido" || lf.estado === "proximo");
+  }).length;
+  const homeShopTotalUsd = invRound2(homeShopPendingItems.reduce((s, x) => s + (x.info.totalCost || 0), 0));
+  const homeShopHasUrgent = homeShopPendingItems.length > 0 || homeLowSuppliesCount > 0 || homeLifeAlertsCount > 0;
+
   return `
     <div style="display:flex; flex-direction:column; gap:16px;">
       
@@ -13581,6 +14204,42 @@ function renderDashboardScreen() {
           </button>
           <button type="button" class="btn btn--gold btn--xs" onclick="openEditExchangeRatesModal()" style="padding:6px 12px; font-weight:900;">
             <i class="fas fa-thumbtack"></i> Fijar Tasa Manual
+          </button>
+        </div>
+      </div>
+
+      <!-- ACCESO DESTACADO EN INICIO: LISTA DE COMPRAS E INSUMOS FALTANTES DEL TALLER (v53.9) -->
+      <div class="home-shopping-strip ${homeShopHasUrgent ? "has-alerts" : ""}">
+        <div class="home-shopping-strip__left">
+          <div class="home-shopping-strip__icon">
+            <i class="fas fa-cart-shopping"></i>
+          </div>
+          <div style="min-width:0; flex:1;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <strong style="font-size:13.5px; color:var(--text-main);">LISTA DE COMPRAS — INSUMOS Y MAQUINARIA</strong>
+              ${homeShopPendingItems.length > 0
+                ? `<span class="home-shop-pill home-shop-pill--warn">${homeShopPendingItems.length} pendiente(s)${homeShopTotalUsd > 0 ? ` · ~$${homeShopTotalUsd.toFixed(2)}` : ""}</span>`
+                : `<span class="home-shop-pill home-shop-pill--ok">Sin pendientes en lista</span>`}
+              ${homeLowSuppliesCount > 0 ? `<span class="home-shop-pill home-shop-pill--danger"><i class="fas fa-triangle-exclamation"></i> ${homeLowSuppliesCount} stock bajo</span>` : ""}
+              ${homeLifeAlertsCount > 0 ? `<span class="home-shop-pill home-shop-pill--info"><i class="fas fa-hourglass-half"></i> ${homeLifeAlertsCount} vida útil</span>` : ""}
+            </div>
+            <div class="home-shopping-strip__preview">
+              ${homeShopPendingItems.length > 0
+                ? homeShopPendingItems.slice(0, 4).map((x) => `<span class="home-shop-chip">${x.item.prioridad === "alta" ? "🔴 " : "• "}<strong>${escapeHtml(x.info.nombre)}</strong> (${x.info.qty} ${escapeHtml(x.info.unidad)})</span>`).join("") + (homeShopPendingItems.length > 4 ? `<span class="home-shop-chip">+${homeShopPendingItems.length - 4} más...</span>` : "")
+                : (homeLowSuppliesCount > 0
+                    ? `<span style="font-size:11.5px; color:var(--text-muted);">Hay <strong>${homeLowSuppliesCount}</strong> insumo(s) por debajo del mínimo. Pulsa <strong>Lista de Compras</strong> para generar el pedido.</span>`
+                    : `<span style="font-size:11.5px; color:var(--text-muted);">Acceso directo para revisar o anotar insumos y repuestos de maquinaria que hagan falta en el taller.</span>`)}
+            </div>
+          </div>
+        </div>
+        <div class="home-shopping-strip__actions">
+          <button type="button" class="btn btn--ghost btn--sm" onclick="inventoryActiveSubTab='insumos'; navigateTab('inventario');" title="Abrir inventario de Insumos y Maquinaria">
+            <i class="fas fa-oil-can"></i> Insumos
+          </button>
+          <button type="button" class="btn btn--gold home-shop-cta-btn" onclick="openQuickShoppingListFromHome('insumos')" title="Abrir Lista de Compras de Insumos y Maquinaria">
+            <i class="fas fa-cart-shopping"></i>
+            <span>Lista de Compras</span>
+            ${homeShopPendingItems.length > 0 ? `<span class="home-shop-cta-badge">${homeShopPendingItems.length}</span>` : ""}
           </button>
         </div>
       </div>
