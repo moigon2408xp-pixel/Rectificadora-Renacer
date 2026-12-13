@@ -10481,6 +10481,105 @@ html[data-theme="light"] .worker-inline-photo-chip {
   box-shadow: 0 0 0 2px rgba(245, 223, 0, 0.18);
 }
 
+/* v54.0: Cobro Agrupado de Varias Facturas ("Cobrar Todo") en Cuentas por Cobrar */
+.ar-batch-collect-btn {
+  font-weight: 900 !important;
+  box-shadow: 0 3px 10px rgba(245, 196, 0, 0.25);
+}
+
+.ar-batch-orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 245px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ar-batch-order-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--bg-input);
+  border: 1.5px solid var(--border-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ar-batch-order-item.is-selected {
+  border-color: var(--gold-readable-bdr, rgba(245, 196, 0, 0.55));
+  background: rgba(245, 223, 0, 0.06);
+}
+
+.ar-batch-order-item.is-unselected {
+  opacity: 0.62;
+}
+
+.ar-batch-alloc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  margin-top: 3px;
+}
+
+.ar-batch-alloc-pill.is-full {
+  background: rgba(34, 197, 94, 0.14);
+  color: #16a34a;
+  border: 1px solid rgba(34, 197, 94, 0.4);
+}
+
+.ar-batch-alloc-pill.is-partial {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.ar-batch-alloc-pill.is-none {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.ar-batch-entries-preview {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.ar-batch-entry-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+
+.ar-batch-entry-row + .ar-batch-entry-row {
+  margin-top: 5px;
+}
+
+[data-theme="dark"] .ar-batch-alloc-pill.is-full {
+  color: #4ade80;
+}
+
+[data-theme="dark"] .ar-batch-alloc-pill.is-partial {
+  color: #fbbf24;
+}
+
 
 
 
