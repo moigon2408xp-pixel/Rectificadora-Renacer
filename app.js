@@ -468,7 +468,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.11.v53.9";
+const CURRENT_APP_VERSION = "2026.12.12.v54.1";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -4054,6 +4054,19 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
   if (typeof tempSparePhotoUrl !== "undefined" && tempSparePhotoUrl === oldDataUrl) {
     tempSparePhotoUrl = newDriveUrl;
   }
+  if (typeof tempArCollectPhoto !== "undefined" && tempArCollectPhoto === oldDataUrl) {
+    tempArCollectPhoto = newDriveUrl;
+  }
+  if (typeof tempArBatchState !== "undefined" && tempArBatchState && tempArBatchState.photo === oldDataUrl) {
+    tempArBatchState.photo = newDriveUrl;
+  }
+  if (typeof tempPaymentChangePhotos !== "undefined" && tempPaymentChangePhotos) {
+    Object.keys(tempPaymentChangePhotos).forEach((k) => {
+      if (tempPaymentChangePhotos[k] === oldDataUrl) {
+        tempPaymentChangePhotos[k] = newDriveUrl;
+      }
+    });
+  }
 
   // 2. Registros ya guardados en db (si el usuario pulsó Guardar antes de terminar Drive en segundo plano)
   (db.ordenes || []).forEach((o) => {
@@ -7304,7 +7317,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v53.9 · Motor listo";
+      st.textContent = "v54.1 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -8491,10 +8504,11 @@ function getTabsForRole(role) {
   const insumosAlertCount = typeof getWorkshopSuppliesTotalAlertsCount === "function" ? getWorkshopSuppliesTotalAlertsCount() : 0;
   const totalInvAlertsCount = lowStockCount + insumosAlertCount;
 
-  // PERFIL ESPECÍFICO JAVIER ANDRADE (v43): Solo 3 ventanas completas (Inventario, Personal y Comisiones, Facturas por Cobrar)
+  // PERFIL ESPECÍFICO JAVIER ANDRADE (v54.1): Inventario Repuestos, Informes, Personal y Comisiones, Facturas por Cobrar (SIN Finanzas)
   if (isJavierRestrictedUser(currentUser)) {
     return [
       { id: "inventario", label: "Inventario Repuestos", shortLabel: "Inventario", icon: "fa-boxes-stacked", badge: lowStockCount || undefined },
+      { id: "reports_center", label: "Informes", shortLabel: "Informes", icon: "fa-chart-pie" },
       { id: "commissions_hr", label: "Personal y Comisiones", shortLabel: "Personal", icon: "fa-user-check" },
       { id: "accounts_receivable", label: "Facturas por cobrar", shortLabel: "Cobrar", icon: "fa-file-invoice-dollar", badge: countAR }
     ];
@@ -8615,9 +8629,9 @@ function toggleSidebarMenu(forceState) {
 
 function navigateTab(tabId) {
   if (isJavierRestrictedUser(currentUser)) {
-    const allowedForJavier = ["inventario", "commissions_hr", "accounts_receivable", "default"];
+    const allowedForJavier = ["inventario", "reports_center", "commissions_hr", "accounts_receivable", "default"];
     if (!allowedForJavier.includes(tabId)) {
-      showToast("Tu perfil tiene acceso a Inventario de Repuestos, Personal y Comisiones, y Facturas por Cobrar.", "warning");
+      showToast("Tu perfil tiene acceso a Inventario de Repuestos, Informes, Personal y Comisiones, y Facturas por Cobrar.", "warning");
       tabId = "inventario";
     }
     if (tabId === "default") tabId = "inventario";
@@ -8709,9 +8723,9 @@ function clearGlobalSearch() {
 function renderApp() {
   if (!currentUser) return;
 
-  // Garantizar que Javier Andrade permanezca en una de sus 3 ventanas autorizadas
+  // Garantizar que Javier Andrade permanezca en una de sus 4 ventanas autorizadas (sin Finanzas)
   if (isJavierRestrictedUser(currentUser)) {
-    const allowedJavier = ["inventario", "commissions_hr", "accounts_receivable"];
+    const allowedJavier = ["inventario", "reports_center", "commissions_hr", "accounts_receivable"];
     if (!allowedJavier.includes(currentTab)) {
       currentTab = "inventario";
     }
@@ -8818,6 +8832,10 @@ function renderApp() {
         <button type="button" class="bottom-nav-item ${currentTab === "inventario" ? "active" : ""}" onclick="navigateTab('inventario')">
           <i class="fas fa-boxes-stacked"></i>
           <span>Inventario</span>
+        </button>
+        <button type="button" class="bottom-nav-item ${currentTab === "reports_center" ? "active" : ""}" onclick="navigateTab('reports_center')">
+          <i class="fas fa-chart-pie"></i>
+          <span>Informes</span>
         </button>
         <button type="button" class="bottom-nav-item ${currentTab === "commissions_hr" ? "active" : ""}" onclick="navigateTab('commissions_hr')">
           <i class="fas fa-user-check"></i>
@@ -22104,7 +22122,7 @@ function getOrderAllPaymentReceipts(order) {
   const troq = String(order.codigo_troquel || "").trim();
   const linkedMovs = (db.finanzas_movimientos || [])
     .filter((m) => {
-      if (!m) return false;
+      if (!m || isTransferMovement(m) || isInitialBalanceMovement(m)) return false;
       const tipo = String(m.tipo || m.tipo_movimiento || "").toLowerCase();
       if (tipo !== "ingreso") return false;
       return (
@@ -26778,6 +26796,10 @@ function renderAccountsReceivableScreen() {
             })
             .join("");
 
+          const pendingInGroup = grp.ordenes.filter((o) => Number(o.saldo_pendiente) > 0.01);
+          const pendingSubtotal = Number(pendingInGroup.reduce((acc, o) => acc + (Number(o.saldo_pendiente) || 0), 0).toFixed(2));
+          const pendingOrderIdsCsv = pendingInGroup.map((o) => String(o.id_orden || "")).filter(Boolean).join(",");
+
           return `
             <div class="ar-client-card">
               <div class="ar-client-header">
@@ -26796,6 +26818,13 @@ function renderAccountsReceivableScreen() {
                 </div>
 
                 <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                  ${
+                    arActiveTab !== "cobradas" && pendingInGroup.length >= 2
+                      ? `<button type="button" class="btn btn--gold btn--xs ar-batch-collect-btn" onclick="openCollectClientBatchModal('${escapeHtml(pendingOrderIdsCsv)}')" title="Cobrar varias o todas las facturas pendientes de este cliente en un solo pago / billete grande">
+                           <i class="fas fa-layer-group"></i> Cobrar Todo (${pendingInGroup.length} · $${pendingSubtotal.toFixed(2)})
+                         </button>`
+                      : ""
+                  }
                   <button type="button" class="btn btn--ghost btn--xs" onclick="openClientHistoryModal('${grp.cliente_id}')" title="Ver historial financiero del cliente">
                     <i class="fas fa-history"></i> Historial de Pagos
                   </button>
@@ -26944,7 +26973,9 @@ function resetArFilters() {
 }
 
 let tempArCollectPhoto = "";
-let tempPaymentChangePhotos = { ar: "", fin: "" };
+let tempPaymentChangePhotos = { ar: "", fin: "", arbatch: "" };
+let tempArBatchState = { clientId: "", clientName: "", clientDoc: "", clientPhone: "", orders: [], photo: "", splitMode: false };
+const arBatchReceiptsRegistry = {};
 
 function buildPaymentChangeBoxHtml(prefix, amountInputId, accountSelectId, defaultNetAmount = 0, prevAbonadoOffset = 0) {
   const accounts = getConfiguredBankAccounts();
@@ -27087,11 +27118,19 @@ function updatePaymentChangePreview(prefix, amountInputId, accountSelectId, prev
 async function handlePaymentChangePhotoUpload(event, prefix) {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
-  const localCompressed = await compressImageFastLocal(file, 720, 0.72);
-  const previewSrc =
-    typeof localCompressed === "string"
-      ? localCompressed
-      : (localCompressed && localCompressed.dataUrl) || "";
+  let previewSrc = "";
+  let drivePayload = "";
+  if (typeof compressImageFastLocal === "function") {
+    const localCompressed = await compressImageFastLocal(file, 960, 180000);
+    if (localCompressed && localCompressed.driveDataUrl) {
+      previewSrc = localCompressed.getFallback();
+      drivePayload = localCompressed.driveDataUrl;
+    }
+  }
+  if (!previewSrc) {
+    previewSrc = await compressImageForSheets(file, 700, 34000, false);
+    drivePayload = previewSrc;
+  }
   if (!previewSrc) return;
   tempPaymentChangePhotos[prefix] = previewSrc;
   const prev = document.getElementById(`${prefix}-change-photo-preview`);
@@ -27099,11 +27138,18 @@ async function handlePaymentChangePhotoUpload(event, prefix) {
     prev.innerHTML = `<img src="${previewSrc}" style="max-height:76px; border-radius:8px; border:1.5px solid #0284c7;" />`;
   }
   showToast("Foto del vuelto cargada.");
-  if (typeof uploadImageToGoogleDrive === "function") {
-    uploadImageToGoogleDrive(previewSrc, `Vuelto_${prefix}_${Date.now()}.jpg`)
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    const localRef = previewSrc;
+    uploadImageDataUrlToDrive(drivePayload, `vuelto_${prefix}`, 15000, {
+      orderFolder: "General_Finanzas_y_Vouchers",
+      category: "vuelto"
+    })
       .then((driveUrl) => {
-        if (driveUrl && tempPaymentChangePhotos[prefix] === previewSrc) {
-          tempPaymentChangePhotos[prefix] = driveUrl;
+        if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
+          if (tempPaymentChangePhotos[prefix] === localRef) {
+            tempPaymentChangePhotos[prefix] = driveUrl;
+          }
+          replacePhotoDataUrlEverywhere(localRef, driveUrl);
         }
       })
       .catch(() => {});
@@ -27456,6 +27502,1237 @@ function confirmCollectReceivable(orderId) {
       ? `Pago $${amount.toFixed(2)} registrado + cuadre automático de vuelto ($${changeResult.vueltoAmt.toFixed(2)}). Resto: $${order.saldo_pendiente.toFixed(2)}.`
       : `Pago de $${amount.toFixed(2)} registrado en ${nombreCuenta}. Resto actual: $${order.saldo_pendiente.toFixed(2)}.`
   );
+}
+
+function getArBatchOrderDescriptor(order) {
+  const dm = order && order.datos_motor ? order.datos_motor : {};
+  const veh = [dm.modelo, dm.marca].filter(Boolean).join(" ").trim();
+  const piece = String(dm.tipo_pieza || "").trim();
+  const label = [veh, piece].filter(Boolean).join(" · ") || "Servicio de Rectificación";
+  return { veh, piece, label };
+}
+
+function computeArBatchAllocations(selectedOrders, totalAmount) {
+  const list = Array.isArray(selectedOrders) ? selectedOrders : [];
+  const selectedSum = Number(
+    list.reduce((acc, o) => acc + Math.max(0, Number(o && o.saldo_pendiente) || 0), 0).toFixed(2)
+  );
+  const clampedTarget = Math.min(selectedSum, Math.max(0, Number(Number(totalAmount || 0).toFixed(2))));
+  let rem = clampedTarget;
+  const allocations = [];
+  list.forEach((ord) => {
+    if (!ord || rem <= 0.009) return;
+    const prevSaldo = Math.max(0, Number(Number(ord.saldo_pendiente || 0).toFixed(2)));
+    if (prevSaldo <= 0.009) return;
+    const applyAmt = Number(Math.min(prevSaldo, rem).toFixed(2));
+    if (applyAmt <= 0.009) return;
+    rem = Number((rem - applyAmt).toFixed(2));
+    const newSaldo = Math.max(0, Number((prevSaldo - applyAmt).toFixed(2)));
+    allocations.push({ order: ord, applyAmt, prevSaldo, newSaldo: newSaldo <= 0.01 ? 0 : newSaldo });
+  });
+  const totalAllocated = Number(allocations.reduce((acc, a) => acc + a.applyAmt, 0).toFixed(2));
+  const remainingTotal = Math.max(0, Number((selectedSum - totalAllocated).toFixed(2)));
+  return { allocations, totalAllocated, selectedSum, remainingTotal };
+}
+
+function distributePaymentsAcrossOrderAllocations(orderAllocations, paymentsList) {
+  const allocs = Array.isArray(orderAllocations) ? orderAllocations : [];
+  const pays = Array.isArray(paymentsList) ? paymentsList : [];
+  if (!allocs.length || !pays.length) return [];
+
+  const remPayments = pays.map((p) => Math.max(0, Number(Number(p.monto || 0).toFixed(2))));
+  const rawPlan = [];
+  const partsCountByOrderId = {};
+  let pIdx = 0;
+
+  allocs.forEach((alloc, orderIdx) => {
+    let remOrder = Math.max(0, Number(Number(alloc.applyAmt || 0).toFixed(2)));
+    let partSeq = 0;
+    while (remOrder > 0.009 && pIdx < pays.length) {
+      const avail = remPayments[pIdx];
+      if (avail <= 0.009) {
+        pIdx += 1;
+        continue;
+      }
+      const take = Number(Math.min(remOrder, avail).toFixed(2));
+      if (take <= 0.009) break;
+      partSeq += 1;
+      rawPlan.push({
+        order: alloc.order,
+        orderIndex: orderIdx,
+        applyTotalForOrder: alloc.applyAmt,
+        newSaldoAfterOrder: alloc.newSaldo,
+        monto: take,
+        payment: pays[pIdx],
+        orderPartIdx: partSeq
+      });
+      partsCountByOrderId[alloc.order.id_orden] = partSeq;
+      remOrder = Number((remOrder - take).toFixed(2));
+      remPayments[pIdx] = Number((avail - take).toFixed(2));
+      if (remPayments[pIdx] <= 0.009) {
+        pIdx += 1;
+      }
+    }
+  });
+
+  return rawPlan.map((item) => ({
+    ...item,
+    orderPartsTotal: partsCountByOrderId[item.order.id_orden] || 1
+  }));
+}
+
+function buildArBatchEntryConcept({
+  order,
+  clientName,
+  orderIndex,
+  ordersCount,
+  totalBatchAmount,
+  orderPartIdx,
+  orderPartsTotal,
+  paymentLabel,
+  customNote,
+  changeSummarySuffix
+}) {
+  const desc = getArBatchOrderDescriptor(order);
+  const batchTag = ordersCount > 1
+    ? ` [Cobro Agrupado ${orderIndex + 1}/${ordersCount} · Total $${Number(totalBatchAmount || 0).toFixed(2)}]`
+    : "";
+  const partTag = orderPartsTotal > 1
+    ? ` [Parte ${orderPartIdx}/${orderPartsTotal} · ${paymentLabel}]`
+    : "";
+  const noteTag = customNote ? ` · ${customNote}` : "";
+  const changeTag = changeSummarySuffix ? ` · ${changeSummarySuffix}` : "";
+  return `Cobro de Resto #${order.codigo_troquel} · ${clientName} · ${desc.label}${batchTag}${partTag}${noteTag}${changeTag}`;
+}
+
+function getArBatchSelectedOrders() {
+  const out = [];
+  (tempArBatchState.orders || []).forEach((item) => {
+    if (!item || !item.selected) return;
+    const liveOrd = (db.ordenes || []).find((o) => o && o.id_orden === item.id_orden && o.estado_actual !== "anulado");
+    if (liveOrd && Number(liveOrd.saldo_pendiente) > 0.01) {
+      out.push(liveOrd);
+    }
+  });
+  return out;
+}
+
+function getArBatchAllLiveOrders() {
+  const out = [];
+  (tempArBatchState.orders || []).forEach((item) => {
+    if (!item) return;
+    const liveOrd = (db.ordenes || []).find((o) => o && o.id_orden === item.id_orden && o.estado_actual !== "anulado");
+    if (liveOrd && Number(liveOrd.saldo_pendiente) > 0.01) {
+      out.push({ item, order: liveOrd });
+    }
+  });
+  return out;
+}
+
+function openCollectClientBatchModal(orderIdsCsv) {
+  const rawIds = String(orderIdsCsv || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const uniqueIds = [...new Set(rawIds)];
+  const matchedOrders = uniqueIds
+    .map((id) => (db.ordenes || []).find((o) => o && o.id_orden === id && o.estado_actual !== "anulado"))
+    .filter((o) => o && Number(o.saldo_pendiente) > 0.01);
+
+  if (!matchedOrders.length) {
+    showToast("No hay facturas pendientes seleccionables para este cliente.", "warning");
+    return;
+  }
+  if (matchedOrders.length === 1) {
+    openCollectReceivableModal(matchedOrders[0].id_orden);
+    return;
+  }
+
+  // Ordenar de la más antigua a la más reciente para liquidar en orden lógico si hay abono parcial
+  matchedOrders.sort((a, b) => {
+    const da = cleanDateISO(a.fecha_ingreso, false) || "";
+    const dbDate = cleanDateISO(b.fecha_ingreso, false) || "";
+    if (da !== dbDate) return da < dbDate ? -1 : 1;
+    return getOrderNumericCode(a) - getOrderNumericCode(b);
+  });
+
+  const firstOrd = matchedOrders[0];
+  const clientObj = firstOrd.cliente_id
+    ? (db.clientes || []).find((c) => c && c.id_cliente === firstOrd.cliente_id)
+    : null;
+  const clientName = (clientObj && (clientObj.nombre_completo || clientObj.nombre_cliente)) || firstOrd.nombre_cliente || "Cliente";
+  const clientDoc = (clientObj && clientObj.documento_identidad) || firstOrd.documento_cliente || "";
+  const clientPhone = (clientObj && clientObj.telefono) || firstOrd.telefono_cliente || "";
+
+  tempPaymentChangePhotos.arbatch = "";
+  tempArBatchState = {
+    clientId: firstOrd.cliente_id || "",
+    clientName,
+    clientDoc,
+    clientPhone,
+    orders: matchedOrders.map((o) => ({ id_orden: o.id_orden, selected: true })),
+    photo: "",
+    splitMode: false
+  };
+
+  const tasaBcv = getActiveWorkshopRate();
+  const initialTotal = Number(
+    matchedOrders.reduce((acc, o) => acc + Math.max(0, Number(o.saldo_pendiente) || 0), 0).toFixed(2)
+  );
+  const bankOptions = getConfiguredBankAccounts()
+    .map((b) => `<option value="${b.id}">${escapeHtml(b.nombre)} (${b.moneda})</option>`)
+    .join("");
+
+  const orderRowsHtml = matchedOrders
+    .map((ord) => {
+      const desc = getArBatchOrderDescriptor(ord);
+      const saldo = Math.max(0, Number(ord.saldo_pendiente) || 0);
+      const saldoBs = (saldo * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return `
+        <label class="ar-batch-order-item is-selected" id="ar-batch-row-${escapeHtml(ord.id_orden)}" for="ar-batch-chk-${escapeHtml(ord.id_orden)}">
+          <div style="display:flex; align-items:flex-start; gap:10px; flex:1; min-width:220px;">
+            <input
+              type="checkbox"
+              id="ar-batch-chk-${escapeHtml(ord.id_orden)}"
+              checked
+              onchange="toggleArBatchOrderItem('${escapeHtml(ord.id_orden)}', this.checked)"
+              style="width:18px; height:18px; margin-top:2px; accent-color:var(--renacer-gold); cursor:pointer; flex-shrink:0;"
+            />
+            <div style="min-width:0;">
+              <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                <span style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:12.5px; color:var(--gold-readable, var(--renacer-gold));">TROQUEL #${escapeHtml(ord.codigo_troquel)}</span>
+                <span style="font-weight:900; font-size:13px; color:var(--text-main);">${escapeHtml(desc.veh || (ord.datos_motor && ord.datos_motor.marca) || "Pieza")}</span>
+              </div>
+              <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                ${escapeHtml(desc.piece || "Rectificación")} · Ingreso: <strong>${formatDateHuman(ord.fecha_ingreso, false)}</strong>
+              </div>
+              <div id="ar-batch-alloc-${escapeHtml(ord.id_orden)}"></div>
+            </div>
+          </div>
+          <div style="text-align:right; flex-shrink:0;">
+            <div style="font-size:10px; color:var(--text-muted); font-weight:800;">RESTO FACTURA</div>
+            <div style="font-family:'JetBrains Mono',monospace; font-size:15.5px; font-weight:900; color:#dc2626;">$${saldo.toFixed(2)}</div>
+            <div style="font-size:10px; color:#0284c7; font-weight:700;">≈ Bs. ${saldoBs}</div>
+          </div>
+        </label>
+      `;
+    })
+    .join("");
+
+  openModal({
+    title: `Cobro Agrupado — ${escapeHtml(clientName)} (${matchedOrders.length} facturas)`,
+    icon: "fa-layer-group",
+    wide: true,
+    body: `
+      <div style="background:var(--bg-input); padding:12px 14px; border-radius:12px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border:1px solid var(--border-subtle);">
+        <div>
+          <div style="font-weight:900; font-size:15.5px;">${escapeHtml(clientName)}</div>
+          <div style="font-size:12px; color:var(--text-muted);">
+            ${escapeHtml(clientDoc || "Sin documento")}${clientPhone ? ` · ${escapeHtml(clientPhone)}` : ""}
+          </div>
+          <div id="ar-batch-selected-count" style="font-size:11.5px; font-weight:800; color:var(--gold-readable, var(--renacer-gold)); margin-top:3px;">
+            ${matchedOrders.length} de ${matchedOrders.length} facturas seleccionadas
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <span style="font-size:10.5px; font-weight:800; color:var(--text-muted);">TOTAL SELECCIONADO</span>
+          <div id="ar-batch-header-total" style="font-family:'JetBrains Mono',monospace; font-size:23px; font-weight:900; color:#dc2626;">
+            $${initialTotal.toFixed(2)}
+          </div>
+          <div id="ar-batch-header-bs" style="font-size:11px; color:#0284c7; font-weight:800;">
+            ≈ Bs. ${(initialTotal * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section-box" style="margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <div class="form-section-title" style="margin-bottom:0;">
+            <i class="fas fa-list-check"></i> 1. Facturas incluidas en este cobro
+          </div>
+          ${
+            matchedOrders.length > 2
+              ? `<div style="display:flex; gap:6px;">
+                   <button type="button" class="btn btn--ghost btn--xs" onclick="setAllArBatchOrdersSelected(true)">Todas</button>
+                   <button type="button" class="btn btn--ghost btn--xs" onclick="setAllArBatchOrdersSelected(false)">Ninguna</button>
+                 </div>`
+              : ""
+          }
+        </div>
+        <div class="ar-batch-orders-list">
+          ${orderRowsHtml}
+        </div>
+      </div>
+
+      <div class="form-section-box" style="margin-bottom:0;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <div class="form-section-title" style="margin-bottom:0;">
+            <i class="fas fa-cash-register"></i> 2. Pago recibido (se vinculará con asientos separados por factura)
+          </div>
+          <button type="button" id="ar-batch-split-toggle-btn" class="btn btn--ghost btn--xs" style="border-color:var(--gold-readable-bdr, rgba(245,223,0,0.45)); color:var(--gold-readable, var(--renacer-gold)); font-weight:800;" onclick="toggleArBatchSplitMode(true)">
+            <i class="fas fa-code-branch"></i> Dividir en 2 cuentas (USD + Bs)
+          </button>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-field">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <label style="margin-bottom:0;">Monto Total a Cobrar / Aplicar ($) *</label>
+              <button type="button" class="btn btn--ghost bs-calc-toggle-btn" onclick="toggleBsUsdCalc('arbatch')" title="Convertir bolívares a dólares">
+                <i class="fas fa-calculator"></i> Calc. Bs → $
+              </button>
+            </div>
+            <input
+              type="number"
+              id="ar-batch-amount"
+              value="${initialTotal.toFixed(2)}"
+              min="0.01"
+              max="${initialTotal.toFixed(2)}"
+              step="0.01"
+              oninput="refreshArBatchModalState()"
+              style="font-weight:900; font-size:17px; color:#16a34a; font-family:'JetBrains Mono',monospace;"
+            />
+            <div id="ar-batch-live-preview" style="font-size:11px; color:#22c55e; font-weight:800; margin-top:3px;"></div>
+          </div>
+
+          <div class="form-field" id="ar-batch-single-account-field">
+            <label>Cuenta / Caja Destino *</label>
+            <select id="ar-batch-account" style="font-weight:800;" onchange="refreshArBatchModalState()">
+              ${bankOptions}
+            </select>
+          </div>
+        </div>
+
+        ${renderBsToUsdCalculatorWidget("arbatch", "ar-batch-amount", "")}
+
+        <div id="ar-batch-single-mode-wrap">
+          <div class="form-grid-2" style="margin-top:8px;">
+            <div class="form-field" style="margin-bottom:0;">
+              <label>Referencia / Serial Billete (Opcional)</label>
+              <input
+                type="text"
+                id="ar-batch-ref"
+                placeholder="Ej: Billete $200 / Ref 482019"
+                oninput="refreshArBatchModalState({ skipPaymentChangeSync: true })"
+              />
+            </div>
+            <div class="form-field" style="margin-bottom:0;">
+              <label>Descripción / Nota adicional (Opcional)</label>
+              <input
+                type="text"
+                id="ar-batch-note"
+                placeholder="Ej: Pago completo 2 facturas con billete grande"
+                oninput="refreshArBatchModalState({ skipPaymentChangeSync: true })"
+              />
+            </div>
+          </div>
+
+          <div id="ar-batch-change-wrap">
+            ${buildPaymentChangeBoxHtml("arbatch", "ar-batch-amount", "ar-batch-account", initialTotal, 0)}
+          </div>
+
+          <div style="margin-top:12px; background:var(--bg-card); padding:12px; border-radius:12px; border:1.5px dashed var(--border-color);">
+            <div style="font-size:12.5px; font-weight:900; margin-bottom:6px;">
+              <i class="fas fa-camera"></i> Comprobante Fotográfico Único (Billete grande / Capture Pago Móvil)
+            </div>
+            <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">
+              Se adjunta una sola vez y queda vinculado automáticamente como soporte en cada asiento y en cada factura pagada.
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <label class="btn btn--primary btn--sm" style="cursor:pointer; background:#0284c7;">
+                <i class="fas fa-camera"></i> Tomar Foto
+                <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleArBatchPhotoUpload(event)" />
+              </label>
+              <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(56,189,248,0.5); color:#38bdf8;">
+                <i class="fas fa-images"></i> Galería / Capture
+                <input type="file" accept="image/*" style="display:none;" onchange="handleArBatchPhotoUpload(event)" />
+              </label>
+              <button type="button" id="ar-batch-photo-clear-btn" class="btn btn--ghost btn--xs hidden" style="color:#ef4444;" onclick="clearArBatchPhoto()">
+                <i class="fas fa-trash-alt"></i> Quitar foto
+              </button>
+            </div>
+            <div id="ar-batch-photo-preview" style="margin-top:8px;"></div>
+          </div>
+        </div>
+
+        <div id="ar-batch-multi-mode-wrap" class="hidden" style="margin-top:10px;">
+          <div class="form-field" style="margin-bottom:10px;">
+            <label>Descripción / Nota adicional para los asientos (Opcional)</label>
+            <input
+              type="text"
+              id="ar-batch-note-multi"
+              placeholder="Ej: Pago combinado en USD efectivo + Pago Móvil"
+              oninput="refreshArBatchModalState({ skipPaymentChangeSync: true })"
+            />
+          </div>
+          <div id="ar-batch-multi-pay-container"></div>
+        </div>
+
+        <div id="ar-batch-entries-preview" class="ar-batch-entries-preview"></div>
+      </div>
+    `,
+    footer: `
+      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+      <button type="button" class="btn btn--success btn--lg" onclick="confirmCollectClientBatch()">
+        <i class="fas fa-check-double"></i> Confirmar Cobro y Generar Asientos
+      </button>
+    `
+  });
+
+  const changeWrap = document.getElementById("ar-batch-change-wrap");
+  if (changeWrap) {
+    const syncChangePreview = () => {
+      setTimeout(() => refreshArBatchModalState({ skipPaymentChangeSync: true }), 0);
+    };
+    changeWrap.addEventListener("input", syncChangePreview);
+    changeWrap.addEventListener("change", syncChangePreview);
+  }
+
+  refreshArBatchModalState();
+}
+
+function toggleArBatchOrderItem(orderId, checked) {
+  const row = (tempArBatchState.orders || []).find((x) => x.id_orden === orderId);
+  if (!row) return;
+  row.selected = Boolean(checked);
+  const rowEl = document.getElementById(`ar-batch-row-${orderId}`);
+  if (rowEl) {
+    rowEl.classList.toggle("is-selected", row.selected);
+    rowEl.classList.toggle("is-unselected", !row.selected);
+  }
+  const selectedOrders = getArBatchSelectedOrders();
+  const newSum = Number(
+    selectedOrders.reduce((acc, o) => acc + Math.max(0, Number(o.saldo_pendiente) || 0), 0).toFixed(2)
+  );
+  const amtEl = document.getElementById("ar-batch-amount");
+  if (amtEl) {
+    amtEl.max = newSum.toFixed(2);
+    amtEl.value = newSum > 0 ? newSum.toFixed(2) : "0.00";
+  }
+  refreshArBatchModalState();
+}
+
+function setAllArBatchOrdersSelected(selectAll) {
+  (tempArBatchState.orders || []).forEach((item) => {
+    item.selected = Boolean(selectAll);
+    const chk = document.getElementById(`ar-batch-chk-${item.id_orden}`);
+    if (chk) chk.checked = item.selected;
+    const rowEl = document.getElementById(`ar-batch-row-${item.id_orden}`);
+    if (rowEl) {
+      rowEl.classList.toggle("is-selected", item.selected);
+      rowEl.classList.toggle("is-unselected", !item.selected);
+    }
+  });
+  const selectedOrders = getArBatchSelectedOrders();
+  const newSum = Number(
+    selectedOrders.reduce((acc, o) => acc + Math.max(0, Number(o.saldo_pendiente) || 0), 0).toFixed(2)
+  );
+  const amtEl = document.getElementById("ar-batch-amount");
+  if (amtEl) {
+    amtEl.max = newSum.toFixed(2);
+    amtEl.value = newSum > 0 ? newSum.toFixed(2) : "0.00";
+  }
+  refreshArBatchModalState();
+}
+
+function toggleArBatchSplitMode(enableSplit) {
+  tempArBatchState.splitMode = Boolean(enableSplit);
+  const singleWrap = document.getElementById("ar-batch-single-mode-wrap");
+  const singleAccField = document.getElementById("ar-batch-single-account-field");
+  const multiWrap = document.getElementById("ar-batch-multi-mode-wrap");
+  const toggleBtn = document.getElementById("ar-batch-split-toggle-btn");
+
+  if (singleWrap) singleWrap.classList.toggle("hidden", tempArBatchState.splitMode);
+  if (singleAccField) singleAccField.classList.toggle("hidden", tempArBatchState.splitMode);
+  if (multiWrap) multiWrap.classList.toggle("hidden", !tempArBatchState.splitMode);
+
+  if (toggleBtn) {
+    if (tempArBatchState.splitMode) {
+      toggleBtn.innerHTML = `<i class="fas fa-arrow-left"></i> Usar 1 sola cuenta (o billete grande con vuelto)`;
+      toggleBtn.setAttribute("onclick", "toggleArBatchSplitMode(false)");
+    } else {
+      toggleBtn.innerHTML = `<i class="fas fa-code-branch"></i> Dividir en 2 cuentas (USD + Bs)`;
+      toggleBtn.setAttribute("onclick", "toggleArBatchSplitMode(true)");
+    }
+  }
+
+  if (tempArBatchState.splitMode) {
+    const chk = document.getElementById("arbatch-has-change-chk");
+    if (chk && chk.checked) {
+      chk.checked = false;
+      togglePaymentChangeBox("arbatch", "ar-batch-amount", "ar-batch-account", 0);
+    }
+    const amtEl = document.getElementById("ar-batch-amount");
+    const accEl = document.getElementById("ar-batch-account");
+    const currentAmt = Math.max(0, Number(amtEl ? amtEl.value : 0) || 0);
+    const defaultAcc = (accEl && accEl.value) || "efectivo";
+    initMultiPaymentState({
+      containerId: "ar-batch-multi-pay-container",
+      context: "ar_batch",
+      totalTarget: currentAmt,
+      tasaBcv: getActiveWorkshopRate(),
+      defaultAccount: defaultAcc,
+      requirePhoto: false
+    });
+    if (tempArBatchState.photo && tempMultiPayState.rows && tempMultiPayState.rows[0]) {
+      tempMultiPayState.rows[0].comprobante_foto = tempArBatchState.photo;
+    }
+    addMultiPaymentRow();
+  }
+
+  refreshArBatchModalState();
+}
+
+async function handleArBatchPhotoUpload(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  let previewUrl = "";
+  let drivePayload = "";
+  if (typeof compressImageFastLocal === "function") {
+    const local = await compressImageFastLocal(file, 960, 180000);
+    if (local && local.driveDataUrl) {
+      previewUrl = local.getFallback();
+      drivePayload = local.driveDataUrl;
+    }
+  }
+  if (!previewUrl) {
+    previewUrl = await compressImageForSheets(file, 700, 34000, false);
+    drivePayload = previewUrl;
+  }
+  if (!previewUrl) return;
+  tempArBatchState.photo = previewUrl;
+  const prev = document.getElementById("ar-batch-photo-preview");
+  if (prev) {
+    prev.innerHTML = `<img src="${previewUrl}" style="max-height:84px; border-radius:8px; border:1.5px solid var(--renacer-gold); cursor:zoom-in;" onclick="openPhotoLightbox('${String(previewUrl).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Comprobante de Cobro Agrupado')" />`;
+  }
+  const clrBtn = document.getElementById("ar-batch-photo-clear-btn");
+  if (clrBtn) clrBtn.classList.remove("hidden");
+  showToast("Foto de comprobante cargada para todo el lote.");
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    const localRef = previewUrl;
+    uploadImageDataUrlToDrive(drivePayload, "cobro_agrupado_cxc", 15000, {
+      orderFolder: "General_Finanzas_y_Vouchers",
+      category: "cobranza"
+    })
+      .then((driveUrl) => {
+        if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
+          if (tempArBatchState && tempArBatchState.photo === localRef) {
+            tempArBatchState.photo = driveUrl;
+          }
+          replacePhotoDataUrlEverywhere(localRef, driveUrl);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function clearArBatchPhoto() {
+  tempArBatchState.photo = "";
+  const prev = document.getElementById("ar-batch-photo-preview");
+  if (prev) prev.innerHTML = "";
+  const clrBtn = document.getElementById("ar-batch-photo-clear-btn");
+  if (clrBtn) clrBtn.classList.add("hidden");
+}
+
+function refreshArBatchModalState(options = {}) {
+  const opts = options || {};
+  const tasaBcv = getActiveWorkshopRate();
+  const allLive = getArBatchAllLiveOrders();
+  const selectedOrders = getArBatchSelectedOrders();
+  const amtEl = document.getElementById("ar-batch-amount");
+  const rawInputAmt = Math.max(0, Number(amtEl ? amtEl.value : 0) || 0);
+
+  const { allocations, totalAllocated, selectedSum, remainingTotal } = computeArBatchAllocations(selectedOrders, rawInputAmt);
+  const allocMap = new Map(allocations.map((a) => [a.order.id_orden, a]));
+
+  const countEl = document.getElementById("ar-batch-selected-count");
+  if (countEl) {
+    countEl.textContent = `${selectedOrders.length} de ${allLive.length} facturas seleccionadas`;
+  }
+  const hdrTotalEl = document.getElementById("ar-batch-header-total");
+  if (hdrTotalEl) {
+    hdrTotalEl.textContent = `$${selectedSum.toFixed(2)}`;
+    hdrTotalEl.style.color = selectedSum > 0 ? "#dc2626" : "#22c55e";
+  }
+  const hdrBsEl = document.getElementById("ar-batch-header-bs");
+  if (hdrBsEl) {
+    hdrBsEl.textContent = `≈ Bs. ${(selectedSum * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+
+  allLive.forEach(({ item, order }) => {
+    const pillHost = document.getElementById(`ar-batch-alloc-${order.id_orden}`);
+    if (!pillHost) return;
+    if (!item.selected) {
+      pillHost.innerHTML = `<span class="ar-batch-alloc-pill is-none">No incluida en este cobro</span>`;
+      return;
+    }
+    const alloc = allocMap.get(order.id_orden);
+    if (!alloc) {
+      pillHost.innerHTML = `<span class="ar-batch-alloc-pill is-none">Sin saldo aplicado (monto insuficiente)</span>`;
+    } else if (alloc.newSaldo <= 0.01) {
+      pillHost.innerHTML = `<span class="ar-batch-alloc-pill is-full"><i class="fas fa-check-circle"></i> Aplicará +$${alloc.applyAmt.toFixed(2)} → Solvente ($0.00)</span>`;
+    } else {
+      pillHost.innerHTML = `<span class="ar-batch-alloc-pill is-partial"><i class="fas fa-adjust"></i> Aplicará +$${alloc.applyAmt.toFixed(2)} → Queda $${alloc.newSaldo.toFixed(2)}</span>`;
+    }
+  });
+
+  const livePrevEl = document.getElementById("ar-batch-live-preview");
+  if (livePrevEl) {
+    if (!selectedOrders.length) {
+      livePrevEl.style.color = "#ef4444";
+      livePrevEl.textContent = "Selecciona al menos 1 factura arriba.";
+    } else if (rawInputAmt > selectedSum + 0.01) {
+      livePrevEl.style.color = "#ef4444";
+      livePrevEl.textContent = `El monto ($${rawInputAmt.toFixed(2)}) excede el total seleccionado ($${selectedSum.toFixed(2)}). Si recibiste un billete mayor, usa la casilla de vuelto abajo.`;
+    } else {
+      const bsStr = (totalAllocated * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      livePrevEl.style.color = remainingTotal > 0.01 ? "#f59e0b" : "#22c55e";
+      livePrevEl.textContent = `≈ Bs. ${bsStr} · Quedará Resto combinado: $${remainingTotal.toFixed(2)}`;
+    }
+  }
+
+  if (tempArBatchState.splitMode) {
+    if (typeof updateMultiPaymentTarget === "function") {
+      updateMultiPaymentTarget(totalAllocated);
+    }
+  } else if (!opts.skipPaymentChangeSync && typeof updatePaymentChangePreview === "function") {
+    updatePaymentChangePreview("arbatch", "ar-batch-amount", "ar-batch-account", 0);
+  }
+
+  const entriesEl = document.getElementById("ar-batch-entries-preview");
+  if (entriesEl) {
+    if (!allocations.length) {
+      entriesEl.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); text-align:center;">Selecciona al menos una factura y un monto mayor a $0.00 para previsualizar los asientos del Libro Diario.</div>`;
+      return;
+    }
+
+    const accEl = document.getElementById("ar-batch-account");
+    const recAccId = (accEl && accEl.value) || "efectivo";
+    const recAccObj = findBankAccountById(recAccId);
+    const recAccLabel = recAccObj ? recAccObj.nombre : recAccId;
+
+    let changeSummarySuffix = "";
+    let extraChangeRowHtml = "";
+    if (!tempArBatchState.splitMode) {
+      const chk = document.getElementById("arbatch-has-change-chk");
+      if (chk && chk.checked) {
+        const recAmt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("arbatch-received-amount"))) || 0);
+        const vueltoAmt = Number((recAmt - totalAllocated).toFixed(2));
+        if (vueltoAmt > 0.009) {
+          const chgAccId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("arbatch-change-account")) || recAccId;
+          const chgAccObj = findBankAccountById(chgAccId);
+          const chgAccLabel = chgAccObj ? chgAccObj.nombre : chgAccId;
+          if (chgAccId !== recAccId) {
+            changeSummarySuffix = `Recibido $${recAmt.toFixed(2)} (Vuelto $${vueltoAmt.toFixed(2)} desde ${chgAccLabel})`;
+            extraChangeRowHtml = `
+              <div class="ar-batch-entry-row" style="border-color:rgba(2,132,199,0.4);">
+                <div style="min-width:0; flex:1;">
+                  <div style="font-weight:800; color:#0284c7;"><i class="fas fa-right-left"></i> Cuadre Automático de Vuelto (Transferencia)</div>
+                  <div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(chgAccLabel)} → ${escapeHtml(recAccLabel)} · Vuelto de billete $${recAmt.toFixed(2)}</div>
+                </div>
+                <div style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#0284c7; white-space:nowrap;">$${vueltoAmt.toFixed(2)}</div>
+              </div>
+            `;
+          } else {
+            changeSummarySuffix = `Recibido $${recAmt.toFixed(2)}, Vuelto $${vueltoAmt.toFixed(2)} en ${chgAccLabel}`;
+          }
+        }
+      }
+    }
+
+    const noteVal = tempArBatchState.splitMode
+      ? (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-batch-note-multi")) || "").trim()
+      : (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-batch-note")) || "").trim();
+
+    const rowsHtml = allocations
+      .map((a, idx) => {
+        const conceptPreview = buildArBatchEntryConcept({
+          order: a.order,
+          clientName: tempArBatchState.clientName,
+          orderIndex: idx,
+          ordersCount: allocations.length,
+          totalBatchAmount: totalAllocated,
+          orderPartIdx: 1,
+          orderPartsTotal: 1,
+          paymentLabel: recAccLabel,
+          customNote: noteVal,
+          changeSummarySuffix
+        });
+        return `
+          <div class="ar-batch-entry-row">
+            <div style="min-width:0; flex:1;">
+              <div style="font-weight:800; color:var(--text-main); line-height:1.3;">${escapeHtml(conceptPreview)}</div>
+              <div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">
+                Vínculo directo: <strong>Troquel #${escapeHtml(a.order.codigo_troquel)}</strong> · ${tempArBatchState.splitMode ? "Según distribución de cuentas arriba" : escapeHtml(recAccLabel)}
+              </div>
+            </div>
+            <div style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a; white-space:nowrap;">+$${a.applyAmt.toFixed(2)}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    entriesEl.innerHTML = `
+      <div style="font-size:11px; font-weight:900; text-transform:uppercase; color:var(--gold-readable, var(--renacer-gold)); margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+        <span><i class="fas fa-book"></i> Vista previa en Libro Diario (${allocations.length} asientos vinculados por separado)</span>
+        <span style="color:#16a34a;">Total Ingreso Operativo: +$${totalAllocated.toFixed(2)}</span>
+      </div>
+      ${rowsHtml}
+      ${extraChangeRowHtml}
+    `;
+  }
+}
+
+function confirmCollectClientBatch() {
+  if (isDoubleActionGuard("ar_collect_batch", 2000)) return;
+  const selectedOrders = getArBatchSelectedOrders();
+  if (!selectedOrders.length) {
+    showToast("Selecciona al menos 1 factura pendiente para cobrar.", "error");
+    return;
+  }
+
+  const amtEl = document.getElementById("ar-batch-amount");
+  const rawAmount = Math.max(0, Number(amtEl ? amtEl.value : 0) || 0);
+  if (rawAmount <= 0) {
+    showToast("Ingresa un monto válido mayor a cero.", "error");
+    return;
+  }
+
+  const { allocations, totalAllocated, selectedSum } = computeArBatchAllocations(selectedOrders, rawAmount);
+  if (rawAmount > selectedSum + 0.01) {
+    showToast(
+      `El monto a aplicar ($${rawAmount.toFixed(2)}) excede el saldo seleccionado ($${selectedSum.toFixed(2)}). Si recibiste un billete mayor, activa la casilla de vuelto.`,
+      "error"
+    );
+    return;
+  }
+  if (!allocations.length || totalAllocated <= 0) {
+    showToast("No hay montos pendientes válidos para aplicar.", "error");
+    return;
+  }
+
+  const accounts = getConfiguredBankAccounts();
+  const fallbackAccId = (accounts[0] && accounts[0].id) || "efectivo";
+  let paymentsList = [];
+  let customNote = "";
+  let changeInfo = null;
+
+  if (tempArBatchState.splitMode) {
+    const check = validateAndCollectMultiPayments(totalAllocated, { requirePhoto: false });
+    if (!check.ok) {
+      showToast(check.error, "error");
+      return;
+    }
+    if (Math.abs(check.totalPaid - totalAllocated) > 0.009) {
+      showToast(
+        `La suma de las cuentas ($${check.totalPaid.toFixed(2)}) debe coincidir exactamente con el total a cobrar ($${totalAllocated.toFixed(2)}).`,
+        "error"
+      );
+      return;
+    }
+    paymentsList = check.payments;
+    customNote = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-batch-note-multi")) || "").trim();
+  } else {
+    const cuenta = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-batch-account")) || fallbackAccId;
+    const accObj = findBankAccountById(cuenta);
+    const cuentaLabel = accObj ? accObj.nombre : cuenta;
+    const refVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-batch-ref")) || "").trim();
+    customNote = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ar-batch-note")) || "").trim();
+
+    const chk = document.getElementById("arbatch-has-change-chk");
+    if (chk && chk.checked) {
+      const receivedAmt = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("arbatch-received-amount"))) || 0);
+      const vueltoAmt = Number((receivedAmt - totalAllocated).toFixed(2));
+      if (vueltoAmt <= 0.009) {
+        showToast(
+          `Si marcaste vuelto, el monto recibido ($${receivedAmt.toFixed(2)}) debe ser mayor al cobro ($${totalAllocated.toFixed(2)}).`,
+          "error"
+        );
+        return;
+      }
+      const changeAccount = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("arbatch-change-account")) || cuenta;
+      const chgAccObj = findBankAccountById(changeAccount);
+      const chgAccLabel = chgAccObj ? chgAccObj.nombre : changeAccount;
+      changeInfo = {
+        receivedAmt,
+        vueltoAmt,
+        receiveAccount: cuenta,
+        receiveAccLabel: cuentaLabel,
+        changeAccount,
+        changeAccLabel: chgAccLabel,
+        crossAccount: changeAccount !== cuenta,
+        changePhoto: tempPaymentChangePhotos.arbatch || ""
+      };
+    }
+
+    paymentsList = [
+      {
+        cuenta,
+        cuenta_label: cuentaLabel,
+        moneda: accObj ? accObj.moneda : "USD",
+        metodo: suggestMethodForBankAccount(cuenta),
+        monto: totalAllocated,
+        referencia: refVal,
+        comprobante_foto: tempArBatchState.photo || ""
+      }
+    ];
+  }
+
+  const planItems = distributePaymentsAcrossOrderAllocations(allocations, paymentsList);
+  if (!planItems.length) {
+    showToast("No se pudieron distribuir los asientos del cobro.", "error");
+    return;
+  }
+
+  const now = new Date();
+  const nowTs = Date.now();
+  const todayIso = getLocalIsoDate(now);
+  const nowStr = getLocalIsoDateTime(now);
+  const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const tasaBcv = getActiveWorkshopRate();
+  const actorName = currentUser ? currentUser.nombre : "Sistema";
+  const actorId = (currentUser && currentUser.id_usuario) || "USR-SYS";
+  const actorRol = (currentUser && currentUser.rol_label) || "Gerencia";
+
+  let changeSummarySuffix = "";
+  let changeBitacoraNote = "";
+  if (changeInfo) {
+    if (changeInfo.crossAccount) {
+      changeSummarySuffix = `Recibido $${changeInfo.receivedAmt.toFixed(2)} (Vuelto $${changeInfo.vueltoAmt.toFixed(2)} desde ${changeInfo.changeAccLabel})`;
+      changeBitacoraNote = ` Recibido $${changeInfo.receivedAmt.toFixed(2)} en ${changeInfo.receiveAccLabel} · Vuelto $${changeInfo.vueltoAmt.toFixed(2)} desde ${changeInfo.changeAccLabel} (transferencia de cuadre automática).`;
+    } else {
+      changeSummarySuffix = `Recibido $${changeInfo.receivedAmt.toFixed(2)}, Vuelto $${changeInfo.vueltoAmt.toFixed(2)} en ${changeInfo.changeAccLabel}`;
+      changeBitacoraNote = ` Recibido $${changeInfo.receivedAmt.toFixed(2)}, vuelto $${changeInfo.vueltoAmt.toFixed(2)} entregado en ${changeInfo.changeAccLabel}.`;
+    }
+  }
+
+  const createdMovs = [];
+  planItems.forEach((item, idx) => {
+    const movTs = nowTs + idx;
+    const movId = "MOV-" + movTs;
+    const p = item.payment;
+    const conceptText = buildArBatchEntryConcept({
+      order: item.order,
+      clientName: tempArBatchState.clientName,
+      orderIndex: item.orderIndex,
+      ordersCount: allocations.length,
+      totalBatchAmount: totalAllocated,
+      orderPartIdx: item.orderPartIdx,
+      orderPartsTotal: item.orderPartsTotal,
+      paymentLabel: p.cuenta_label,
+      customNote,
+      changeSummarySuffix
+    });
+
+    const movObj = {
+      id_mov: movId,
+      fecha: todayIso,
+      hora: timeStr,
+      updated_at: movTs,
+      tipo: "ingreso",
+      categoria: "Cobro de Cuenta por Cobrar (Resto)",
+      concepto: conceptText,
+      monto: item.monto,
+      metodo: p.metodo,
+      cuenta: p.cuenta,
+      referencia: p.referencia || "",
+      comprobante_foto: p.comprobante_foto || "",
+      orden_id: item.order.id_orden,
+      codigo_troquel: String(item.order.codigo_troquel || "-"),
+      registrado_por: actorName
+    };
+
+    if (changeInfo && !changeInfo.crossAccount && changeInfo.changePhoto) {
+      if (!movObj.comprobante_foto) {
+        movObj.comprobante_foto = changeInfo.changePhoto;
+      } else {
+        movObj.comprobante_foto_2 = changeInfo.changePhoto;
+        movObj.comprobantes_fotos = [movObj.comprobante_foto, changeInfo.changePhoto];
+      }
+    }
+
+    createdMovs.push(movObj);
+    item.createdMovId = movId;
+    item.createdConcept = conceptText;
+  });
+
+  if (!Array.isArray(db.finanzas_movimientos)) db.finanzas_movimientos = [];
+  // Insertar en orden inverso para que al mostrar más recientes primero queden 1/N, 2/N... en orden natural
+  for (let i = createdMovs.length - 1; i >= 0; i--) {
+    db.finanzas_movimientos.unshift(createdMovs[i]);
+  }
+
+  // Si hubo vuelto desde otra cuenta, crear UN solo par balanceado de Transferencia (nunca duplicado por factura)
+  if (changeInfo && changeInfo.crossAccount) {
+    const pairId = "TRF-VUELTO-" + nowTs;
+    const troqLabel = allocations.map((a) => `#${a.order.codigo_troquel}`).join(", ");
+    const trfConcept = `Transferencia: ${changeInfo.changeAccLabel} → ${changeInfo.receiveAccLabel} · Vuelto ${troqLabel} ($${changeInfo.vueltoAmt.toFixed(2)} de $${changeInfo.receivedAmt.toFixed(2)})`;
+    db.finanzas_movimientos.unshift(
+      {
+        id_mov: "MOV-" + (nowTs + 101) + "-VO",
+        fecha: todayIso,
+        hora: timeStr,
+        updated_at: nowTs + 101,
+        tipo: "egreso",
+        categoria: "Transferencia entre Cuentas",
+        concepto: trfConcept,
+        monto: changeInfo.vueltoAmt,
+        metodo: suggestMethodForBankAccount(changeInfo.changeAccount),
+        cuenta: changeInfo.changeAccount,
+        comprobante_foto: changeInfo.changePhoto || "",
+        orden_id: "-",
+        codigo_troquel: "-",
+        es_transferencia: true,
+        transfer_group_id: pairId,
+        registrado_por: actorName
+      },
+      {
+        id_mov: "MOV-" + (nowTs + 102) + "-VI",
+        fecha: todayIso,
+        hora: timeStr,
+        updated_at: nowTs + 102,
+        tipo: "ingreso",
+        categoria: "Transferencia entre Cuentas",
+        concepto: trfConcept,
+        monto: changeInfo.vueltoAmt,
+        metodo: suggestMethodForBankAccount(changeInfo.receiveAccount),
+        cuenta: changeInfo.receiveAccount,
+        comprobante_foto: changeInfo.changePhoto || "",
+        orden_id: "-",
+        codigo_troquel: "-",
+        es_transferencia: true,
+        transfer_group_id: pairId,
+        registrado_por: actorName
+      }
+    );
+  }
+
+  // Actualizar cada orden individualmente con su abono exacto, soporte en galería y bitácora propia
+  const receiptItems = [];
+  allocations.forEach((alloc, idx) => {
+    const ord = alloc.order;
+    const ordItems = planItems.filter((it) => it.order.id_orden === ord.id_orden);
+    const primaryPay = ordItems[0] ? ordItems[0].payment : paymentsList[0];
+    const ordTs = Math.max(nowTs + idx, (Number(ord.updated_at) || 0) + 1, (Number(ord.fin_updated_at) || 0) + 1);
+
+    ord.monto_abonado = Number((Number(ord.monto_abonado || 0) + alloc.applyAmt).toFixed(2));
+    ord.saldo_pendiente = computeOrderPendingBalance(ord);
+    ord.cuenta_pago = primaryPay.cuenta;
+    ord.metodo_pago = primaryPay.metodo;
+    ord.fin_updated_at = ordTs;
+    ord.updated_at = ordTs;
+    if (ord.saldo_pendiente <= 0.01) {
+      ord.saldo_pendiente = 0;
+      ord.tipo_condicion_pago = "pago_total";
+    } else if (ord.tipo_condicion_pago === "pendiente_definir") {
+      ord.tipo_condicion_pago = "abono";
+    }
+
+    if (ord.estado_actual === "diagnostico_presupuesto" || ord.estado_actual === "recepcion") {
+      ord.estado_actual = "esperando_aprobacion_abono";
+      ord.stage_updated_at = ordTs;
+    }
+
+    let firstPhotoForBitacora = "";
+    ordItems.forEach((it) => {
+      if (it.payment.comprobante_foto) {
+        if (!firstPhotoForBitacora) firstPhotoForBitacora = it.payment.comprobante_foto;
+        appendOrderPaymentReceipt(ord, {
+          foto: it.payment.comprobante_foto,
+          monto: it.monto,
+          cuenta: it.payment.cuenta_label,
+          metodo: it.payment.metodo,
+          fecha: nowStr,
+          concepto: it.createdConcept,
+          mov_id: it.createdMovId
+        });
+      }
+    });
+
+    const accountsLabelForOrder = ordItems.map((it) => `${it.payment.cuenta_label}: $${it.monto.toFixed(2)}`).join(" + ");
+    db.bitacora.push({
+      id_mensaje: "MSG-" + (nowTs + idx) + "-" + Math.random().toString(36).slice(2, 5),
+      orden_id: ord.id_orden,
+      codigo_troquel: ord.codigo_troquel,
+      autor_id: actorId,
+      autor_nombre: actorName,
+      autor_rol: actorRol,
+      tipo_evento: "cobro_resto",
+      mensaje: `Cobro agrupado recibido por $${alloc.applyAmt.toFixed(2)} (${accountsLabelForOrder}) en lote de $${totalAllocated.toFixed(2)}.${changeBitacoraNote} Nuevo Resto Pendiente: $${ord.saldo_pendiente.toFixed(2)}.`,
+      foto_adjunta_url: firstPhotoForBitacora,
+      fecha_hora: nowStr
+    });
+
+    const desc = getArBatchOrderDescriptor(ord);
+    receiptItems.push({
+      id_orden: ord.id_orden,
+      codigo_troquel: ord.codigo_troquel,
+      descripcion: desc.label,
+      facturado: Number(ord.monto_total) || 0,
+      aplicado: alloc.applyAmt,
+      nuevoSaldo: ord.saldo_pendiente
+    });
+  });
+
+  const batchId = "LOTE-" + nowTs;
+  const batchSummary = {
+    batchId,
+    fecha: todayIso,
+    hora: timeStr,
+    fechaHora: nowStr,
+    tasaBcv,
+    actorName,
+    clientId: tempArBatchState.clientId,
+    clientName: tempArBatchState.clientName,
+    clientDoc: tempArBatchState.clientDoc,
+    clientPhone: tempArBatchState.clientPhone,
+    totalPaid: totalAllocated,
+    payments: paymentsList.map((p) => ({
+      cuenta_label: p.cuenta_label,
+      monto: p.monto,
+      referencia: p.referencia || ""
+    })),
+    customNote,
+    changeInfo,
+    items: receiptItems
+  };
+  arBatchReceiptsRegistry[batchId] = batchSummary;
+
+  const troqSummary = receiptItems.map((r) => "#" + r.codigo_troquel).join(", ");
+  tempPaymentChangePhotos.arbatch = "";
+  tempArBatchState = { clientId: "", clientName: "", clientDoc: "", clientPhone: "", orders: [], photo: "", splitMode: false };
+
+  saveDatabase(`Cobro agrupado ${troqSummary} (${batchSummary.clientName})`);
+  closeModal();
+  renderApp();
+
+  const toastMsg = changeInfo && changeInfo.crossAccount
+    ? `Cobro agrupado $${totalAllocated.toFixed(2)} (${receiptItems.length} facturas: ${troqSummary}) + cuadre automático de vuelto ($${changeInfo.vueltoAmt.toFixed(2)}).`
+    : `Cobro agrupado $${totalAllocated.toFixed(2)} registrado en ${receiptItems.length} asientos separados (${troqSummary}).`;
+  showToast(toastMsg);
+
+  if (typeof Swal !== "undefined" && Swal && typeof Swal.getPopup === "function") {
+    const itemsListHtml = receiptItems
+      .map(
+        (it) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:8px; background:rgba(148,163,184,0.1); margin-top:5px; font-size:12px; text-align:left;">
+            <div>
+              <strong>Troquel #${escapeHtml(it.codigo_troquel)}</strong> · ${escapeHtml(it.descripcion)}
+              <div style="font-size:10.5px; opacity:0.8;">${it.nuevoSaldo <= 0.01 ? "Solvente ($0.00)" : `Resto: $${it.nuevoSaldo.toFixed(2)}`}</div>
+            </div>
+            <strong style="color:#16a34a; font-family:'JetBrains Mono',monospace; white-space:nowrap;">+$${it.aplicado.toFixed(2)}</strong>
+          </div>
+        `
+      )
+      .join("");
+    const hasPhone = Boolean(formatWhatsAppPhone(batchSummary.clientPhone));
+
+    Swal.fire({
+      icon: "success",
+      title: `Cobro Agrupado Registrado ($${totalAllocated.toFixed(2)})`,
+      html: `
+        <div style="font-size:12.5px; margin-bottom:8px;">
+          Se generaron <strong>${createdMovs.length} asiento(s) por separado</strong> en el Libro Diario vinculados a <strong>${escapeHtml(batchSummary.clientName)}</strong>:
+        </div>
+        ${itemsListHtml}
+        ${changeInfo ? `<div style="margin-top:8px; padding:6px 10px; border-radius:8px; background:rgba(2,132,199,0.12); font-size:11.5px; font-weight:700; color:#0284c7;">Recibido $${changeInfo.receivedAmt.toFixed(2)} · Vuelto $${changeInfo.vueltoAmt.toFixed(2)} (${escapeHtml(changeInfo.changeAccLabel)})</div>` : ""}
+        <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:14px;">
+          <button type="button" class="btn btn--gold btn--sm" onclick="printBatchCollectionReceipt('${batchId}')">
+            <i class="fas fa-print"></i> Imprimir Recibo (Membrete)
+          </button>
+          ${hasPhone ? `<button type="button" class="btn btn--success btn--sm" onclick="sendBatchCollectionWhatsApp('${batchId}')"><i class="fab fa-whatsapp"></i> Enviar Comprobante WhatsApp</button>` : ""}
+        </div>
+      `,
+      confirmButtonText: "Listo",
+      confirmButtonColor: "#182254"
+    });
+  }
+}
+
+function printBatchCollectionReceipt(batchId) {
+  const data = arBatchReceiptsRegistry[batchId];
+  if (!data) {
+    showToast("Resumen de cobro no disponible.", "warning");
+    return;
+  }
+  const docCfg = (db.config && db.config.doc_template) || {};
+  const rawCompanyName = String(docCfg.razon_social || "").trim();
+  const companyName = (!rawCompanyName || rawCompanyName.toUpperCase() === "RECTIFICADORA RENACER C.A.")
+    ? "RECTIFICADORA RENACER"
+    : rawCompanyName;
+  const companySub = docCfg.subtitulo || "Especialistas en Rectificación de Motores, Cámaras, Cigüeñales y Bloques · Maracaibo, Zulia";
+  const companyRif = docCfg.rif ? ` · RIF: ${escapeHtml(docCfg.rif)}` : "";
+  const companyAddr = docCfg.direccion_fiscal || "Maracaibo, Edo. Zulia";
+  const companyPhone = docCfg.telefono_contacto || "+58 424-6999635";
+
+  const printWindow = window.open("", "_blank", "width=760,height=860");
+  if (!printWindow) {
+    showToast("Permita las ventanas emergentes para imprimir el recibo.", "error");
+    return;
+  }
+
+  const rowsHtml = data.items
+    .map(
+      (it, idx) => `
+      <tr>
+        <td style="border:1px solid #cbd5e1; padding:6px 8px; text-align:center;">${idx + 1}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 8px; font-weight:800; white-space:nowrap;">#${escapeHtml(it.codigo_troquel)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 8px;">${escapeHtml(it.descripcion)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 8px; text-align:right; font-family:monospace;">$${it.facturado.toFixed(2)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 8px; text-align:right; font-family:monospace; font-weight:800; color:#15803d;">+$${it.aplicado.toFixed(2)}</td>
+        <td style="border:1px solid #cbd5e1; padding:6px 8px; text-align:right; font-family:monospace; font-weight:800; color:${it.nuevoSaldo > 0.01 ? "#b91c1c" : "#15803d"};">${it.nuevoSaldo <= 0.01 ? "$0.00 (Solvente)" : "$" + it.nuevoSaldo.toFixed(2)}</td>
+      </tr>
+    `
+    )
+    .join("");
+
+  const paymentsHtml = data.payments
+    .map(
+      (p) =>
+        `<li><strong>${escapeHtml(p.cuenta_label)}:</strong> $${Number(p.monto || 0).toFixed(2)}${p.referencia ? ` (Ref: ${escapeHtml(p.referencia)})` : ""}</li>`
+    )
+    .join("");
+
+  const totalBs = (Number(data.totalPaid || 0) * (Number(data.tasaBcv) || 45.8)).toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+
+  printWindow.document.write(`
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="UTF-8" />
+      <title>Comprobante Cobro Agrupado ${escapeHtml(data.batchId)} - ${escapeHtml(data.clientName)}</title>
+      <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; color:#0f172a; margin:24px; font-size:13px; line-height:1.45; }
+        .head { border-bottom:2px solid #0f1638; padding-bottom:12px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; }
+        .title { font-size:21px; font-weight:900; color:#0f1638; }
+        .quote { font-size:11px; font-style:italic; color:#b45309; font-weight:700; }
+        .badge { text-align:right; background:#f8fafc; border:2px solid #cbd5e1; border-radius:8px; padding:8px 14px; }
+        .box { background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; margin-bottom:14px; }
+        table { width:100%; border-collapse:collapse; margin-bottom:14px; }
+        th { background:#0f1638; color:#fff; padding:7px 8px; font-size:11px; text-transform:uppercase; text-align:left; }
+        .totals { width:340px; margin-left:auto; border:1.5px solid #0f1638; border-radius:8px; padding:10px 14px; background:#f8fafc; }
+        .sigs { display:flex; justify-content:space-between; gap:40px; margin-top:46px; text-align:center; }
+        .sig { flex:1; border-top:1px solid #475569; padding-top:5px; font-size:11.5px; font-weight:700; }
+        @media print { .no-print { display:none !important; } body { margin:10px; } }
+      </style>
+    </head>
+    <body>
+      <div class="head">
+        <div>
+          <div class="title">${escapeHtml(companyName)}</div>
+          <div class="quote">"Aunque tu principio haya sido pequeño, tu postrer estado será muy grande." (Job 8:7)</div>
+          <div style="font-size:11px; color:#475569; margin-top:2px;">${escapeHtml(companySub)}${companyRif}</div>
+          <div style="font-size:11px; color:#475569;">${escapeHtml(companyAddr)} · Tel: ${escapeHtml(companyPhone)}</div>
+        </div>
+        <div class="badge">
+          <div style="font-size:10.5px; color:#64748b; font-weight:800;">COMPROBANTE DE COBRO AGRUPADO</div>
+          <div style="font-size:17px; font-weight:900; color:#0f1638; font-family:monospace;">${escapeHtml(data.batchId)}</div>
+          <div style="font-size:11px; color:#0284c7; font-weight:700;">${formatDateHuman(data.fecha, false)} · ${escapeHtml(data.hora)}</div>
+        </div>
+      </div>
+
+      <div class="box">
+        <div><strong>Cliente / Taller:</strong> ${escapeHtml(data.clientName)}</div>
+        <div><strong>C.I. / RIF:</strong> ${escapeHtml(data.clientDoc || "N/A")} · <strong>Teléfono:</strong> ${escapeHtml(data.clientPhone || "N/A")}</div>
+        <div><strong>Recibido por:</strong> ${escapeHtml(data.actorName)}</div>
+        ${data.customNote ? `<div><strong>Descripción / Nota:</strong> ${escapeHtml(data.customNote)}</div>` : ""}
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th style="width:36px; text-align:center;">#</th>
+            <th>Troquel</th>
+            <th>Descripción de Pieza / Vehículo</th>
+            <th style="text-align:right;">Facturado</th>
+            <th style="text-align:right;">Cobrado Hoy</th>
+            <th style="text-align:right;">Saldo Restante</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap;">
+        <div class="box" style="flex:1; min-width:240px; margin-bottom:0;">
+          <div style="font-size:11px; font-weight:800; color:#0f1638; text-transform:uppercase; margin-bottom:4px;">Detalle de Recepción en Cuentas</div>
+          <ul style="margin:0; padding-left:18px; font-size:12px;">${paymentsHtml}</ul>
+          ${
+            data.changeInfo
+              ? `<div style="margin-top:8px; padding-top:6px; border-top:1px dashed #cbd5e1; font-size:12px; color:#0369a1;">
+                   <strong>Billete / Monto Entregado:</strong> $${data.changeInfo.receivedAmt.toFixed(2)}<br/>
+                   <strong>Vuelto Entregado:</strong> $${data.changeInfo.vueltoAmt.toFixed(2)} (desde ${escapeHtml(data.changeInfo.changeAccLabel)})
+                 </div>`
+              : ""
+          }
+        </div>
+
+        <div class="totals">
+          <div style="display:flex; justify-content:space-between; font-size:15px; font-weight:900; color:#0f1638;">
+            <span>TOTAL APLICADO HOY:</span>
+            <span style="color:#15803d;">$${Number(data.totalPaid || 0).toFixed(2)}</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:11.5px; color:#475569; margin-top:4px;">
+            <span>Equivalente Ref. (BCV € ${Number(data.tasaBcv || 0).toFixed(2)}):</span>
+            <span>Bs. ${totalBs}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="sigs">
+        <div class="sig">Firma del Cliente</div>
+        <div class="sig">Recibido Conforme · ${escapeHtml(companyName)}</div>
+      </div>
+
+      <div class="no-print" style="margin-top:24px; text-align:center;">
+        <button type="button" onclick="window.print()" style="padding:9px 18px; font-weight:800; background:#0f1638; color:#fff; border:none; border-radius:8px; cursor:pointer;">Imprimir / Guardar PDF</button>
+      </div>
+
+      <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 350); };</script>
+    </body>
+    </html>
+  `);
+  printWindow.document.close();
+}
+
+function sendBatchCollectionWhatsApp(batchId) {
+  const data = arBatchReceiptsRegistry[batchId];
+  if (!data) {
+    showToast("Resumen de cobro no disponible.", "warning");
+    return;
+  }
+  const intlPhone = formatWhatsAppPhone(data.clientPhone);
+  if (!intlPhone) {
+    showToast("El cliente no tiene un teléfono válido registrado.", "error");
+    return;
+  }
+  const totalBs = (Number(data.totalPaid || 0) * (Number(data.tasaBcv) || 45.8)).toLocaleString("es-VE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const lines = data.items
+    .map(
+      (it) =>
+        `• *Troquel #${it.codigo_troquel}* (${it.descripcion}) — Aplicado hoy: *+$${it.aplicado.toFixed(2)}* | Resto: *${it.nuevoSaldo <= 0.01 ? "$0.00 (Solvente)" : "$" + it.nuevoSaldo.toFixed(2)}*`
+    )
+    .join("\n");
+  const changeLine = data.changeInfo
+    ? `\n*Recibido:* $${data.changeInfo.receivedAmt.toFixed(2)} | *Vuelto entregado:* $${data.changeInfo.vueltoAmt.toFixed(2)}`
+    : "";
+
+  const msg =
+    `*RECTIFICADORA RENACER (JOB 8:7)*\n` +
+    `*COMPROBANTE DE COBRO RECIBIDO*\n` +
+    `*Cliente:* ${data.clientName}\n` +
+    `━━━━━━━━━━━━━━━━━━━━━━\n` +
+    `${lines}\n` +
+    `━━━━━━━━━━━━━━━━━━━━━━\n` +
+    `*TOTAL RECIBIDO APLICADO: $${Number(data.totalPaid || 0).toFixed(2)}* (≈ Bs. ${totalBs})${changeLine}\n` +
+    `¡Muchas gracias por su pago y confianza!`;
+
+  window.open(buildWhatsAppSendUrl(data.clientPhone, msg), "_blank", "noopener");
 }
 
 function sendClientStatementWhatsApp(clientId) {
@@ -29631,6 +30908,24 @@ function createAndSavePayrollVoucher({
   return voucher;
 }
 
+function getVoucherAmountsBreakdown(voucher) {
+  const v = voucher || {};
+  const sueldoBase = Math.max(0, Number(v.sueldo_base) || 0);
+  const comisiones = Math.max(0, Number(v.total_comisiones) || 0);
+  const adelantos = Math.max(0, Number(v.total_adelantos) || 0);
+  const netoCierre = Math.max(0, Number(v.monto_pagado) || 0);
+  const brutoGenerado = Number((sueldoBase + comisiones).toFixed(2));
+  const totalPagadoReal = Number((netoCierre + adelantos).toFixed(2));
+  return {
+    sueldoBase,
+    comisiones,
+    adelantos,
+    netoCierre,
+    brutoGenerado,
+    totalPagadoReal
+  };
+}
+
 function renderUserVouchersHistorySectionHtml(userId, options = {}) {
   const user = (db.usuarios || []).find((u) => u.id_usuario === userId);
   if (!user) return "";
@@ -29645,6 +30940,7 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
     : (linkedPartnerForVch ? [userId, linkedPartnerForVch.id_usuario] : [userId]);
   const preVoucherTargetId = canUseLinkedPartnerPre ? linkedPartnerForVch.id_usuario : userId;
   const preVoucher = buildLivePreVoucherForUser(preVoucherTargetId);
+  const preVb = getVoucherAmountsBreakdown(preVoucher);
   const savedVouchers = (db.vouchers_nomina || []).filter((v) => voucherScopeIds.includes(v.usuario_id));
 
   const preTroquelesHtml = preVoucher && preVoucher.ordenes_detalle.length
@@ -29656,6 +30952,7 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
   const savedRowsHtml = savedVouchers.length
     ? savedVouchers
         .map((v) => {
+          const vb = getVoucherAmountsBreakdown(v);
           const troquelesHtml = Array.isArray(v.ordenes_detalle) && v.ordenes_detalle.length
             ? v.ordenes_detalle.map((od) => renderClickableTroquelBadge(od.orden_id || od.codigo_troquel, "#")).join(" ")
             : `<span style="font-size:11.5px; color:var(--text-muted);">${v.sueldo_base > 0 ? "Sueldo Base" : "Liquidación"}</span>`;
@@ -29678,7 +30975,8 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
                 <div style="font-size:11px; color:var(--text-muted);">${computedTasksCount} trabajo(s)${v.sueldo_base > 0 ? ` + Base $${Number(v.sueldo_base).toFixed(2)}` : ""}</div>
               </td>
               <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a; font-size:14px;">
-                $${Number(v.monto_pagado || 0).toFixed(2)}
+                <div>$${vb.totalPagadoReal.toFixed(2)}</div>
+                ${vb.adelantos > 0 ? `<div style="font-family:'Inter',sans-serif; font-size:10px; font-weight:700; color:var(--text-muted); margin-top:2px; line-height:1.25;">Vales $${vb.adelantos.toFixed(2)} + Cierre $${vb.netoCierre.toFixed(2)}</div>` : ""}
               </td>
               <td>
                 <span style="font-size:11px; font-weight:800; background:rgba(34,197,94,0.15); color:#22c55e; padding:3px 8px; border-radius:6px;">
@@ -29737,7 +31035,8 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
               <div style="font-size:11px; color:var(--text-muted);">${preVoucher ? preVoucher.total_tareas : 0} trabajo(s) por liquidar${preVoucher && preVoucher.sueldo_base > 0 ? ` + Base $${preVoucher.sueldo_base.toFixed(2)}` : ""}</div>
             </td>
             <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:var(--renacer-gold); font-size:14px;">
-              $${preVoucher ? preVoucher.monto_pagado.toFixed(2) : "0.00"}
+              <div>$${preVoucher ? (preVb.adelantos > 0 ? preVb.brutoGenerado : preVb.netoCierre).toFixed(2) : "0.00"}</div>
+              ${preVoucher && preVb.adelantos > 0 ? `<div style="font-family:'Inter',sans-serif; font-size:10px; font-weight:700; color:var(--text-muted); margin-top:2px; line-height:1.25;">Vales -$${preVb.adelantos.toFixed(2)} · Resta $${preVb.netoCierre.toFixed(2)}</div>` : ""}
             </td>
             <td>
               <span style="font-size:11px; font-weight:800; background:rgba(245,196,0,0.15); color:var(--renacer-gold); padding:3px 8px; border-radius:6px;">
@@ -29773,6 +31072,10 @@ function openWorkerVouchersHistoryModal(userId) {
   const canDeliver = canManage || (currentUser && currentUser.rol === "recepcion");
   const preVoucherUserId = linkedPartner ? linkedPartner.id_usuario : userId;
   const preVoucher = buildLivePreVoucherForUser(preVoucherUserId);
+  const preVb = getVoucherAmountsBreakdown(preVoucher);
+  const preBtnAmountText = preVoucher && preVb.adelantos > 0
+    ? `Gen. $${preVb.brutoGenerado.toFixed(2)} · Resta $${preVb.netoCierre.toFixed(2)}`
+    : `$${preVoucher ? preVb.netoCierre.toFixed(2) : "0.00"}`;
 
   openModal({
     title: `Vouchers de Nómina y Liquidaciones — ${user.nombre}`,
@@ -29786,7 +31089,7 @@ function openWorkerVouchersHistoryModal(userId) {
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn--gold btn--sm" onclick="openLivePreVoucherModal('${preVoucherUserId}')">
-            <i class="fas fa-receipt"></i> Abrir Pre-Voucher Semanal ($${preVoucher ? preVoucher.monto_pagado.toFixed(2) : "0.00"})
+            <i class="fas fa-receipt"></i> Abrir Pre-Voucher Semanal (${preBtnAmountText})
           </button>
         </div>
       </div>
@@ -29828,9 +31131,11 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
 
   __lastViewedVoucherObj = voucher;
   const isPre = Boolean(voucher.es_prevoucher);
+  const vb = getVoucherAmountsBreakdown(voucher);
   const canDelete = Boolean(!isPre && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
   const tasaBcv = Number(voucher.tasa_bcv || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
-  const totalBs = Number(voucher.monto_pagado || 0) * tasaBcv;
+  const heroUsd = isPre ? vb.netoCierre : vb.totalPagadoReal;
+  const totalBs = heroUsd * tasaBcv;
   const linkedMov = voucher.movimiento_id
     ? (db.finanzas_movimientos || []).find((m) => m.id_mov === voucher.movimiento_id)
     : null;
@@ -29972,12 +31277,14 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
           <span style="display:inline-block; background:${isPre ? "rgba(245,196,0,0.2)" : "#16a34a"}; color:${isPre ? "var(--renacer-gold)" : "#fff"}; font-size:11px; font-weight:900; padding:4px 10px; border-radius:8px; margin-bottom:4px;">
             ${isPre ? "⏳ PRE-VOUCHER EN CURSO" : "✅ LIQUIDADO Y PAGADO"}
           </span>
+          ${!isPre && vb.adelantos > 0 ? `<div style="font-size:10px; font-weight:900; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.3px;">Total Pagado Semana (Vales + Cierre)</div>` : (isPre && vb.adelantos > 0 ? `<div style="font-size:10px; font-weight:900; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.3px;">Neto Pendiente por Liquidar</div>` : "")}
           <div style="font-family:'JetBrains Mono',monospace; font-size:24px; font-weight:900; color:#22c55e;">
-            $${Number(voucher.monto_pagado || 0).toFixed(2)}
+            $${heroUsd.toFixed(2)}
           </div>
           <div style="font-size:11.5px; color:#38bdf8; font-weight:800;">
             ≈ Bs. ${totalBs.toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (BCV ${tasaBcv.toFixed(2)})
           </div>
+          ${vb.adelantos > 0 ? `<div style="font-size:11px; font-weight:800; color:#f59e0b; margin-top:3px;">${isPre ? `Generado: $${vb.brutoGenerado.toFixed(2)} · Vales: -$${vb.adelantos.toFixed(2)}` : `Vales/Adelantos: $${vb.adelantos.toFixed(2)} · Cierre: $${vb.netoCierre.toFixed(2)}`}</div>` : ""}
         </div>
       </div>
 
@@ -30042,13 +31349,24 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
         <div class="form-section-box" style="margin-bottom:0;">
           <div class="form-section-title"><i class="fas fa-calculator"></i> Resumen de Liquidación</div>
           <div style="display:flex; flex-direction:column; gap:6px; font-size:12.5px;">
-            ${Number(voucher.sueldo_base) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${Number(voucher.sueldo_base).toFixed(2)}</strong></div>` : ""}
-            <div style="display:flex; justify-content:space-between;"><span>Comisiones / Destajo (${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)} trab.):</span><strong style="color:#22c55e;">+$${Number(voucher.total_comisiones || 0).toFixed(2)}</strong></div>
-            ${Number(voucher.total_adelantos) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Adelantos Descontados:</span><strong style="color:#ef4444;">-$${Number(voucher.total_adelantos).toFixed(2)}</strong></div>` : ""}
-            <div style="border-top:1px solid var(--border-subtle); padding-top:6px; margin-top:2px; display:flex; justify-content:space-between; font-size:14px; font-weight:900;">
-              <span>TOTAL ${isPre ? "A LIQUIDAR" : "PAGADO"}:</span>
-              <span style="color:#22c55e; font-family:'JetBrains Mono',monospace;">$${Number(voucher.monto_pagado || 0).toFixed(2)}</span>
-            </div>
+            ${vb.sueldoBase > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${vb.sueldoBase.toFixed(2)}</strong></div>` : ""}
+            <div style="display:flex; justify-content:space-between;"><span>Comisiones / Destajo (${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)} trab.):</span><strong style="color:#22c55e;">+$${vb.comisiones.toFixed(2)}</strong></div>
+            ${!isPre && vb.adelantos > 0 ? `
+              <div style="border-top:1px solid var(--border-subtle); padding-top:6px; margin-top:2px; display:flex; justify-content:space-between; font-size:14px; font-weight:900;">
+                <span>TOTAL PAGADO SEMANA:</span>
+                <span style="color:#22c55e; font-family:'JetBrains Mono',monospace;">$${vb.totalPagadoReal.toFixed(2)}</span>
+              </div>
+              <div style="background:rgba(245,158,11,0.08); border:1px dashed rgba(245,158,11,0.4); border-radius:8px; padding:7px 9px; margin-top:2px; display:flex; flex-direction:column; gap:4px; font-size:12px;">
+                <div style="display:flex; justify-content:space-between;"><span>• Entregado en Vales / Adelantos:</span><strong style="color:#f59e0b; font-family:'JetBrains Mono',monospace;">$${vb.adelantos.toFixed(2)}</strong></div>
+                <div style="display:flex; justify-content:space-between;"><span>• Pagado al Cierre de Liquidación:</span><strong style="color:#16a34a; font-family:'JetBrains Mono',monospace;">$${vb.netoCierre.toFixed(2)}</strong></div>
+              </div>
+            ` : `
+              ${vb.adelantos > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Adelantos / Vales Descontados:</span><strong style="color:#ef4444;">-$${vb.adelantos.toFixed(2)}</strong></div>` : ""}
+              <div style="border-top:1px solid var(--border-subtle); padding-top:6px; margin-top:2px; display:flex; justify-content:space-between; font-size:14px; font-weight:900;">
+                <span>TOTAL ${isPre ? "NETO A LIQUIDAR" : "PAGADO"}:</span>
+                <span style="color:#22c55e; font-family:'JetBrains Mono',monospace;">$${vb.netoCierre.toFixed(2)}</span>
+              </div>
+            `}
           </div>
         </div>
         ${!isPre ? paymentSupportHtml : ""}
@@ -30085,8 +31403,10 @@ function printPayrollVoucherDocument(voucherObj) {
     showToast("Permite las ventanas emergentes para imprimir o guardar el voucher en PDF.", "warning");
     return;
   }
+  const vb = getVoucherAmountsBreakdown(v);
   const tasaBcv = Number(v.tasa_bcv || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
-  const totalBs = Number(v.monto_pagado || 0) * tasaBcv;
+  const totalBs = vb.netoCierre * tasaBcv;
+  const totalRealBs = vb.totalPagadoReal * tasaBcv;
   const ordenes = Array.isArray(v.ordenes_detalle) ? v.ordenes_detalle : [];
 
   const rowsHtml = ordenes.length
@@ -30172,13 +31492,28 @@ function printPayrollVoucherDocument(voucherObj) {
         `;
       })()}
       <div class="tot">
-        ${Number(v.sueldo_base) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${Number(v.sueldo_base).toFixed(2)}</strong></div>` : ""}
-        <div style="display:flex; justify-content:space-between;"><span>Total Destajo / Comisiones:</span><strong>+$${Number(v.total_comisiones || 0).toFixed(2)}</strong></div>
-        ${Number(v.total_adelantos) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Adelantos Descontados:</span><strong>-$${Number(v.total_adelantos).toFixed(2)}</strong></div>` : ""}
-        <div style="display:flex; justify-content:space-between; font-size:16px; font-weight:900; border-top:1.5px solid #cbd5e1; margin-top:6px; padding-top:6px;">
-          <span>TOTAL NETO ${v.es_prevoucher ? "A LIQUIDAR" : "PAGADO"}:</span>
-          <span style="color:#16a34a;">$${Number(v.monto_pagado || 0).toFixed(2)} (Bs. ${totalBs.toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>
-        </div>
+        ${vb.sueldoBase > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${vb.sueldoBase.toFixed(2)}</strong></div>` : ""}
+        <div style="display:flex; justify-content:space-between;"><span>Total Destajo / Comisiones:</span><strong>+$${vb.comisiones.toFixed(2)}</strong></div>
+        ${!v.es_prevoucher && vb.adelantos > 0 ? `
+          <div style="display:flex; justify-content:space-between; font-size:16px; font-weight:900; border-top:1.5px solid #cbd5e1; margin-top:6px; padding-top:6px;">
+            <span>TOTAL PAGADO SEMANA (VALES + CIERRE):</span>
+            <span style="color:#16a34a;">$${vb.totalPagadoReal.toFixed(2)} (Bs. ${totalRealBs.toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:12.5px; margin-top:5px; color:#b45309;">
+            <span>• Entregado previamente en Vales / Adelantos:</span>
+            <strong>$${vb.adelantos.toFixed(2)}</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:13px; margin-top:3px; color:#0f172a;">
+            <span>• Neto Pagado al Cierre de Liquidación:</span>
+            <strong>$${vb.netoCierre.toFixed(2)} (Bs. ${totalBs.toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})</strong>
+          </div>
+        ` : `
+          ${vb.adelantos > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Adelantos Descontados:</span><strong>-$${vb.adelantos.toFixed(2)}</strong></div>` : ""}
+          <div style="display:flex; justify-content:space-between; font-size:16px; font-weight:900; border-top:1.5px solid #cbd5e1; margin-top:6px; padding-top:6px;">
+            <span>TOTAL NETO ${v.es_prevoucher ? "A LIQUIDAR" : "PAGADO"}:</span>
+            <span style="color:#16a34a;">$${vb.netoCierre.toFixed(2)} (Bs. ${totalBs.toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>
+          </div>
+        `}
         ${
           !v.es_prevoucher && Array.isArray(v.pagos_detalle) && v.pagos_detalle.length > 1
             ? `<div style="margin-top:8px; border-top:1px dashed #cbd5e1; padding-top:6px; font-size:11.5px;">
@@ -30212,13 +31547,14 @@ function deletePayrollVoucher(voucherId, reopenUserId = "") {
     return;
   }
 
+  const delVb = getVoucherAmountsBreakdown(voucher);
   Swal.fire({
     title: `¿Eliminar voucher ${voucher.id_voucher}?`,
     html: `
       <div style="text-align:left; font-size:13px;">
         <p style="margin-bottom:10px;">
           Trabajador: <strong>${escapeHtml(voucher.nombre_usuario)}</strong><br/>
-          Monto: <strong>$${Number(voucher.monto_pagado || 0).toFixed(2)}</strong> · Fecha: ${formatDateHuman(voucher.fecha_liquidacion, false)}
+          Total Pagado: <strong>$${delVb.totalPagadoReal.toFixed(2)}</strong>${delVb.adelantos > 0 ? ` <span style="font-size:11.5px; color:#64748b;">(Vales $${delVb.adelantos.toFixed(2)} + Cierre $${delVb.netoCierre.toFixed(2)})</span>` : ""} · Fecha: ${formatDateHuman(voucher.fecha_liquidacion, false)}
         </p>
         <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); padding:10px; border-radius:10px; font-size:12px;">
           <input type="checkbox" id="swal-del-voucher-revert" style="margin-top:2px; width:16px; height:16px;" />
@@ -30235,7 +31571,7 @@ function deletePayrollVoucher(voucherId, reopenUserId = "") {
   }).then((res) => {
     if (!res.isConfirmed) return;
     const shouldRevert = Boolean(res.value);
-    archiveToRecycleBin("voucher", voucher.id_voucher, `Voucher ${voucher.id_voucher} · ${voucher.nombre_usuario} ($${Number(voucher.monto_pagado || 0).toFixed(2)})`, voucher, shouldRevert ? "Voucher eliminado con reversión" : "Voucher eliminado");
+    archiveToRecycleBin("voucher", voucher.id_voucher, `Voucher ${voucher.id_voucher} · ${voucher.nombre_usuario} ($${delVb.totalPagadoReal.toFixed(2)})`, voucher, shouldRevert ? "Voucher eliminado con reversión" : "Voucher eliminado");
     db.vouchers_nomina = (db.vouchers_nomina || []).filter((v) => v.id_voucher !== voucherId);
 
     if (shouldRevert) {
@@ -30318,6 +31654,10 @@ function renderWorkerEarningsScreen() {
         </div>
         ${activeAdvances > 0 ? `
           <div style="text-align:right;">
+            <span style="font-size:11px; color:#38bdf8; font-weight:800; display:block;">GENERADO (BRUTO)</span>
+            <strong style="font-family:'JetBrains Mono',monospace; font-size:20px; color:#38bdf8;">$${totalEarnedPending.toFixed(2)}</strong>
+          </div>
+          <div style="text-align:right;">
             <span style="font-size:11px; color:#f59e0b; font-weight:800; display:block;">VALES / ADELANTOS</span>
             <strong style="font-family:'JetBrains Mono',monospace; font-size:20px; color:#f59e0b;">-$${activeAdvances.toFixed(2)}</strong>
           </div>
@@ -30383,7 +31723,7 @@ function renderWorkerEarningsScreen() {
                         <tr>
                           <td>
                             ${renderClickableTroquelBadge(ord ? ord.id_orden : s.orden_id, "TROQUEL #")}
-                            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${ord ? `${escapeHtml(ord.datos_motor.marca)} ${escapeHtml(ord.datos_motor.modelo)}` : ""}</div>
+                            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${ord && ord.datos_motor ? `${escapeHtml(ord.datos_motor.marca || "")} ${escapeHtml(ord.datos_motor.modelo || "")}` : ""}</div>
                           </td>
                           <td>${escapeHtml(formatSubtaskDisplayLabel(s))}</td>
                           <td>${formatDateHuman(s.fecha_terminado || (ord && ord.fecha_ingreso), false)}</td>
@@ -36755,7 +38095,14 @@ function recalcBsToUsd(prefix, targetAmountInputId, autoApply = true, showFeedba
 
   if (autoApply && usdVal > 0 && targetAmountInputId) {
     const targetEl = document.getElementById(targetAmountInputId);
-    if (targetEl) targetEl.value = usdVal.toFixed(2);
+    if (targetEl) {
+      targetEl.value = usdVal.toFixed(2);
+      try {
+        if (typeof Event === "function" && typeof targetEl.dispatchEvent === "function") {
+          targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } catch (e) {}
+    }
   }
   if (showFeedback && usdVal > 0) {
     showToast(`Monto $${usdVal.toFixed(2)} aplicado (Bs. ${bsTotal.toFixed(2)} ÷ ${rateRaw.toFixed(2)}).`, "success");
@@ -37663,8 +39010,12 @@ function openClientHistoryModal(clientId) {
 
   const clientMovs = db.finanzas_movimientos.filter(
     (m) =>
-      clientOrderIds.has(m.orden_id) ||
-      String(m.concepto || "").toLowerCase().includes((client.nombre_completo || "").toLowerCase())
+      m &&
+      String(m.tipo || "").toLowerCase() === "ingreso" &&
+      !isTransferMovement(m) &&
+      !isInitialBalanceMovement(m) &&
+      (clientOrderIds.has(m.orden_id) ||
+        String(m.concepto || "").toLowerCase().includes((client.nombre_completo || "").toLowerCase()))
   );
 
   const totalBilled = clientOrders.reduce((acc, o) => acc + (Number(o.monto_total) || 0), 0);
@@ -37749,7 +39100,7 @@ function openClientHistoryModal(clientId) {
                   <span>
                     <strong>Troquel #${escapeHtml(order.codigo_troquel)}</strong>: Caja suma <strong>$${lSum.sum.toFixed(2)}</strong> (${lSum.count} pagos) · Ficha muestra <strong>$${Number(order.monto_abonado || 0).toFixed(2)}</strong> abonado.${lSum.sum > Number(order.monto_total || 0) + 0.01 ? " <em>(Hay un pago excedente/duplicado en Libro Diario)</em>" : ""}
                   </span>
-                  <button type="button" class="btn btn--gold btn--xs" onclick="syncOrderBalanceWithLedgerAndSave('${order.id_orden}'); openClientPaymentHistoryModal('${client.id_cliente}');">
+                  <button type="button" class="btn btn--gold btn--xs" onclick="syncOrderBalanceWithLedgerAndSave('${order.id_orden}'); openClientHistoryModal('${client.id_cliente}');">
                     <i class="fas fa-sync"></i> Conciliar Troquel #${escapeHtml(order.codigo_troquel)}
                   </button>
                 </div>
@@ -42464,7 +43815,13 @@ function buildExecutiveReportsModel() {
     const vouchersPeriod = (db.vouchers_nomina || []).filter(
       (v) => scopeIds.includes(v.usuario_id) && isDateInReportRange(v.fecha_liquidacion)
     );
-    const pagadoVouchers = vouchersPeriod.reduce((a, v) => a + (Number(v.monto_pagado) || 0), 0);
+    const pagadoVouchersCierre = Number(
+      vouchersPeriod.reduce((a, v) => a + (Number(v.monto_pagado) || 0), 0).toFixed(2)
+    );
+    const adelantosEnVouchers = Number(
+      vouchersPeriod.reduce((a, v) => a + Math.max(0, Number(v.total_adelantos) || 0), 0).toFixed(2)
+    );
+    const pagadoVouchers = Number((pagadoVouchersCierre + adelantosEnVouchers).toFixed(2));
 
     const advsPeriod = periodMovs.filter((m) => {
       if (!scopeIds.includes(String(m.usuario_id || ""))) return false;
@@ -42503,6 +43860,8 @@ function buildExecutiveReportsModel() {
       trabajosCount: doneInPeriod.length,
       devengadoSubs,
       adelantosPeriodo,
+      pagadoVouchersCierre,
+      adelantosEnVouchers,
       pagadoVouchers,
       netoPendiente,
       minutosPeriodo,
@@ -42844,9 +44203,9 @@ function renderReportsCenterScreen() {
             <strong style="color:#d97706;"><i class="fas fa-link-slash"></i> ${ip.unlinkedSubsReport.length} destajo(s) sin vínculo Lista A→B en este período</strong>
             (total $${ip.unlinkedSubsReport.reduce((a, x) => a + x.costo, 0).toFixed(2)}): vincula tus servicios en <strong>Catálogo Lista A → Lista B</strong> para que crucen automáticamente al 100%.
           </div>
-          <button type="button" class="btn btn--warning btn--xs" onclick="navigateTab('catalog')">
+          ${!isJavierRestrictedUser(currentUser) ? `<button type="button" class="btn btn--warning btn--xs" onclick="navigateTab('catalog_mgr')">
             <i class="fas fa-sliders"></i> Ir a Catálogo Lista A→B
-          </button>
+          </button>` : ""}
         </div>` : ""}
       `;
     } else {
@@ -43286,7 +44645,7 @@ function renderReportsCenterScreen() {
         <div class="kpi-card">
           <span class="kpi-label">Pagado en Vouchers</span>
           <div class="kpi-value" style="color:#16a34a;">$${sumPaid.toFixed(2)}</div>
-          <span class="kpi-sub">Liquidaciones ya cerradas</span>
+          <span class="kpi-sub">Total liquidado (vales + cierre)</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Pendiente Neto Actual</span>
@@ -43320,7 +44679,10 @@ function renderReportsCenterScreen() {
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace;">${formatMinutes(r.minutosPeriodo)}</td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:800;">$${r.devengadoSubs.toFixed(2)}</td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#dc2626;">${r.adelantosPeriodo > 0 ? `-$${r.adelantosPeriodo.toFixed(2)}` : "$0.00"}</td>
-                <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#16a34a;">$${r.pagadoVouchers.toFixed(2)}</td>
+                <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#16a34a;">
+                  <div>$${r.pagadoVouchers.toFixed(2)}</div>
+                  ${r.adelantosEnVouchers > 0 ? `<div style="font-family:'Inter',sans-serif; font-size:10px; color:var(--text-muted); font-weight:700;">Vales $${r.adelantosEnVouchers.toFixed(2)} + Cierre $${r.pagadoVouchersCierre.toFixed(2)}</div>` : ""}
+                </td>
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:900; color:var(--gold-readable);">$${r.netoPendiente.toFixed(2)}</td>
                 <td style="text-align:center; font-family:'JetBrains Mono',monospace; font-size:12px;">
                   <span style="color:#16a34a; font-weight:900;">${r.attCounts.P}P</span> ·
@@ -43356,8 +44718,8 @@ function renderReportsCenterScreen() {
             <button type="button" class="btn btn--gold btn--sm" onclick="printActiveExecutiveReport()">
               <i class="fas fa-print"></i> Imprimir / Guardar PDF
             </button>
-            <button type="button" class="btn btn--success btn--sm" onclick="exportActiveExecutiveReportCsv()">
-              <i class="fas fa-file-excel"></i> Exportar Excel / CSV
+            <button type="button" class="btn btn--success btn--sm" onclick="exportActiveExecutiveReportExcel()">
+              <i class="fas fa-file-excel"></i> Exportar Excel (.xlsx)
             </button>
           </div>
         </div>
@@ -43473,174 +44835,1473 @@ function printActiveExecutiveReport() {
   win.document.close();
 }
 
-function exportActiveExecutiveReportCsv() {
-  const m = buildExecutiveReportsModel();
-  let rows = [];
-  let filename = `Renacer_${activeReportTab}_${getLocalIsoDate()}.csv`;
+function getOrderDeliveryExportStatus(orderOrState) {
+  const rawState = typeof orderOrState === "string"
+    ? orderOrState
+    : (orderOrState && orderOrState.estado_actual ? orderOrState.estado_actual : "");
+  const est = String(rawState || "").toLowerCase().trim();
+  if (est === "anulado") {
+    return { entregado: "Anulado", estatus: "Anulado", isDelivered: false, isReady: false, isVoid: true };
+  }
+  if (est === "archivado" || est === "archivada") {
+    return { entregado: "Sí", estatus: "Entregado / Archivado", isDelivered: true, isReady: false, isVoid: false };
+  }
+  if (est === "entrega" || est === "entregado" || est === "entregada") {
+    return { entregado: "No", estatus: "6. En Entrega (Listo p/ Retirar)", isDelivered: false, isReady: true, isVoid: false };
+  }
+  return {
+    entregado: "No",
+    estatus: formatStageName(rawState),
+    isDelivered: false,
+    isReady: false,
+    isVoid: false
+  };
+}
+
+/* ============================================================================
+   MOTOR NATIVO DE EXPORTACIÓN EXCEL (.XLSX OOXML CON ESTILOS, FÓRMULAS Y FILTROS)
+   Cero dependencias externas · Compatible 100% con Excel, LibreOffice y Google Sheets
+   ============================================================================ */
+let __renacerCrc32Table = null;
+function getRenacerCrc32Table() {
+  if (__renacerCrc32Table) return __renacerCrc32Table;
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  __renacerCrc32Table = table;
+  return table;
+}
+
+function computeRenacerCrc32(bytes) {
+  const table = getRenacerCrc32Table();
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = table[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function encodeUtf8Bytes(str) {
+  const text = String(str === null || str === undefined ? "" : str);
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(text);
+  }
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    let code = text.charCodeAt(i);
+    if (code < 0x80) {
+      out.push(code);
+    } else if (code < 0x800) {
+      out.push(0xC0 | (code >> 6), 0x80 | (code & 0x3F));
+    } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      const next = text.charCodeAt(++i);
+      const cp = ((code - 0xD800) << 10) + (next - 0xDC00) + 0x10000;
+      out.push(
+        0xF0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3F),
+        0x80 | ((cp >> 6) & 0x3F),
+        0x80 | (cp & 0x3F)
+      );
+    } else {
+      out.push(0xE0 | (code >> 12), 0x80 | ((code >> 6) & 0x3F), 0x80 | (code & 0x3F));
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function buildUncompressedZipUint8Array(files) {
+  const now = new Date();
+  const dosYear = Math.max(0, Math.min(127, now.getFullYear() - 1980));
+  const dosDate = (dosYear << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  files.forEach((f) => {
+    const nameBytes = encodeUtf8Bytes(f.name);
+    const dataBytes = f.data instanceof Uint8Array ? f.data : encodeUtf8Bytes(f.data);
+    const crc = computeRenacerCrc32(dataBytes);
+    const size = dataBytes.length;
+
+    const localHdr = new Uint8Array(30 + nameBytes.length);
+    const ldv = new DataView(localHdr.buffer);
+    ldv.setUint32(0, 0x04034B50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(6, 0x0800, true);
+    ldv.setUint16(8, 0, true);
+    ldv.setUint16(10, dosTime, true);
+    ldv.setUint16(12, dosDate, true);
+    ldv.setUint32(14, crc, true);
+    ldv.setUint32(18, size, true);
+    ldv.setUint32(22, size, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    ldv.setUint16(28, 0, true);
+    localHdr.set(nameBytes, 30);
+
+    localParts.push(localHdr, dataBytes);
+
+    const centralHdr = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(centralHdr.buffer);
+    cdv.setUint32(0, 0x02014B50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(8, 0x0800, true);
+    cdv.setUint16(10, 0, true);
+    cdv.setUint16(12, dosTime, true);
+    cdv.setUint16(14, dosDate, true);
+    cdv.setUint32(16, crc, true);
+    cdv.setUint32(20, size, true);
+    cdv.setUint32(24, size, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint16(30, 0, true);
+    cdv.setUint16(32, 0, true);
+    cdv.setUint16(34, 0, true);
+    cdv.setUint16(36, 0, true);
+    cdv.setUint32(38, 0, true);
+    cdv.setUint32(42, offset, true);
+    centralHdr.set(nameBytes, 46);
+
+    centralParts.push(centralHdr);
+    offset += localHdr.length + dataBytes.length;
+  });
+
+  const centralSize = centralParts.reduce((a, b) => a + b.length, 0);
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054B50, true);
+  edv.setUint16(4, 0, true);
+  edv.setUint16(6, 0, true);
+  edv.setUint16(8, files.length, true);
+  edv.setUint16(10, files.length, true);
+  edv.setUint32(12, centralSize, true);
+  edv.setUint32(16, offset, true);
+  edv.setUint16(20, 0, true);
+
+  const totalLen = offset + centralSize + eocd.length;
+  const result = new Uint8Array(totalLen);
+  let pos = 0;
+  localParts.forEach((p) => {
+    result.set(p, pos);
+    pos += p.length;
+  });
+  centralParts.forEach((p) => {
+    result.set(p, pos);
+    pos += p.length;
+  });
+  result.set(eocd, pos);
+  return result;
+}
+
+function xlsxEscapeXml(val) {
+  return String(val === null || val === undefined ? "" : val)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function xlsxColLetter(colIndexZeroBased) {
+  let n = colIndexZeroBased + 1;
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function xlsxSanitizeSheetName(rawName, usedSet) {
+  let clean = String(rawName || "Hoja")
+    .replace(/[\[\]:*?/\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) clean = "Hoja";
+  if (clean.length > 31) clean = clean.slice(0, 31).trim();
+  let candidate = clean;
+  let seq = 2;
+  while (usedSet.has(candidate.toLowerCase())) {
+    const suffix = ` (${seq++})`;
+    candidate = clean.slice(0, Math.max(1, 31 - suffix.length)).trim() + suffix;
+  }
+  usedSet.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function isoDateToExcelSerial(isoDate) {
+  const clean = cleanDateISO(isoDate || "", false);
+  if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  const parts = clean.split("-").map(Number);
+  const utcMs = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  if (isNaN(utcMs)) return null;
+  return Math.round(utcMs / 86400000) + 25569;
+}
+
+const XLSX_STYLES = {
+  DEFAULT: 0,
+  TITLE: 1,
+  SUBTITLE: 2,
+  META: 3,
+  SECTION: 4,
+  KPI_LBL: 5,
+  KPI_USD: 6,
+  KPI_USD_GREEN: 7,
+  KPI_USD_RED: 8,
+  KPI_PCT: 9,
+  KPI_INT: 10,
+  KPI_TXT: 11,
+  TH: 12,
+  TH_R: 13,
+  TH_C: 14,
+  TEXT: 15,
+  TEXT_Z: 16,
+  TEXT_B: 17,
+  TEXT_BZ: 18,
+  CENTER: 19,
+  CENTER_Z: 20,
+  DATE: 21,
+  DATE_Z: 22,
+  INT: 23,
+  INT_Z: 24,
+  USD: 25,
+  USD_Z: 26,
+  USD_GREEN: 27,
+  USD_GREEN_Z: 28,
+  USD_RED: 29,
+  USD_RED_Z: 30,
+  USD_AMBER: 31,
+  USD_AMBER_Z: 32,
+  PCT: 33,
+  PCT_Z: 34,
+  BADGE_YES: 35,
+  BADGE_NO: 36,
+  BADGE_READY: 37,
+  BADGE_VOID: 38,
+  TOT_LBL: 39,
+  TOT_INT: 40,
+  TOT_USD: 41,
+  TOT_USD_GREEN: 42,
+  TOT_USD_RED: 43,
+  TOT_USD_AMBER: 44,
+  TOT_PCT: 45,
+  EMPTY_NOTE: 46
+};
+
+function buildRenacerXlsxStylesXml() {
+  const numFmts = [
+    `<numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00;-&quot;$&quot;#,##0.00;&quot;$&quot;0.00"/>`,
+    `<numFmt numFmtId="165" formatCode="0.0%"/>`,
+    `<numFmt numFmtId="166" formatCode="#,##0"/>`,
+    `<numFmt numFmtId="167" formatCode="dd/mm/yyyy"/>`
+  ];
+  const fonts = [
+    `<font><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="10"/><color rgb="FF182254"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="10"/><color rgb="FF15803D"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="10"/><color rgb="FFB91C1C"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="10"/><color rgb="FFB45309"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="10"/><color rgb="FF0369A1"/><name val="Calibri"/></font>`,
+    `<font><sz val="9"/><color rgb="FF475569"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="11"/><color rgb="FF182254"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="11"/><color rgb="FF15803D"/><name val="Calibri"/></font>`,
+    `<font><b/><sz val="11"/><color rgb="FFB91C1C"/><name val="Calibri"/></font>`
+  ];
+  const fills = [
+    `<fill><patternFill patternType="none"/></fill>`,
+    `<fill><patternFill patternType="gray125"/></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FF182254"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFFFFBEB"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFEFF6FF"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/><bgColor indexed="64"/></patternFill></fill>`,
+    `<fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/><bgColor indexed="64"/></patternFill></fill>`
+  ];
+  const borders = [
+    `<border><left/><right/><top/><bottom/><diagonal/></border>`,
+    `<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>`,
+    `<border><left style="thin"><color rgb="FF94A3B8"/></left><right style="thin"><color rgb="FF94A3B8"/></right><top style="medium"><color rgb="FF182254"/></top><bottom style="medium"><color rgb="FF182254"/></bottom><diagonal/></border>`,
+    `<border><left style="thin"><color rgb="FF182254"/></left><right style="thin"><color rgb="FF182254"/></right><top style="thin"><color rgb="FF182254"/></top><bottom style="thin"><color rgb="FF182254"/></bottom><diagonal/></border>`
+  ];
+  const xf = (numFmtId, fontId, fillId, borderId, hAlign, wrapText) => {
+    const attrs = `numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"` +
+      (numFmtId ? ` applyNumberFormat="1"` : "") +
+      (fontId ? ` applyFont="1"` : "") +
+      (fillId ? ` applyFill="1"` : "") +
+      (borderId ? ` applyBorder="1"` : "") +
+      ` applyAlignment="1"`;
+    const al = `<alignment horizontal="${hAlign || "left"}" vertical="center"${wrapText ? ` wrapText="1"` : ""}/>`;
+    return `<xf ${attrs}>${al}</xf>`;
+  };
+  const cellXfs = [
+    /* 0  DEFAULT */       xf(0, 0, 0, 0, "left", false),
+    /* 1  TITLE */         xf(0, 1, 2, 3, "left", true),
+    /* 2  SUBTITLE */      xf(0, 2, 3, 1, "left", true),
+    /* 3  META */          xf(0, 9, 10, 0, "left", true),
+    /* 4  SECTION */       xf(0, 2, 8, 1, "left", true),
+    /* 5  KPI_LBL */       xf(0, 9, 3, 1, "center", true),
+    /* 6  KPI_USD */       xf(164, 10, 10, 1, "center", false),
+    /* 7  KPI_USD_GREEN */ xf(164, 11, 6, 1, "center", false),
+    /* 8  KPI_USD_RED */   xf(164, 12, 9, 1, "center", false),
+    /* 9  KPI_PCT */       xf(165, 10, 10, 1, "center", false),
+    /* 10 KPI_INT */       xf(166, 10, 10, 1, "center", false),
+    /* 11 KPI_TXT */       xf(0, 10, 10, 1, "center", true),
+    /* 12 TH */            xf(0, 3, 2, 3, "left", true),
+    /* 13 TH_R */          xf(0, 3, 2, 3, "right", true),
+    /* 14 TH_C */          xf(0, 3, 2, 3, "center", true),
+    /* 15 TEXT */          xf(0, 0, 10, 1, "left", true),
+    /* 16 TEXT_Z */        xf(0, 0, 4, 1, "left", true),
+    /* 17 TEXT_B */        xf(0, 4, 10, 1, "left", true),
+    /* 18 TEXT_BZ */       xf(0, 4, 4, 1, "left", true),
+    /* 19 CENTER */        xf(0, 0, 10, 1, "center", false),
+    /* 20 CENTER_Z */      xf(0, 0, 4, 1, "center", false),
+    /* 21 DATE */          xf(167, 0, 10, 1, "center", false),
+    /* 22 DATE_Z */        xf(167, 0, 4, 1, "center", false),
+    /* 23 INT */           xf(166, 4, 10, 1, "right", false),
+    /* 24 INT_Z */         xf(166, 4, 4, 1, "right", false),
+    /* 25 USD */           xf(164, 4, 10, 1, "right", false),
+    /* 26 USD_Z */         xf(164, 4, 4, 1, "right", false),
+    /* 27 USD_GREEN */     xf(164, 5, 10, 1, "right", false),
+    /* 28 USD_GREEN_Z */   xf(164, 5, 4, 1, "right", false),
+    /* 29 USD_RED */       xf(164, 6, 10, 1, "right", false),
+    /* 30 USD_RED_Z */     xf(164, 6, 4, 1, "right", false),
+    /* 31 USD_AMBER */     xf(164, 7, 10, 1, "right", false),
+    /* 32 USD_AMBER_Z */   xf(164, 7, 4, 1, "right", false),
+    /* 33 PCT */           xf(165, 4, 10, 1, "right", false),
+    /* 34 PCT_Z */         xf(165, 4, 4, 1, "right", false),
+    /* 35 BADGE_YES */     xf(0, 5, 6, 1, "center", false),
+    /* 36 BADGE_NO */      xf(0, 7, 7, 1, "center", false),
+    /* 37 BADGE_READY */   xf(0, 8, 8, 1, "center", false),
+    /* 38 BADGE_VOID */    xf(0, 6, 9, 1, "center", false),
+    /* 39 TOT_LBL */       xf(0, 4, 5, 2, "left", true),
+    /* 40 TOT_INT */       xf(166, 4, 5, 2, "right", false),
+    /* 41 TOT_USD */       xf(164, 4, 5, 2, "right", false),
+    /* 42 TOT_USD_GREEN */ xf(164, 5, 5, 2, "right", false),
+    /* 43 TOT_USD_RED */   xf(164, 6, 5, 2, "right", false),
+    /* 44 TOT_USD_AMBER */ xf(164, 7, 5, 2, "right", false),
+    /* 45 TOT_PCT */       xf(165, 4, 5, 2, "right", false),
+    /* 46 EMPTY_NOTE */    xf(0, 9, 4, 1, "center", true)
+  ];
+
+  return (
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<numFmts count="${numFmts.length}">${numFmts.join("")}</numFmts>` +
+    `<fonts count="${fonts.length}">${fonts.join("")}</fonts>` +
+    `<fills count="${fills.length}">${fills.join("")}</fills>` +
+    `<borders count="${borders.length}">${borders.join("")}</borders>` +
+    `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+    `<cellXfs count="${cellXfs.length}">${cellXfs.join("")}</cellXfs>` +
+    `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+    `</styleSheet>`
+  );
+}
+
+function buildWorksheetXmlFromSpec(sheet) {
+  const rows = Array.isArray(sheet.rows) ? sheet.rows : [];
+  const merges = Array.isArray(sheet.merges) ? sheet.merges : [];
+  const colWidths = Array.isArray(sheet.colWidths) ? sheet.colWidths.slice() : [];
+  let maxCol = colWidths.length;
+
+  rows.forEach((r) => {
+    const cells = Array.isArray(r.cells) ? r.cells : [];
+    if (cells.length > maxCol) maxCol = cells.length;
+  });
+  if (maxCol < 1) maxCol = 1;
+
+  for (let c = 0; c < maxCol; c++) {
+    if (!colWidths[c]) colWidths[c] = 14;
+  }
+
+  // Ajustar anchos automáticamente según contenido de celdas NO combinadas
+  const mergedStartMap = new Set();
+  merges.forEach((mg) => {
+    for (let r = mg.s.r; r <= mg.e.r; r++) {
+      for (let c = mg.s.c; c <= mg.e.c; c++) {
+        mergedStartMap.add(`${r}:${c}`);
+      }
+    }
+  });
+
+  rows.forEach((r, rIdx) => {
+    const cells = Array.isArray(r.cells) ? r.cells : [];
+    cells.forEach((cell, cIdx) => {
+      if (!cell || mergedStartMap.has(`${rIdx}:${cIdx}`)) return;
+      let txtLen = 0;
+      if (cell.t === "n") {
+        txtLen = cell.s === XLSX_STYLES.DATE || cell.s === XLSX_STYLES.DATE_Z ? 12 : 13;
+      } else if (cell.t === "f") {
+        txtLen = 14;
+      } else if (cell.v !== null && cell.v !== undefined) {
+        const lines = String(cell.v).split(/\r?\n/);
+        txtLen = lines.reduce((mx, ln) => Math.max(mx, ln.length), 0) + 3;
+      }
+      if (txtLen > colWidths[cIdx]) {
+        colWidths[cIdx] = Math.min(44, txtLen);
+      }
+    });
+  });
+
+  const colsXml = colWidths
+    .map((w, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${Math.max(9, Math.min(48, Math.round(w * 10) / 10))}" customWidth="1"/>`)
+    .join("");
+
+  const sheetDataXml = rows
+    .map((r, rIdx) => {
+      const rowNum = rIdx + 1;
+      const htAttr = r.height ? ` ht="${r.height}" customHeight="1"` : "";
+      const cells = Array.isArray(r.cells) ? r.cells : [];
+      const cellsXml = cells
+        .map((cell, cIdx) => {
+          if (!cell) return "";
+          const ref = `${xlsxColLetter(cIdx)}${rowNum}`;
+          const styleAttr = cell.s !== undefined ? ` s="${cell.s}"` : "";
+          if (cell.t === "f" && cell.f) {
+            const cachedVal = isFinite(Number(cell.v)) ? Number(cell.v) : 0;
+            return `<c r="${ref}"${styleAttr}><f>${xlsxEscapeXml(cell.f)}</f><v>${cachedVal}</v></c>`;
+          }
+          if (cell.t === "n") {
+            const num = Number(cell.v);
+            if (!isFinite(num)) {
+              return `<c r="${ref}"${styleAttr} t="inlineStr"><is><t></t></is></c>`;
+            }
+            return `<c r="${ref}"${styleAttr} t="n"><v>${num}</v></c>`;
+          }
+          const rawStr = String(cell.v === null || cell.v === undefined ? "" : cell.v);
+          const preserve = /^\s|\s$|\n/.test(rawStr) ? ` xml:space="preserve"` : "";
+          return `<c r="${ref}"${styleAttr} t="inlineStr"><is><t${preserve}>${xlsxEscapeXml(rawStr)}</t></is></c>`;
+        })
+        .join("");
+      return `<row r="${rowNum}"${htAttr}>${cellsXml}</row>`;
+    })
+    .join("");
+
+  const lastRowNum = Math.max(1, rows.length);
+  const dimRef = `A1:${xlsxColLetter(maxCol - 1)}${lastRowNum}`;
+
+  const freezeY = Number(sheet.freezeRow || 0);
+  const sheetViewXml = freezeY > 0
+    ? `<sheetView workbookViewId="0"><pane ySplit="${freezeY}" topLeftCell="A${freezeY + 1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${freezeY + 1}" sqref="A${freezeY + 1}"/></sheetView>`
+    : `<sheetView workbookViewId="0"/>`;
+
+  const autoFilterXml = sheet.autoFilterRef ? `<autoFilter ref="${sheet.autoFilterRef}"/>` : "";
+  const mergeCellsXml = merges.length
+    ? `<mergeCells count="${merges.length}">${merges
+        .map((mg) => `<mergeCell ref="${xlsxColLetter(mg.s.c)}${mg.s.r + 1}:${xlsxColLetter(mg.e.c)}${mg.e.r + 1}"/>`)
+        .join("")}</mergeCells>`
+    : "";
+
+  return (
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>` +
+    `<dimension ref="${dimRef}"/>` +
+    `<sheetViews>${sheetViewXml}</sheetViews>` +
+    `<sheetFormatPr defaultRowHeight="19"/>` +
+    `<cols>${colsXml}</cols>` +
+    `<sheetData>${sheetDataXml}</sheetData>` +
+    `${autoFilterXml}` +
+    `${mergeCellsXml}` +
+    `<pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>` +
+    `<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0" paperSize="1"/>` +
+    `</worksheet>`
+  );
+}
+
+function buildStyledXlsxUint8Array(sheetsSpec) {
+  const usedNames = new Set();
+  const safeSheets = (Array.isArray(sheetsSpec) && sheetsSpec.length ? sheetsSpec : [{ name: "Informe", rows: [] }]).map(
+    (s, idx) => ({
+      ...s,
+      sheetId: idx + 1,
+      safeName: xlsxSanitizeSheetName(s.name || `Hoja ${idx + 1}`, usedNames)
+    })
+  );
+
+  const contentTypesXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+    `<Default Extension="xml" ContentType="application/xml"/>` +
+    `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+    safeSheets
+      .map(
+        (s) =>
+          `<Override PartName="/xl/worksheets/sheet${s.sheetId}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+      )
+      .join("") +
+    `</Types>`;
+
+  const rootRelsXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+    `</Relationships>`;
+
+  const workbookXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+    `<sheets>` +
+    safeSheets
+      .map((s) => `<sheet name="${xlsxEscapeXml(s.safeName)}" sheetId="${s.sheetId}" r:id="rId${s.sheetId}"/>`)
+      .join("") +
+    `</sheets>` +
+    `</workbook>`;
+
+  const styleRelId = `rId${safeSheets.length + 1}`;
+  const workbookRelsXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    safeSheets
+      .map(
+        (s) =>
+          `<Relationship Id="rId${s.sheetId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${s.sheetId}.xml"/>`
+      )
+      .join("") +
+    `<Relationship Id="${styleRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+    `</Relationships>`;
+
+  const zipFiles = [
+    { name: "[Content_Types].xml", data: contentTypesXml },
+    { name: "_rels/.rels", data: rootRelsXml },
+    { name: "xl/workbook.xml", data: workbookXml },
+    { name: "xl/_rels/workbook.xml.rels", data: workbookRelsXml },
+    { name: "xl/styles.xml", data: buildRenacerXlsxStylesXml() }
+  ];
+
+  safeSheets.forEach((s) => {
+    zipFiles.push({
+      name: `xl/worksheets/sheet${s.sheetId}.xml`,
+      data: buildWorksheetXmlFromSpec(s)
+    });
+  });
+
+  return buildUncompressedZipUint8Array(zipFiles);
+}
+
+function createXlsxSheetBuilder(name, totalCols, initialColWidths) {
+  const rows = [];
+  const merges = [];
+  const cols = Math.max(2, Number(totalCols) || 4);
+  const S = XLSX_STYLES;
+
+  const padCells = (arr, fillStyle) => {
+    const out = arr.slice(0, cols);
+    while (out.length < cols) out.push({ t: "s", v: "", s: fillStyle });
+    return out;
+  };
+
+  const api = {
+    name,
+    cols,
+    rows,
+    merges,
+    colWidths: Array.isArray(initialColWidths) ? initialColWidths.slice() : [],
+    autoFilterRef: "",
+    freezeRow: 0,
+    addBanner(titleText, subtitleText, metaText) {
+      const r0 = rows.length;
+      rows.push({ height: 28, cells: padCells([{ t: "s", v: titleText, s: S.TITLE }], S.TITLE) });
+      merges.push({ s: { r: r0, c: 0 }, e: { r: r0, c: cols - 1 } });
+
+      const r1 = rows.length;
+      rows.push({ height: 21, cells: padCells([{ t: "s", v: subtitleText, s: S.SUBTITLE }], S.SUBTITLE) });
+      merges.push({ s: { r: r1, c: 0 }, e: { r: r1, c: cols - 1 } });
+
+      if (metaText) {
+        const r2 = rows.length;
+        rows.push({ height: 18, cells: padCells([{ t: "s", v: metaText, s: S.META }], S.META) });
+        merges.push({ s: { r: r2, c: 0 }, e: { r: r2, c: cols - 1 } });
+      }
+      rows.push({ height: 8, cells: [] });
+    },
+    addSectionHeading(text) {
+      const r = rows.length;
+      rows.push({ height: 22, cells: padCells([{ t: "s", v: text, s: S.SECTION }], S.SECTION) });
+      merges.push({ s: { r, c: 0 }, e: { r, c: cols - 1 } });
+    },
+    addSpacer(height) {
+      rows.push({ height: height || 10, cells: [] });
+    },
+    addKpiRow(kpis) {
+      const list = Array.isArray(kpis) ? kpis : [];
+      if (!list.length) return;
+      const rLbl = rows.length;
+      const rVal = rLbl + 1;
+      const lblCells = [];
+      const valCells = [];
+      const baseSpan = Math.max(1, Math.floor(cols / list.length));
+      const extraCols = cols >= list.length ? (cols % list.length) : 0;
+      let curCol = 0;
+
+      for (let i = 0; i < list.length && curCol < cols; i++) {
+        const item = list[i];
+        const thisSpan = baseSpan + (i < extraCols ? 1 : 0);
+        const endCol = i === list.length - 1 ? cols - 1 : Math.min(cols - 1, curCol + thisSpan - 1);
+        for (let c = curCol; c <= endCol; c++) {
+          lblCells[c] = { t: "s", v: c === curCol ? item.label : "", s: S.KPI_LBL };
+          valCells[c] = c === curCol
+            ? { t: item.t || "s", v: item.v, s: item.s !== undefined ? item.s : S.KPI_TXT }
+            : { t: "s", v: "", s: item.s !== undefined ? item.s : S.KPI_TXT };
+        }
+        if (endCol > curCol) {
+          merges.push({ s: { r: rLbl, c: curCol }, e: { r: rLbl, c: endCol } });
+          merges.push({ s: { r: rVal, c: curCol }, e: { r: rVal, c: endCol } });
+        }
+        curCol = endCol + 1;
+      }
+      rows.push({ height: 19, cells: padCells(lblCells, S.KPI_LBL) });
+      rows.push({ height: 24, cells: padCells(valCells, S.KPI_TXT) });
+      rows.push({ height: 10, cells: [] });
+    },
+    addHeaderRow(headers, options) {
+      const opts = options || {};
+      const rowIndex = rows.length;
+      const cells = headers.map((h) => {
+        if (typeof h === "string") return { t: "s", v: h, s: S.TH };
+        const st = h.align === "right" ? S.TH_R : (h.align === "center" ? S.TH_C : S.TH);
+        return { t: "s", v: h.label || "", s: st };
+      });
+      rows.push({ height: 25, cells: padCells(cells, S.TH) });
+      if (opts.freeze) {
+        api.freezeRow = rowIndex + 1;
+      }
+      return rowIndex + 1;
+    },
+    addRow(cells, height) {
+      rows.push({ height: height || 20, cells: padCells(cells, S.TEXT) });
+      return rows.length;
+    },
+    addEmptyRow(message) {
+      const r = rows.length;
+      rows.push({ height: 22, cells: padCells([{ t: "s", v: message || "Sin registros en este período.", s: S.EMPTY_NOTE }], S.EMPTY_NOTE) });
+      merges.push({ s: { r, c: 0 }, e: { r, c: cols - 1 } });
+    },
+    setAutoFilter(headerRowNum, lastDataRowNum, lastColIdx) {
+      const endC = lastColIdx !== undefined ? lastColIdx : cols - 1;
+      if (lastDataRowNum >= headerRowNum) {
+        api.autoFilterRef = `A${headerRowNum}:${xlsxColLetter(endC)}${lastDataRowNum}`;
+      }
+    },
+    toSpec() {
+      return {
+        name: api.name,
+        rows: api.rows,
+        merges: api.merges,
+        colWidths: api.colWidths,
+        autoFilterRef: api.autoFilterRef,
+        freezeRow: api.freezeRow
+      };
+    }
+  };
+  return api;
+}
+
+function xlsxDateCell(isoDate, zebra) {
+  const S = XLSX_STYLES;
+  const serial = isoDateToExcelSerial(isoDate);
+  if (serial !== null) {
+    return { t: "n", v: serial, s: zebra ? S.DATE_Z : S.DATE };
+  }
+  return { t: "s", v: "—", s: zebra ? S.CENTER_Z : S.CENTER };
+}
+
+function xlsxDeliveryBadgeCell(statusInfo) {
+  const S = XLSX_STYLES;
+  if (statusInfo.isVoid) return { t: "s", v: statusInfo.entregado, s: S.BADGE_VOID };
+  if (statusInfo.isDelivered) return { t: "s", v: statusInfo.entregado, s: S.BADGE_YES };
+  if (statusInfo.isReady) return { t: "s", v: statusInfo.entregado, s: S.BADGE_READY };
+  return { t: "s", v: statusInfo.entregado, s: S.BADGE_NO };
+}
+
+function buildExecutiveReportExcelWorkbookData(m) {
+  const S = XLSX_STYLES;
+  const todayIso = getLocalIsoDate();
+  const emittedStr = new Date().toLocaleString("es-VE");
+  const rateLabel = `${isManualWorkshopRateActive() ? "Tasa Taller (Manual)" : "Tasa BCV €"}: Bs. ${m.tasaBcv.toFixed(2)}`;
+  const sheets = [];
+  let filename = `Renacer_${activeReportTab}_${todayIso}.xlsx`;
+
+  const buildItemsSummarySheet = () => {
+    const ip = m.itemProfitability;
+    const activeGroup = ip.activeGroup;
+    const scopeText = activeGroup
+      ? `Grupo / Meta: ${activeGroup.nombre}`
+      : (ip.hasSelection ? `Selección Personalizada (${ip.activeItems.length} ítem(s))` : "Todos los Ítems Vendidos del Período");
+    const sh = createXlsxSheetBuilder("Resumen por Ítems", 9, [28, 20, 32, 10, 11, 15, 15, 15, 12]);
+    sh.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — RENTABILIDAD POR ÍTEMS`,
+      `Período: ${m.periodText} · Base: ${m.profitDateModeLabel} · Etapas: ${m.profitStageLabel}`,
+      `Alcance: ${scopeText} · ${rateLabel} · Emitido: ${emittedStr}`
+    );
+    sh.addKpiRow([
+      { label: "VECES VENDIDO / USADO", t: "n", v: ip.totalVeces, s: S.KPI_INT },
+      { label: "ÓRDENES ÚNICAS", t: "n", v: ip.totalOrdenesUnicas, s: S.KPI_INT },
+      { label: "VENTA BRUTA ($)", t: "n", v: Number(ip.totalVenta.toFixed(2)), s: S.KPI_USD },
+      { label: "COSTOS DIRECTOS ($)", t: "n", v: Number(ip.totalCostoDirecto.toFixed(2)), s: S.KPI_USD_RED },
+      { label: "GANANCIA NETA ($)", t: "n", v: Number(ip.totalGanancia.toFixed(2)), s: ip.totalGanancia >= 0 ? S.KPI_USD_GREEN : S.KPI_USD_RED },
+      { label: "MARGEN NETO %", t: "n", v: Number((ip.margenPct / 100).toFixed(4)), s: S.KPI_PCT }
+    ]);
+    const hdrRow = sh.addHeaderRow([
+      { label: "Ítem de Servicio (Lista A)" },
+      { label: "Categoría" },
+      { label: "Costos Directos Anclados (Lista B)" },
+      { label: "Veces", align: "right" },
+      { label: "Unidades", align: "right" },
+      { label: "Venta Total ($)", align: "right" },
+      { label: "Costo Directo ($)", align: "right" },
+      { label: "Ganancia Neta ($)", align: "right" },
+      { label: "Margen %", align: "right" }
+    ], { freeze: true });
+    const startRow = hdrRow + 1;
+    if (ip.activeItems.length) {
+      ip.activeItems.forEach((it, idx) => {
+        const z = idx % 2 === 1;
+        sh.addRow([
+          { t: "s", v: it.nombre, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: it.categoria || "", s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: it.linkedDestajoNames.join(" + ") || (it.sinDestajoAuto ? "Sin destajo directo" : "Cruce por nombre / orden"), s: z ? S.TEXT_Z : S.TEXT },
+          { t: "n", v: Number(it.veces) || 0, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: Number(it.unidades) || 0, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: Number(it.ventaBruta.toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number(it.costoDirecto.toFixed(2)), s: z ? S.USD_AMBER_Z : S.USD_AMBER },
+          { t: "n", v: Number(it.gananciaNeta.toFixed(2)), s: it.gananciaNeta >= 0 ? (z ? S.USD_GREEN_Z : S.USD_GREEN) : (z ? S.USD_RED_Z : S.USD_RED) },
+          { t: "n", v: Number((it.margenPct / 100).toFixed(4)), s: z ? S.PCT_Z : S.PCT }
+        ]);
+      });
+      const endRow = hdrRow + ip.activeItems.length;
+      const totRow = endRow + 1;
+      sh.addRow([
+        { t: "s", v: `TOTAL ${activeGroup ? activeGroup.nombre.toUpperCase() : "SELECCIÓN"} (${ip.activeItems.length} ítem(s))`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(D${startRow}:D${endRow})`, v: ip.totalVeces, s: S.TOT_INT },
+        { t: "f", f: `SUM(E${startRow}:E${endRow})`, v: ip.totalUnidades, s: S.TOT_INT },
+        { t: "f", f: `SUM(F${startRow}:F${endRow})`, v: Number(ip.totalVenta.toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(G${startRow}:G${endRow})`, v: Number(ip.totalCostoDirecto.toFixed(2)), s: S.TOT_USD_AMBER },
+        { t: "f", f: `SUM(H${startRow}:H${endRow})`, v: Number(ip.totalGanancia.toFixed(2)), s: ip.totalGanancia >= 0 ? S.TOT_USD_GREEN : S.TOT_USD_RED },
+        { t: "f", f: `IF(F${totRow}=0,0,H${totRow}/F${totRow})`, v: Number((ip.margenPct / 100).toFixed(4)), s: S.TOT_PCT }
+      ], 23);
+      sh.setAutoFilter(hdrRow, endRow);
+    } else {
+      sh.addEmptyRow("No hay ventas de servicios registradas en el período seleccionado.");
+    }
+    return sh.toSpec();
+  };
+
+  const buildItemsDetailSheet = () => {
+    const ip = m.itemProfitability;
+    const sh = createXlsxSheetBuilder("Detalle por Salida", 14, [12, 13, 13, 12, 23, 22, 18, 24, 9, 13, 30, 13, 14, 11]);
+    sh.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — CRUCE DETALLADO POR CADA SALIDA`,
+      `Período: ${m.periodText} · Base: ${m.profitDateModeLabel} · Etapas: ${m.profitStageLabel}`,
+      `Incluye columna Entregado y Estatus Taller · ${rateLabel} · Emitido: ${emittedStr}`
+    );
+    const hdrRow = sh.addHeaderRow([
+      { label: "Troquel", align: "center" },
+      { label: "Fecha Entrada", align: "center" },
+      { label: "Fecha Salida", align: "center" },
+      { label: "Entregado", align: "center" },
+      { label: "Estatus Taller" },
+      { label: "Cliente" },
+      { label: "Vehículo / Motor" },
+      { label: "Ítem Vendido" },
+      { label: "Cant.", align: "right" },
+      { label: "Venta ($)", align: "right" },
+      { label: "Desglose Costos Directos (Destajo)" },
+      { label: "Costo ($)", align: "right" },
+      { label: "Ganancia ($)", align: "right" },
+      { label: "Margen %", align: "right" }
+    ], { freeze: true });
+    const startRow = hdrRow + 1;
+    if (ip.activeOccurrences.length) {
+      let sumQty = 0;
+      let sumV = 0;
+      let sumC = 0;
+      let sumG = 0;
+      ip.activeOccurrences.forEach((oc, idx) => {
+        const z = idx % 2 === 1;
+        const deliv = getOrderDeliveryExportStatus(oc.estado);
+        const costDetail = oc.matchedSubs.length
+          ? oc.matchedSubs.map((ms) => `${ms.descripcion} (${ms.tecnico}): $${Number(ms.costo || 0).toFixed(2)}`).join(" | ")
+          : (oc.sinAsignar ? "Pendiente de asignar destajo" : "Sin costo directo");
+        sumQty += Number(oc.cantidad) || 0;
+        sumV += Number(oc.venta) || 0;
+        sumC += Number(oc.costoDirecto) || 0;
+        sumG += Number(oc.ganancia) || 0;
+        sh.addRow([
+          { t: "s", v: `#${oc.troquel}`, s: z ? S.TEXT_BZ : S.TEXT_B },
+          xlsxDateCell(oc.fechaIngreso || oc.fecha, z),
+          xlsxDateCell(oc.fechaSalida, z),
+          xlsxDeliveryBadgeCell(deliv),
+          { t: "s", v: deliv.estatus, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: oc.cliente || "Cliente", s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: oc.motor || "—", s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: oc.itemNombre || "", s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "n", v: Number(oc.cantidad) || 1, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: Number((Number(oc.venta) || 0).toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "s", v: costDetail, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "n", v: Number((Number(oc.costoDirecto) || 0).toFixed(2)), s: z ? S.USD_AMBER_Z : S.USD_AMBER },
+          { t: "n", v: Number((Number(oc.ganancia) || 0).toFixed(2)), s: oc.ganancia >= 0 ? (z ? S.USD_GREEN_Z : S.USD_GREEN) : (z ? S.USD_RED_Z : S.USD_RED) },
+          { t: "n", v: Number(((Number(oc.margenPct) || 0) / 100).toFixed(4)), s: z ? S.PCT_Z : S.PCT }
+        ]);
+      });
+      const endRow = hdrRow + ip.activeOccurrences.length;
+      const totRow = endRow + 1;
+      const avgPct = sumV > 0 ? sumG / sumV : 0;
+      sh.addRow([
+        { t: "s", v: `TOTAL (${ip.activeOccurrences.length} registros)`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(I${startRow}:I${endRow})`, v: sumQty, s: S.TOT_INT },
+        { t: "f", f: `SUM(J${startRow}:J${endRow})`, v: Number(sumV.toFixed(2)), s: S.TOT_USD },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(L${startRow}:L${endRow})`, v: Number(sumC.toFixed(2)), s: S.TOT_USD_AMBER },
+        { t: "f", f: `SUM(M${startRow}:M${endRow})`, v: Number(sumG.toFixed(2)), s: sumG >= 0 ? S.TOT_USD_GREEN : S.TOT_USD_RED },
+        { t: "f", f: `IF(J${totRow}=0,0,M${totRow}/J${totRow})`, v: Number(avgPct.toFixed(4)), s: S.TOT_PCT }
+      ], 23);
+      sh.setAutoFilter(hdrRow, endRow);
+    } else {
+      sh.addEmptyRow("No hay salidas individuales de los ítems seleccionados en este período.");
+    }
+    return sh.toSpec();
+  };
+
+  const buildProfitOrdersSheet = () => {
+    const sh = createXlsxSheetBuilder("Rentabilidad por Orden", 15, [12, 13, 13, 12, 23, 22, 18, 32, 14, 14, 14, 15, 11, 13, 13]);
+    const deliveredCnt = m.profitabilityOrders.filter((r) => getOrderDeliveryExportStatus(r.order).isDelivered).length;
+    const pendingDelivCnt = m.profitabilityOrders.length - deliveredCnt;
+    sh.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — RENTABILIDAD POR ORDEN / TROQUEL`,
+      `Período: ${m.periodText} · Base: ${m.profitDateModeLabel} · Etapas: ${m.profitStageLabel}`,
+      `Entregadas: ${deliveredCnt} · En Taller / Por Retirar: ${pendingDelivCnt} · ${rateLabel} · Emitido: ${emittedStr}`
+    );
+    sh.addKpiRow([
+      { label: "ÓRDENES DEL PERÍODO", t: "n", v: m.profitabilityOrders.length, s: S.KPI_INT },
+      { label: "FACTURADO ($)", t: "n", v: Number(m.sumFacturadoOrdenes.toFixed(2)), s: S.KPI_USD },
+      { label: "DESTAJO + REPUESTOS ($)", t: "n", v: Number((m.sumDestajoOrdenes + m.sumCostoRepOrdenes).toFixed(2)), s: S.KPI_USD_RED },
+      { label: "GANANCIA PRODUCCIÓN ($)", t: "n", v: Number(m.gananciaBrutaOrdenes.toFixed(2)), s: m.gananciaBrutaOrdenes >= 0 ? S.KPI_USD_GREEN : S.KPI_USD_RED },
+      { label: "MARGEN BRUTO %", t: "n", v: Number((m.margenBrutoPct / 100).toFixed(4)), s: S.KPI_PCT }
+    ]);
+    const hdrRow = sh.addHeaderRow([
+      { label: "Troquel", align: "center" },
+      { label: "Fecha Entrada", align: "center" },
+      { label: "Fecha Salida", align: "center" },
+      { label: "Entregado", align: "center" },
+      { label: "Estatus Taller" },
+      { label: "Cliente" },
+      { label: "Vehículo / Motor" },
+      { label: "Ítems / Servicios (Lista A)" },
+      { label: "Facturado ($)", align: "right" },
+      { label: "Destajo Lista B ($)", align: "right" },
+      { label: "Repuestos ($)", align: "right" },
+      { label: "Ganancia Orden ($)", align: "right" },
+      { label: "Margen %", align: "right" },
+      { label: "Abonado ($)", align: "right" },
+      { label: "Saldo ($)", align: "right" }
+    ], { freeze: true });
+    const startRow = hdrRow + 1;
+    if (m.profitabilityOrders.length) {
+      let sumAbon = 0;
+      let sumSald = 0;
+      m.profitabilityOrders.forEach((r, idx) => {
+        const z = idx % 2 === 1;
+        const o = r.order;
+        const deliv = getOrderDeliveryExportStatus(o);
+        const veh = `${((_o2) => (_o2 != null ? _o2.modelo : undefined))(o.datos_motor) || ""} ${((_o2) => (_o2 != null ? _o2.marca : undefined))(o.datos_motor) || ""}`.trim() || "—";
+        const srvs = getOrderClientServices(o).map((s) => formatServiceDisplayLabel(s)).join(" | ") || "Sin ítems";
+        const abon = Number(o.monto_abonado) || 0;
+        const sald = Number(o.saldo_pendiente) || 0;
+        sumAbon += abon;
+        sumSald += sald;
+        sh.addRow([
+          { t: "s", v: `#${o.codigo_troquel}`, s: z ? S.TEXT_BZ : S.TEXT_B },
+          xlsxDateCell(o.fecha_ingreso, z),
+          xlsxDateCell(getOrderExitDateIso(o), z),
+          xlsxDeliveryBadgeCell(deliv),
+          { t: "s", v: deliv.estatus, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: o.nombre_cliente || "Cliente", s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: veh, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: srvs, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "n", v: Number(r.facturado.toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number(r.costoDestajo.toFixed(2)), s: z ? S.USD_AMBER_Z : S.USD_AMBER },
+          { t: "n", v: Number(r.costoRepInv.toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number(r.gananciaOrden.toFixed(2)), s: r.gananciaOrden >= 0 ? (z ? S.USD_GREEN_Z : S.USD_GREEN) : (z ? S.USD_RED_Z : S.USD_RED) },
+          { t: "n", v: Number((r.margenPct / 100).toFixed(4)), s: z ? S.PCT_Z : S.PCT },
+          { t: "n", v: Number(abon.toFixed(2)), s: z ? S.USD_GREEN_Z : S.USD_GREEN },
+          { t: "n", v: Number(sald.toFixed(2)), s: sald > 0.01 ? (z ? S.USD_RED_Z : S.USD_RED) : (z ? S.USD_Z : S.USD) }
+        ]);
+      });
+      const endRow = hdrRow + m.profitabilityOrders.length;
+      const totRow = endRow + 1;
+      sh.addRow([
+        { t: "s", v: `TOTALES (${m.profitabilityOrders.length} órdenes)`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: `${deliveredCnt} Sí / ${pendingDelivCnt} No`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(I${startRow}:I${endRow})`, v: Number(m.sumFacturadoOrdenes.toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(J${startRow}:J${endRow})`, v: Number(m.sumDestajoOrdenes.toFixed(2)), s: S.TOT_USD_AMBER },
+        { t: "f", f: `SUM(K${startRow}:K${endRow})`, v: Number(m.sumCostoRepOrdenes.toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(L${startRow}:L${endRow})`, v: Number(m.gananciaBrutaOrdenes.toFixed(2)), s: m.gananciaBrutaOrdenes >= 0 ? S.TOT_USD_GREEN : S.TOT_USD_RED },
+        { t: "f", f: `IF(I${totRow}=0,0,L${totRow}/I${totRow})`, v: Number((m.margenBrutoPct / 100).toFixed(4)), s: S.TOT_PCT },
+        { t: "f", f: `SUM(N${startRow}:N${endRow})`, v: Number(sumAbon.toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(O${startRow}:O${endRow})`, v: Number(sumSald.toFixed(2)), s: S.TOT_USD_RED }
+      ], 23);
+      sh.setAutoFilter(hdrRow, endRow);
+    } else {
+      sh.addEmptyRow("No hay órdenes registradas en el período seleccionado.");
+    }
+    return sh.toSpec();
+  };
 
   if (activeReportTab === "rentabilidad") {
     if (reportProfitSubView === "items" && m.itemProfitability) {
-      const ip = m.itemProfitability;
-      filename = `Renacer_rentabilidad_items_${getLocalIsoDate()}.csv`;
-      rows.push(["Seccion", "Item_Servicio", "Categoria", "Destajos_Anclados", "Veces_Vendido", "Unidades", "Venta_Bruta_USD", "Costo_Directo_USD", "Ganancia_Neta_USD", "Margen_Pct"]);
-      ip.activeItems.forEach((it) => {
-        rows.push([
-          "RESUMEN_ITEM",
-          it.nombre,
-          it.categoria,
-          it.linkedDestajoNames.join(" + ") || (it.sinDestajoAuto ? "Sin destajo directo" : "Cruce por nombre"),
-          it.veces,
-          it.unidades,
-          it.ventaBruta.toFixed(2),
-          it.costoDirecto.toFixed(2),
-          it.gananciaNeta.toFixed(2),
-          it.margenPct.toFixed(1) + "%"
-        ]);
-      });
-      rows.push([
-        "TOTAL_GRUPO",
-        ip.activeGroup ? ip.activeGroup.nombre : "Selección Activa",
-        "",
-        "",
-        ip.totalVeces,
-        ip.totalUnidades,
-        ip.totalVenta.toFixed(2),
-        ip.totalCostoDirecto.toFixed(2),
-        ip.totalGanancia.toFixed(2),
-        ip.margenPct.toFixed(1) + "%"
-      ]);
-      rows.push([]);
-      rows.push(["Seccion", "Fecha_Entrada", "Fecha_Salida", "Troquel", "Cliente", "Vehiculo", "Item_Vendido", "Unidades", "Venta_USD", "Desglose_Costos_Directos", "Costo_Directo_USD", "Ganancia_Neta_USD", "Margen_Pct"]);
-      ip.activeOccurrences.forEach((oc) => {
-        rows.push([
-          "SALIDA_DETALLE",
-          oc.fechaIngreso || oc.fecha,
-          oc.fechaSalida || "",
-          "#" + oc.troquel,
-          oc.cliente,
-          oc.motor,
-          oc.itemNombre,
-          oc.cantidad,
-          oc.venta.toFixed(2),
-          oc.matchedSubs.map((ms) => `${ms.descripcion} (${ms.tecnico}): $${Number(ms.costo || 0).toFixed(2)}`).join(" | ") || "Sin costo directo",
-          oc.costoDirecto.toFixed(2),
-          oc.ganancia.toFixed(2),
-          oc.margenPct.toFixed(1) + "%"
-        ]);
-      });
+      filename = `Renacer_Rentabilidad_Items_${todayIso}.xlsx`;
+      sheets.push(buildItemsSummarySheet());
+      sheets.push(buildItemsDetailSheet());
+      sheets.push(buildProfitOrdersSheet());
     } else {
-      rows.push(["Troquel", "Fecha_Entrada", "Fecha_Salida", "Estado", "Cliente", "Vehiculo", "Facturado_USD", "Destajo_ListaB_USD", "Costo_Repuestos_USD", "Ganancia_Orden_USD", "Margen_Pct"]);
-      m.profitabilityOrders.forEach((r) => {
-        rows.push([
-          "#" + r.order.codigo_troquel,
-          cleanDateISO(r.order.fecha_ingreso, false),
-          getOrderExitDateIso(r.order) || "",
-          formatStageName(r.order.estado_actual),
-          r.order.nombre_cliente,
-          `${((_o2) => (_o2 != null ? _o2.modelo : undefined))(r.order.datos_motor) || ""} ${((_o2) => (_o2 != null ? _o2.marca : undefined))(r.order.datos_motor) || ""}`.trim(),
-          r.facturado.toFixed(2),
-          r.costoDestajo.toFixed(2),
-          r.costoRepInv.toFixed(2),
-          r.gananciaOrden.toFixed(2),
-          r.margenPct.toFixed(1) + "%"
-        ]);
-      });
+      filename = `Renacer_Rentabilidad_Ordenes_${todayIso}.xlsx`;
+      sheets.push(buildProfitOrdersSheet());
+      if (m.itemProfitability) {
+        sheets.push(buildItemsSummarySheet());
+        sheets.push(buildItemsDetailSheet());
+      }
     }
   } else if (activeReportTab === "financiero") {
-    rows.push(["Seccion", "Categoria_o_Cuenta", "Cantidad_Movs", "Monto_USD"]);
-    m.finIngresosByCat.forEach((c) => rows.push(["Ingreso Operativo", c.categoria, c.count, c.total.toFixed(2)]));
-    m.finEgresosByCat.forEach((c) => rows.push(["Egreso Operativo", c.categoria, c.count, (-c.total).toFixed(2)]));
-    (m.balances.accounts || []).forEach((a) => rows.push(["Saldo Actual Cuenta", `${a.nombre} (${a.moneda})`, "", Number(m.balances.balances[a.id] || 0).toFixed(2)]));
-    rows.push(["Resumen", m.finCategoriesFiltered ? "Flujo Neto Cruce Seleccionado" : "Flujo Neto Operativo", "", m.finFlujoNeto.toFixed(2)]);
-    rows.push(["Resumen", "Cuentas por Cobrar", m.cxcOrders.length, m.totalCxC.toFixed(2)]);
-    rows.push(["Resumen", "Cuentas por Pagar", m.cxpActivas.length, (-m.totalCxP).toFixed(2)]);
+    filename = `Renacer_Informe_Financiero_${todayIso}.xlsx`;
+    const patrimonio = Number((m.balances.totalLiquido + m.totalCxC - m.totalCxP).toFixed(2));
+    const sh = createXlsxSheetBuilder("Informe Financiero", 4, [34, 14, 18, 14]);
+    sh.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — INFORME FINANCIERO Y ESTADO DE CUENTAS`,
+      `Período: ${m.periodText} · Filtro: ${m.finCategoriesSummaryLabel}`,
+      `${rateLabel} · Emitido: ${emittedStr}`
+    );
+    sh.addKpiRow([
+      { label: "INGRESOS OPERATIVOS ($)", t: "n", v: Number(m.finTotalIngresos.toFixed(2)), s: S.KPI_USD_GREEN },
+      { label: "EGRESOS OPERATIVOS ($)", t: "n", v: Number(m.finTotalEgresos.toFixed(2)), s: S.KPI_USD_RED },
+      { label: "DISPONIBILIDAD LÍQUIDA ($)", t: "n", v: Number(m.balances.totalLiquido.toFixed(2)), s: S.KPI_USD },
+      { label: "POSICIÓN NETA (CAJA+CxC-CxP)", t: "n", v: patrimonio, s: patrimonio >= 0 ? S.KPI_USD_GREEN : S.KPI_USD_RED }
+    ]);
+
+    sh.addSectionHeading("1. INGRESOS OPERATIVOS POR CATEGORÍA");
+    const ingHdr = sh.addHeaderRow([
+      { label: "Categoría de Ingreso" },
+      { label: "Movimientos", align: "right" },
+      { label: "Monto ($)", align: "right" },
+      { label: "% del Total", align: "right" }
+    ]);
+    if (m.finIngresosByCat.length) {
+      const sR = ingHdr + 1;
+      m.finIngresosByCat.forEach((c, idx) => {
+        const z = idx % 2 === 1;
+        const pct = m.finTotalIngresos > 0 ? c.total / m.finTotalIngresos : 0;
+        sh.addRow([
+          { t: "s", v: c.categoria, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "n", v: c.count, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: Number(c.total.toFixed(2)), s: z ? S.USD_GREEN_Z : S.USD_GREEN },
+          { t: "n", v: Number(pct.toFixed(4)), s: z ? S.PCT_Z : S.PCT }
+        ]);
+      });
+      const eR = ingHdr + m.finIngresosByCat.length;
+      sh.addRow([
+        { t: "s", v: "TOTAL INGRESOS OPERATIVOS", s: S.TOT_LBL },
+        { t: "f", f: `SUM(B${sR}:B${eR})`, v: m.finIngresosByCat.reduce((a, c) => a + c.count, 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(C${sR}:C${eR})`, v: Number(m.finTotalIngresos.toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "n", v: 1, s: S.TOT_PCT }
+      ], 23);
+    } else {
+      sh.addEmptyRow("Sin ingresos operativos en las categorías seleccionadas.");
+    }
+
+    sh.addSpacer(12);
+    sh.addSectionHeading("2. EGRESOS OPERATIVOS POR CATEGORÍA");
+    const egrHdr = sh.addHeaderRow([
+      { label: "Categoría de Egreso" },
+      { label: "Movimientos", align: "right" },
+      { label: "Monto ($)", align: "right" },
+      { label: "% del Total", align: "right" }
+    ]);
+    if (m.finEgresosByCat.length) {
+      const sR = egrHdr + 1;
+      m.finEgresosByCat.forEach((c, idx) => {
+        const z = idx % 2 === 1;
+        const pct = m.finTotalEgresos > 0 ? c.total / m.finTotalEgresos : 0;
+        sh.addRow([
+          { t: "s", v: c.categoria, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "n", v: c.count, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: Number(c.total.toFixed(2)), s: z ? S.USD_RED_Z : S.USD_RED },
+          { t: "n", v: Number(pct.toFixed(4)), s: z ? S.PCT_Z : S.PCT }
+        ]);
+      });
+      const eR = egrHdr + m.finEgresosByCat.length;
+      sh.addRow([
+        { t: "s", v: "TOTAL EGRESOS OPERATIVOS", s: S.TOT_LBL },
+        { t: "f", f: `SUM(B${sR}:B${eR})`, v: m.finEgresosByCat.reduce((a, c) => a + c.count, 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(C${sR}:C${eR})`, v: Number(m.finTotalEgresos.toFixed(2)), s: S.TOT_USD_RED },
+        { t: "n", v: 1, s: S.TOT_PCT }
+      ], 23);
+    } else {
+      sh.addEmptyRow("Sin egresos operativos en las categorías seleccionadas.");
+    }
+
+    sh.addSpacer(12);
+    sh.addSectionHeading("3. SALDOS REALES ACTUALES POR CUENTA Y CAJA");
+    const accHdr = sh.addHeaderRow([
+      { label: "Cuenta / Caja" },
+      { label: "Moneda", align: "center" },
+      { label: "Saldo Actual ($)", align: "right" },
+      { label: "Observación" }
+    ]);
+    const accounts = Array.isArray(m.balances.accounts) ? m.balances.accounts : [];
+    if (accounts.length) {
+      const sR = accHdr + 1;
+      accounts.forEach((acc, idx) => {
+        const z = idx % 2 === 1;
+        const val = Number(m.balances.balances[acc.id] || 0);
+        sh.addRow([
+          { t: "s", v: acc.nombre, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: acc.moneda || "USD", s: z ? S.CENTER_Z : S.CENTER },
+          { t: "n", v: Number(val.toFixed(2)), s: val < 0 ? (z ? S.USD_RED_Z : S.USD_RED) : (z ? S.USD_GREEN_Z : S.USD_GREEN) },
+          { t: "s", v: "Saldo consolidado", s: z ? S.TEXT_Z : S.TEXT }
+        ]);
+      });
+      const eR = accHdr + accounts.length;
+      sh.addRow([
+        { t: "s", v: "TOTAL DISPONIBILIDAD LÍQUIDA", s: S.TOT_LBL },
+        { t: "s", v: "USD", s: S.TOT_LBL },
+        { t: "f", f: `SUM(C${sR}:C${eR})`, v: Number(m.balances.totalLiquido.toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "s", v: `CxC: $${m.totalCxC.toFixed(2)} · CxP: $${m.totalCxP.toFixed(2)}`, s: S.TOT_LBL }
+      ], 23);
+    }
+    sheets.push(sh.toSpec());
   } else if (activeReportTab === "costos") {
+    filename = `Renacer_Analisis_Costos_${todayIso}.xlsx`;
     const activeCostRows = Array.isArray(m.costFilteredEgresosByCat) ? m.costFilteredEgresosByCat : m.egresosByCat;
     const totalCostosSel = m.costCategoriesFiltered ? m.costSelectedTotal : m.totalEgresosOp;
-    rows.push(["Ranking", "Categoria_Costo", "Movimientos", "Monto_USD", "Pct_Costo_Seleccionado", "Pct_Sobre_Ingresos"]);
-    activeCostRows.forEach((c, i) => {
-      rows.push([
-        i + 1,
-        c.categoria,
-        c.count,
-        c.total.toFixed(2),
-        (totalCostosSel > 0 ? (c.total / totalCostosSel) * 100 : 0).toFixed(1) + "%",
-        (m.totalIngresosOp > 0 ? (c.total / m.totalIngresosOp) * 100 : 0).toFixed(1) + "%"
-      ]);
-    });
-    rows.push(["TOTAL", m.costCategoriesFiltered ? "Costo Real Seleccionado" : "Total Costos y Gastos", activeCostRows.reduce((a, c) => a + c.count, 0), totalCostosSel.toFixed(2), "100.0%", (m.totalIngresosOp > 0 ? (totalCostosSel / m.totalIngresosOp) * 100 : 0).toFixed(1) + "%"]);
-    rows.push(["RESUMEN", "Balance (Ingresos - Costos Seleccionados)", "", (m.totalIngresosOp - totalCostosSel).toFixed(2), "", ""]);
+    const balanceTrasCostos = Number((m.totalIngresosOp - totalCostosSel).toFixed(2));
+    const ratioCostInc = m.totalIngresosOp > 0 ? totalCostosSel / m.totalIngresosOp : 0;
+
+    const sh = createXlsxSheetBuilder("Análisis de Costos", 6, [8, 34, 14, 16, 18, 18]);
+    sh.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — ANÁLISIS DE COSTOS Y GASTOS`,
+      `Período: ${m.periodText} · Filtro: ${m.costCategoriesSummaryLabel}`,
+      `${rateLabel} · Emitido: ${emittedStr}`
+    );
+    sh.addKpiRow([
+      { label: "TOTAL COSTOS SEL. ($)", t: "n", v: Number(totalCostosSel.toFixed(2)), s: S.KPI_USD_RED },
+      { label: "RELACIÓN COSTO / INGRESO", t: "n", v: Number(ratioCostInc.toFixed(4)), s: S.KPI_PCT },
+      { label: "BALANCE (INGRESOS − COSTOS)", t: "n", v: balanceTrasCostos, s: balanceTrasCostos >= 0 ? S.KPI_USD_GREEN : S.KPI_USD_RED },
+      { label: "RUBRO MAYOR PESO", t: "s", v: activeCostRows[0] ? activeCostRows[0].categoria : "Sin gastos", s: S.KPI_TXT }
+    ]);
+    const hdrRow = sh.addHeaderRow([
+      { label: "#", align: "center" },
+      { label: "Rubro / Categoría de Costo" },
+      { label: "Movimientos", align: "right" },
+      { label: "Monto ($)", align: "right" },
+      { label: "% del Costo Sel.", align: "right" },
+      { label: "% sobre Ingresos", align: "right" }
+    ], { freeze: true });
+    if (activeCostRows.length) {
+      const sR = hdrRow + 1;
+      activeCostRows.forEach((c, idx) => {
+        const z = idx % 2 === 1;
+        const pctCost = totalCostosSel > 0 ? c.total / totalCostosSel : 0;
+        const pctInc = m.totalIngresosOp > 0 ? c.total / m.totalIngresosOp : 0;
+        sh.addRow([
+          { t: "n", v: idx + 1, s: z ? S.CENTER_Z : S.CENTER },
+          { t: "s", v: c.categoria, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "n", v: c.count, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: Number(c.total.toFixed(2)), s: z ? S.USD_RED_Z : S.USD_RED },
+          { t: "n", v: Number(pctCost.toFixed(4)), s: z ? S.PCT_Z : S.PCT },
+          { t: "n", v: Number(pctInc.toFixed(4)), s: z ? S.PCT_Z : S.PCT }
+        ]);
+      });
+      const eR = hdrRow + activeCostRows.length;
+      sh.addRow([
+        { t: "s", v: "TOTAL", s: S.TOT_LBL },
+        { t: "s", v: `${m.costCategoriesFiltered ? "Costo Real Seleccionado" : "Total Costos y Gastos"} (${activeCostRows.length} cat.)`, s: S.TOT_LBL },
+        { t: "f", f: `SUM(C${sR}:C${eR})`, v: activeCostRows.reduce((a, c) => a + c.count, 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(D${sR}:D${eR})`, v: Number(totalCostosSel.toFixed(2)), s: S.TOT_USD_RED },
+        { t: "n", v: 1, s: S.TOT_PCT },
+        { t: "n", v: Number(ratioCostInc.toFixed(4)), s: S.TOT_PCT }
+      ], 23);
+      sh.setAutoFilter(hdrRow, eR);
+    } else {
+      sh.addEmptyRow("No hay costos ni egresos registrados en el período.");
+    }
+    sheets.push(sh.toSpec());
   } else if (activeReportTab === "ventas") {
-    rows.push(["Fecha_Entrada", "Fecha_Salida", "Troquel", "Cliente", "Vehiculo", "Servicios", "Total_USD", "Abonado_USD", "Saldo_USD", "Estado"]);
-    m.periodOrders.forEach((o) => {
-      rows.push([
-        cleanDateISO(o.fecha_ingreso, false),
-        getOrderExitDateIso(o) || "",
-        "#" + o.codigo_troquel,
-        o.nombre_cliente,
-        `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""}`.trim(),
-        getOrderClientServices(o).map((s) => formatServiceDisplayLabel(s)).join(" | "),
-        Number(o.monto_total || 0).toFixed(2),
-        Number(o.monto_abonado || 0).toFixed(2),
-        Number(o.saldo_pendiente || 0).toFixed(2),
-        formatStageName(o.estado_actual)
-      ]);
-    });
+    filename = `Renacer_Corrido_Ventas_${todayIso}.xlsx`;
+    const sumTotal = m.periodOrders.reduce((a, o) => a + (Number(o.monto_total) || 0), 0);
+    const sumAbonado = m.periodOrders.reduce((a, o) => a + (Number(o.monto_abonado) || 0), 0);
+    const sumSaldo = m.periodOrders.reduce((a, o) => a + (Number(o.saldo_pendiente) || 0), 0);
+    const deliveredCnt = m.periodOrders.filter((o) => getOrderDeliveryExportStatus(o).isDelivered).length;
+    const pendingDelivCnt = m.periodOrders.length - deliveredCnt;
+
+    const sh = createXlsxSheetBuilder("Corrido de Ventas", 11, [13, 13, 12, 23, 12, 22, 18, 34, 15, 14, 14]);
+    sh.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — CORRIDO DE VENTAS`,
+      `Período: ${m.periodText} · Base: ${m.reportDateModeLabel}`,
+      `Entregadas: ${deliveredCnt} · En Taller / Por Retirar: ${pendingDelivCnt} · ${rateLabel} · Emitido: ${emittedStr}`
+    );
+    sh.addKpiRow([
+      { label: "ÓRDENES FACTURADAS", t: "n", v: m.periodOrders.length, s: S.KPI_INT },
+      { label: "ENTREGADAS / EN TALLER", t: "s", v: `${deliveredCnt} Sí · ${pendingDelivCnt} No`, s: S.KPI_TXT },
+      { label: "TOTAL FACTURADO ($)", t: "n", v: Number(sumTotal.toFixed(2)), s: S.KPI_USD },
+      { label: "COBRADO / ABONADO ($)", t: "n", v: Number(sumAbonado.toFixed(2)), s: S.KPI_USD_GREEN },
+      { label: "SALDO PENDIENTE ($)", t: "n", v: Number(sumSaldo.toFixed(2)), s: sumSaldo > 0 ? S.KPI_USD_RED : S.KPI_USD_GREEN }
+    ]);
+    const hdrRow = sh.addHeaderRow([
+      { label: "Fecha Entrada", align: "center" },
+      { label: "Fecha Salida", align: "center" },
+      { label: "Entregado", align: "center" },
+      { label: "Estatus Taller" },
+      { label: "Troquel", align: "center" },
+      { label: "Cliente" },
+      { label: "Vehículo / Motor" },
+      { label: "Servicios / Ítems (Lista A)" },
+      { label: "Total ($)", align: "right" },
+      { label: "Abonado ($)", align: "right" },
+      { label: "Saldo ($)", align: "right" }
+    ], { freeze: true });
+    if (m.periodOrders.length) {
+      const sR = hdrRow + 1;
+      m.periodOrders.forEach((o, idx) => {
+        const z = idx % 2 === 1;
+        const deliv = getOrderDeliveryExportStatus(o);
+        const veh = `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(o.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(o.datos_motor) || ""}`.trim() || "—";
+        const srvs = getOrderClientServices(o).map((s) => formatServiceDisplayLabel(s)).join(" | ") || "Sin ítems";
+        const saldoVal = Number(o.saldo_pendiente) || 0;
+        sh.addRow([
+          xlsxDateCell(o.fecha_ingreso, z),
+          xlsxDateCell(getOrderExitDateIso(o), z),
+          xlsxDeliveryBadgeCell(deliv),
+          { t: "s", v: deliv.estatus, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: `#${o.codigo_troquel}`, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: o.nombre_cliente || "Cliente", s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: veh, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: srvs, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "n", v: Number((Number(o.monto_total) || 0).toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number((Number(o.monto_abonado) || 0).toFixed(2)), s: z ? S.USD_GREEN_Z : S.USD_GREEN },
+          { t: "n", v: Number(saldoVal.toFixed(2)), s: saldoVal > 0.01 ? (z ? S.USD_RED_Z : S.USD_RED) : (z ? S.USD_Z : S.USD) }
+        ]);
+      });
+      const eR = hdrRow + m.periodOrders.length;
+      sh.addRow([
+        { t: "s", v: `TOTAL CORRIDO DE VENTAS (${m.periodOrders.length} órdenes)`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: `${deliveredCnt} Sí / ${pendingDelivCnt} No`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(I${sR}:I${eR})`, v: Number(sumTotal.toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(J${sR}:J${eR})`, v: Number(sumAbonado.toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(K${sR}:K${eR})`, v: Number(sumSaldo.toFixed(2)), s: S.TOT_USD_RED }
+      ], 23);
+      sh.setAutoFilter(hdrRow, eR);
+    } else {
+      sh.addEmptyRow("No hay ventas registradas en el período seleccionado.");
+    }
+    sheets.push(sh.toSpec());
   } else if (activeReportTab === "cxc") {
-    rows.push(["Troquel", "Fecha", "Cliente", "Documento", "Vehiculo", "Etapa", "Total_USD", "Abonado_USD", "Saldo_Pendiente_USD", "Dias_Antiguedad"]);
-    m.cxcOrders.forEach(({ order, days }) => {
-      rows.push([
-        "#" + order.codigo_troquel,
-        cleanDateISO(order.fecha_ingreso, false),
-        order.nombre_cliente,
-        order.documento_cliente,
-        `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || ""}`.trim(),
-        formatStageName(order.estado_actual),
-        Number(order.monto_total || 0).toFixed(2),
-        Number(order.monto_abonado || 0).toFixed(2),
-        Number(order.saldo_pendiente || 0).toFixed(2),
-        days
-      ]);
-    });
-    (m.cxcManuales || []).forEach(({ cxc, days }) => {
-      rows.push([
-        cxc.id_cxc,
-        cleanDateISO(cxc.fecha_registro, false),
-        cxc.deudor,
-        formatManualCxcTypeLabel(cxc.tipo).label,
-        cxc.concepto,
-        "Independiente",
-        Number(cxc.monto_total || 0).toFixed(2),
-        Number(cxc.monto_abonado || 0).toFixed(2),
-        Number(cxc.saldo_pendiente || 0).toFixed(2),
-        days
-      ]);
-    });
+    filename = `Renacer_Facturas_Por_Cobrar_${todayIso}.xlsx`;
+    const cxcDeliveredCnt = m.cxcOrders.filter((x) => getOrderDeliveryExportStatus(x.order).isDelivered).length;
+    const cxcNotDeliveredCnt = m.cxcOrders.length - cxcDeliveredCnt;
+
+    // Hoja 1: Detalle de Facturas Pendientes (con Entregado)
+    const sh1 = createXlsxSheetBuilder("Facturas Pendientes", 12, [12, 13, 13, 12, 23, 22, 15, 18, 14, 14, 15, 10]);
+    sh1.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — FACTURAS POR COBRAR`,
+      `Estado de cartera al ${formatDateHuman(todayIso, false)} · ${m.cxcOrders.length} factura(s) · ${m.cxcManuales ? m.cxcManuales.length : 0} préstamo/migrada(s)`,
+      `Entregadas con saldo: ${cxcDeliveredCnt} · En Taller / Por Retirar: ${cxcNotDeliveredCnt} · ${rateLabel} · Emitido: ${emittedStr}`
+    );
+    sh1.addKpiRow([
+      { label: "TOTAL CUENTAS POR COBRAR ($)", t: "n", v: Number(m.totalCxC.toFixed(2)), s: S.KPI_USD_RED },
+      { label: "FACTURAS CON SALDO", t: "n", v: m.cxcOrders.length, s: S.KPI_INT },
+      { label: "ENTREGADAS CON SALDO", t: "n", v: cxcDeliveredCnt, s: S.KPI_INT },
+      { label: "PRÉSTAMOS / MIGRADAS", t: "n", v: m.cxcManuales ? m.cxcManuales.length : 0, s: S.KPI_INT }
+    ]);
+    const h1 = sh1.addHeaderRow([
+      { label: "Troquel", align: "center" },
+      { label: "Fecha Entrada", align: "center" },
+      { label: "Fecha Salida", align: "center" },
+      { label: "Entregado", align: "center" },
+      { label: "Estatus Taller" },
+      { label: "Cliente" },
+      { label: "Documento" },
+      { label: "Vehículo / Motor" },
+      { label: "Total ($)", align: "right" },
+      { label: "Abonado ($)", align: "right" },
+      { label: "Saldo ($)", align: "right" },
+      { label: "Días", align: "right" }
+    ], { freeze: true });
+    if (m.cxcOrders.length) {
+      const sR = h1 + 1;
+      let sumTot = 0;
+      let sumAb = 0;
+      let sumSa = 0;
+      m.cxcOrders.forEach(({ order, days }, idx) => {
+        const z = idx % 2 === 1;
+        const deliv = getOrderDeliveryExportStatus(order);
+        const veh = `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || ""}`.trim() || "—";
+        const tot = Number(order.monto_total) || 0;
+        const ab = Number(order.monto_abonado) || 0;
+        const sa = Number(order.saldo_pendiente) || 0;
+        sumTot += tot;
+        sumAb += ab;
+        sumSa += sa;
+        sh1.addRow([
+          { t: "s", v: `#${order.codigo_troquel}`, s: z ? S.TEXT_BZ : S.TEXT_B },
+          xlsxDateCell(order.fecha_ingreso, z),
+          xlsxDateCell(getOrderExitDateIso(order), z),
+          xlsxDeliveryBadgeCell(deliv),
+          { t: "s", v: deliv.estatus, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: order.nombre_cliente || "Cliente", s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: order.documento_cliente || "—", s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: veh, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "n", v: Number(tot.toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number(ab.toFixed(2)), s: z ? S.USD_GREEN_Z : S.USD_GREEN },
+          { t: "n", v: Number(sa.toFixed(2)), s: z ? S.USD_RED_Z : S.USD_RED },
+          { t: "n", v: Number(days) || 0, s: z ? S.INT_Z : S.INT }
+        ]);
+      });
+      const eR = h1 + m.cxcOrders.length;
+      sh1.addRow([
+        { t: "s", v: `TOTAL (${m.cxcOrders.length} facturas)`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: `${cxcDeliveredCnt} Sí / ${cxcNotDeliveredCnt} No`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(I${sR}:I${eR})`, v: Number(sumTot.toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(J${sR}:J${eR})`, v: Number(sumAb.toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(K${sR}:K${eR})`, v: Number(sumSa.toFixed(2)), s: S.TOT_USD_RED },
+        { t: "s", v: "", s: S.TOT_LBL }
+      ], 23);
+      sh1.setAutoFilter(h1, eR);
+    } else {
+      sh1.addEmptyRow("¡Excelente! No hay facturas pendientes por cobrar.");
+    }
+    sheets.push(sh1.toSpec());
+
+    // Hoja 2: Resumen Agrupado por Cliente
+    const sh2 = createXlsxSheetBuilder("Resumen por Cliente", 8, [26, 16, 14, 10, 15, 14, 15, 14]);
+    sh2.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — CxC AGRUPADO POR CLIENTE`,
+      `Cartera consolidada al ${formatDateHuman(todayIso, false)} · ${m.cxcByClient.length} cliente(s)`,
+      `${rateLabel} · Emitido: ${emittedStr}`
+    );
+    const h2 = sh2.addHeaderRow([
+      { label: "Cliente / Taller" },
+      { label: "Documento" },
+      { label: "Tipo", align: "center" },
+      { label: "Facturas", align: "right" },
+      { label: "Facturado ($)", align: "right" },
+      { label: "Abonado ($)", align: "right" },
+      { label: "Saldo ($)", align: "right" },
+      { label: "Máx. Días", align: "right" }
+    ], { freeze: true });
+    if (m.cxcByClient.length) {
+      const sR = h2 + 1;
+      m.cxcByClient.forEach((c, idx) => {
+        const z = idx % 2 === 1;
+        sh2.addRow([
+          { t: "s", v: c.nombre, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: c.documento || "—", s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: c.esAliado ? "ALIADO" : "PARTICULAR", s: z ? S.CENTER_Z : S.CENTER },
+          { t: "n", v: c.facturas, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: Number(c.totalFacturado.toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number(c.abonado.toFixed(2)), s: z ? S.USD_GREEN_Z : S.USD_GREEN },
+          { t: "n", v: Number(c.saldo.toFixed(2)), s: z ? S.USD_RED_Z : S.USD_RED },
+          { t: "n", v: c.maxDias, s: z ? S.INT_Z : S.INT }
+        ]);
+      });
+      const eR = h2 + m.cxcByClient.length;
+      sh2.addRow([
+        { t: "s", v: `TOTAL (${m.cxcByClient.length} clientes)`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(D${sR}:D${eR})`, v: m.cxcByClient.reduce((a, c) => a + c.facturas, 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(E${sR}:E${eR})`, v: Number(m.cxcByClient.reduce((a, c) => a + c.totalFacturado, 0).toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(F${sR}:F${eR})`, v: Number(m.cxcByClient.reduce((a, c) => a + c.abonado, 0).toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(G${sR}:G${eR})`, v: Number(m.cxcByClient.reduce((a, c) => a + c.saldo, 0).toFixed(2)), s: S.TOT_USD_RED },
+        { t: "s", v: "", s: S.TOT_LBL }
+      ], 23);
+      sh2.setAutoFilter(h2, eR);
+    } else {
+      sh2.addEmptyRow("No hay clientes con saldo pendiente.");
+    }
+    sheets.push(sh2.toSpec());
+
+    if (m.cxcManuales && m.cxcManuales.length) {
+      const sh3 = createXlsxSheetBuilder("Préstamos y Migradas", 8, [16, 13, 22, 16, 28, 14, 14, 14]);
+      sh3.addBanner(
+        `RECTIFICADORA RENACER (JOB 8:7) — PRÉSTAMOS Y CxC MIGRADAS`,
+        `${m.cxcManuales.length} cuenta(s) independiente(s) activa(s)`,
+        `${rateLabel} · Emitido: ${emittedStr}`
+      );
+      const h3 = sh3.addHeaderRow([
+        { label: "Código" },
+        { label: "Fecha", align: "center" },
+        { label: "Deudor" },
+        { label: "Tipo" },
+        { label: "Concepto" },
+        { label: "Total ($)", align: "right" },
+        { label: "Cobrado ($)", align: "right" },
+        { label: "Saldo ($)", align: "right" }
+      ], { freeze: true });
+      const sR = h3 + 1;
+      m.cxcManuales.forEach(({ cxc }, idx) => {
+        const z = idx % 2 === 1;
+        sh3.addRow([
+          { t: "s", v: cxc.id_cxc || "", s: z ? S.TEXT_BZ : S.TEXT_B },
+          xlsxDateCell(cxc.fecha_registro, z),
+          { t: "s", v: cxc.deudor || "", s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: formatManualCxcTypeLabel(cxc.tipo).label, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "s", v: cxc.concepto || "", s: z ? S.TEXT_Z : S.TEXT },
+          { t: "n", v: Number((Number(cxc.monto_total) || 0).toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number((Number(cxc.monto_abonado) || 0).toFixed(2)), s: z ? S.USD_GREEN_Z : S.USD_GREEN },
+          { t: "n", v: Number((Number(cxc.saldo_pendiente) || 0).toFixed(2)), s: z ? S.USD_RED_Z : S.USD_RED }
+        ]);
+      });
+      const eR = h3 + m.cxcManuales.length;
+      sh3.addRow([
+        { t: "s", v: `TOTAL (${m.cxcManuales.length})`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(F${sR}:F${eR})`, v: Number(m.cxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_total) || 0), 0).toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(G${sR}:G${eR})`, v: Number(m.cxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_abonado) || 0), 0).toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(H${sR}:H${eR})`, v: Number(m.cxcManuales.reduce((a, x) => a + (Number(x.cxc.saldo_pendiente) || 0), 0).toFixed(2)), s: S.TOT_USD_RED }
+      ], 23);
+      sh3.setAutoFilter(h3, eR);
+      sheets.push(sh3.toSpec());
+    }
   } else if (activeReportTab === "nomina") {
-    rows.push(["Personal", "Tipo", "Ordenes", "Trabajos", "Minutos_Taller", "Devengado_USD", "Adelantos_USD", "Pagado_Vouchers_USD", "Pendiente_Neto_USD", "Puntual_P", "Tardanza_T", "Faltas_F", "Permisos_J", "Diligencia_D"]);
-    m.payrollRows.forEach((r) => {
-      rows.push([
-        r.user.nombre,
-        r.tipo,
-        r.ordenesCount,
-        r.trabajosCount,
-        r.minutosPeriodo,
-        r.devengadoSubs.toFixed(2),
-        r.adelantosPeriodo.toFixed(2),
-        r.pagadoVouchers.toFixed(2),
-        r.netoPendiente.toFixed(2),
-        r.attCounts.P,
-        r.attCounts.T,
-        r.attCounts.F,
-        r.attCounts.J,
-        r.attCounts.D || 0
-      ]);
-    });
+    filename = `Renacer_Nomina_Asistencias_${todayIso}.xlsx`;
+    const sumDev = m.payrollRows.reduce((a, r) => a + r.devengadoSubs, 0);
+    const sumAdv = m.payrollRows.reduce((a, r) => a + r.adelantosPeriodo, 0);
+    const sumPaidCierre = m.payrollRows.reduce((a, r) => a + (Number(r.pagadoVouchersCierre) || 0), 0);
+    const sumPaidTotal = m.payrollRows.reduce((a, r) => a + r.pagadoVouchers, 0);
+    const sumPend = m.payrollRows.reduce((a, r) => a + r.netoPendiente, 0);
+
+    const sh = createXlsxSheetBuilder("Nómina y Asistencias", 15, [24, 16, 10, 10, 13, 14, 14, 15, 17, 15, 6, 6, 6, 6, 6]);
+    sh.addBanner(
+      `RECTIFICADORA RENACER (JOB 8:7) — NÓMINA, PRODUCCIÓN Y ASISTENCIAS`,
+      `Período: ${m.periodText} · ${m.payrollRows.length} persona(s)`,
+      `Total Pagado Vouchers incluye Vales/Adelantos + Pago de Cierre · ${rateLabel} · Emitido: ${emittedStr}`
+    );
+    sh.addKpiRow([
+      { label: "PRODUCCIÓN DESTAJO ($)", t: "n", v: Number(sumDev.toFixed(2)), s: S.KPI_USD },
+      { label: "VALES / ADELANTOS ($)", t: "n", v: Number(sumAdv.toFixed(2)), s: S.KPI_USD_RED },
+      { label: "TOTAL PAGADO VOUCHERS ($)", t: "n", v: Number(sumPaidTotal.toFixed(2)), s: S.KPI_USD_GREEN },
+      { label: "NETO PENDIENTE ($)", t: "n", v: Number(sumPend.toFixed(2)), s: S.KPI_USD }
+    ]);
+    const hdrRow = sh.addHeaderRow([
+      { label: "Personal / Aliado" },
+      { label: "Tipo" },
+      { label: "Órdenes", align: "right" },
+      { label: "Trabajos", align: "right" },
+      { label: "Horas Taller", align: "center" },
+      { label: "Devengado ($)", align: "right" },
+      { label: "Vales / Adel. ($)", align: "right" },
+      { label: "Cierre Voucher ($)", align: "right" },
+      { label: "Total Pagado Vch ($)", align: "right" },
+      { label: "Neto Pendiente ($)", align: "right" },
+      { label: "P", align: "center" },
+      { label: "T", align: "center" },
+      { label: "F", align: "center" },
+      { label: "J", align: "center" },
+      { label: "D", align: "center" }
+    ], { freeze: true });
+    if (m.payrollRows.length) {
+      const sR = hdrRow + 1;
+      m.payrollRows.forEach((r, idx) => {
+        const z = idx % 2 === 1;
+        const cierreVal = Number(r.pagadoVouchersCierre) || 0;
+        sh.addRow([
+          { t: "s", v: r.user.nombre, s: z ? S.TEXT_BZ : S.TEXT_B },
+          { t: "s", v: r.tipo, s: z ? S.TEXT_Z : S.TEXT },
+          { t: "n", v: r.ordenesCount, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: r.trabajosCount, s: z ? S.INT_Z : S.INT },
+          { t: "s", v: formatMinutes(r.minutosPeriodo), s: z ? S.CENTER_Z : S.CENTER },
+          { t: "n", v: Number(r.devengadoSubs.toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number(r.adelantosPeriodo.toFixed(2)), s: r.adelantosPeriodo > 0 ? (z ? S.USD_RED_Z : S.USD_RED) : (z ? S.USD_Z : S.USD) },
+          { t: "n", v: Number(cierreVal.toFixed(2)), s: z ? S.USD_Z : S.USD },
+          { t: "n", v: Number(r.pagadoVouchers.toFixed(2)), s: z ? S.USD_GREEN_Z : S.USD_GREEN },
+          { t: "n", v: Number(r.netoPendiente.toFixed(2)), s: z ? S.USD_AMBER_Z : S.USD_AMBER },
+          { t: "n", v: r.attCounts.P || 0, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: r.attCounts.T || 0, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: r.attCounts.F || 0, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: r.attCounts.J || 0, s: z ? S.INT_Z : S.INT },
+          { t: "n", v: r.attCounts.D || 0, s: z ? S.INT_Z : S.INT }
+        ]);
+      });
+      const eR = hdrRow + m.payrollRows.length;
+      sh.addRow([
+        { t: "s", v: `TOTALES (${m.payrollRows.length} personas)`, s: S.TOT_LBL },
+        { t: "s", v: "", s: S.TOT_LBL },
+        { t: "f", f: `SUM(C${sR}:C${eR})`, v: m.payrollRows.reduce((a, r) => a + r.ordenesCount, 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(D${sR}:D${eR})`, v: m.payrollRows.reduce((a, r) => a + r.trabajosCount, 0), s: S.TOT_INT },
+        { t: "s", v: formatMinutes(m.payrollRows.reduce((a, r) => a + r.minutosPeriodo, 0)), s: S.TOT_LBL },
+        { t: "f", f: `SUM(F${sR}:F${eR})`, v: Number(sumDev.toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(G${sR}:G${eR})`, v: Number(sumAdv.toFixed(2)), s: S.TOT_USD_RED },
+        { t: "f", f: `SUM(H${sR}:H${eR})`, v: Number(sumPaidCierre.toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(I${sR}:I${eR})`, v: Number(sumPaidTotal.toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(J${sR}:J${eR})`, v: Number(sumPend.toFixed(2)), s: S.TOT_USD_AMBER },
+        { t: "f", f: `SUM(K${sR}:K${eR})`, v: m.payrollRows.reduce((a, r) => a + (r.attCounts.P || 0), 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(L${sR}:L${eR})`, v: m.payrollRows.reduce((a, r) => a + (r.attCounts.T || 0), 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(M${sR}:M${eR})`, v: m.payrollRows.reduce((a, r) => a + (r.attCounts.F || 0), 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(N${sR}:N${eR})`, v: m.payrollRows.reduce((a, r) => a + (r.attCounts.J || 0), 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(O${sR}:O${eR})`, v: m.payrollRows.reduce((a, r) => a + (r.attCounts.D || 0), 0), s: S.TOT_INT }
+      ], 23);
+      sh.setAutoFilter(hdrRow, eR);
+    } else {
+      sh.addEmptyRow("Sin registros de nómina o asistencia en este período.");
+    }
+    sheets.push(sh.toSpec());
   }
 
-  const csvCell = (v) => `"${String(((_v) => (_v !== null && _v !== undefined ? _v : ("")))(v)).replace(/"/g, '""')}"`;
-  const csvContent = "\uFEFF" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  return { filename, sheets };
+}
+
+function exportActiveExecutiveReportExcel() {
+  const m = buildExecutiveReportsModel();
+  const { filename, sheets } = buildExecutiveReportExcelWorkbookData(m);
+  const bytes = buildStyledXlsxUint8Array(sheets);
+  const blob = new Blob([bytes], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -43648,6 +46309,11 @@ function exportActiveExecutiveReportCsv() {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`Archivo ${filename} descargado listo para abrir en Excel.`, "success");
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  showToast(`Excel con formato (${filename}) descargado correctamente.`, "success");
+  return { filename, bytes, sheetsCount: sheets.length };
+}
+
+function exportActiveExecutiveReportCsv() {
+  return exportActiveExecutiveReportExcel();
 }
