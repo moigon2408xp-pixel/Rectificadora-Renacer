@@ -468,7 +468,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.12.v54.1";
+const CURRENT_APP_VERSION = "2026.12.12.v54.2";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -7317,7 +7317,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v54.1 · Motor listo";
+      st.textContent = "v54.2 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -42622,6 +42622,8 @@ const PROFIT_STAGE_DEFS = [
   { key: "archivado", label: "Archivado" }
 ];
 let reportProfitStages = PROFIT_STAGE_DEFS.map((s) => s.key);
+let reportCxcStages = PROFIT_STAGE_DEFS.map((s) => s.key);
+let reportCxcIncludeManual = true;
 let reportFinancialSelectedCategories = null; // null = todas las categorías activas en Informe Financiero
 let reportCostSelectedCategories = undefined; // undefined = usar guardadas o todas; null = todas; [] = seleccionadas
 
@@ -42982,6 +42984,135 @@ function renderProfitStageFilterBarHtml(baseOrdersForCounts, exitOrdersForCounts
           </button>
         </div>
       ` : "")}
+    </div>
+  `;
+}
+
+function toggleReportCxcStage(stageKey) {
+  const k = String(stageKey || "").trim();
+  if (!k) return;
+  const idx = reportCxcStages.indexOf(k);
+  if (idx >= 0) reportCxcStages.splice(idx, 1);
+  else reportCxcStages.push(k);
+  renderScreen();
+}
+
+function toggleReportCxcManual() {
+  reportCxcIncludeManual = !reportCxcIncludeManual;
+  renderScreen();
+}
+
+function setReportCxcStagePreset(preset) {
+  if (preset === "confirmados") {
+    reportCxcStages = ["servicio", "calidad", "entrega", "archivado"];
+    reportCxcIncludeManual = true;
+  } else if (preset === "listas") {
+    reportCxcStages = ["calidad", "entrega", "archivado"];
+    reportCxcIncludeManual = true;
+  } else if (preset === "entregables") {
+    reportCxcStages = ["entrega", "archivado"];
+    reportCxcIncludeManual = true;
+  } else if (preset === "archivado") {
+    reportCxcStages = ["archivado"];
+    reportCxcIncludeManual = false;
+  } else {
+    reportCxcStages = PROFIT_STAGE_DEFS.map((s) => s.key);
+    reportCxcIncludeManual = true;
+  }
+  renderScreen();
+}
+
+function getReportCxcStageSummaryLabel(manualCount) {
+  const hasManual = Number(manualCount) > 0;
+  const allStages = reportCxcStages.length === PROFIT_STAGE_DEFS.length;
+  if (allStages && reportCxcIncludeManual) {
+    return hasManual ? "Todas las etapas (1–6 + Arch.) + Préstamos/Migradas" : "Todas las etapas (1–6 + Arch.)";
+  }
+  const parts = PROFIT_STAGE_DEFS
+    .filter((s) => reportCxcStages.includes(s.key))
+    .map((s) => s.label);
+  if (reportCxcIncludeManual && hasManual) {
+    parts.push("Préstamos / Migradas");
+  }
+  if (!parts.length) return "Ninguna etapa marcada";
+  return parts.join(", ");
+}
+
+function renderCxcStageFilterBarHtml(allCxcOrders, allCxcManuales) {
+  const countsMap = {};
+  const sumsMap = {};
+  PROFIT_STAGE_DEFS.forEach((s) => {
+    countsMap[s.key] = 0;
+    sumsMap[s.key] = 0;
+  });
+  (Array.isArray(allCxcOrders) ? allCxcOrders : []).forEach((x) => {
+    if (!x || !x.order) return;
+    const k = getOrderProfitStageKey(x.order);
+    if (countsMap[k] !== undefined) {
+      countsMap[k] += 1;
+      sumsMap[k] = Number((sumsMap[k] + (Number(x.order.saldo_pendiente) || 0)).toFixed(2));
+    }
+  });
+  const manualList = Array.isArray(allCxcManuales) ? allCxcManuales : [];
+  const manualCount = manualList.length;
+  const manualSum = Number(manualList.reduce((a, x) => a + (Number((x && x.cxc && x.cxc.saldo_pendiente) || 0)), 0).toFixed(2));
+
+  const isAll = reportCxcStages.length === PROFIT_STAGE_DEFS.length && (reportCxcIncludeManual || manualCount === 0);
+  const isConf = reportCxcStages.length === 4 && ["servicio", "calidad", "entrega", "archivado"].every((k) => reportCxcStages.includes(k)) && (reportCxcIncludeManual || manualCount === 0);
+  const isListas = reportCxcStages.length === 3 && ["calidad", "entrega", "archivado"].every((k) => reportCxcStages.includes(k)) && (reportCxcIncludeManual || manualCount === 0);
+  const isEntregables = reportCxcStages.length === 2 && ["entrega", "archivado"].every((k) => reportCxcStages.includes(k)) && (reportCxcIncludeManual || manualCount === 0);
+  const isArchOnly = reportCxcStages.length === 1 && reportCxcStages[0] === "archivado" && (!reportCxcIncludeManual || manualCount === 0);
+
+  const cntConf = (countsMap.servicio || 0) + (countsMap.calidad || 0) + (countsMap.entrega || 0) + (countsMap.archivado || 0);
+  const cntListas = (countsMap.calidad || 0) + (countsMap.entrega || 0) + (countsMap.archivado || 0);
+  const cntEntreg = (countsMap.entrega || 0) + (countsMap.archivado || 0);
+  const cntArch = countsMap.archivado || 0;
+
+  return `
+    <div class="profit-stage-filter-bar no-print-in-report" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span style="font-size:11.5px; font-weight:900; color:var(--gold-readable); text-transform:uppercase;">
+          <i class="fas fa-filter"></i> Filtrar Facturas por Cobrar por Estado Actual (Selección Múltiple):
+        </span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn ${isAll ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportCxcStagePreset('todos')">
+            Todas (${(allCxcOrders || []).length + manualCount})
+          </button>
+          <button type="button" class="btn ${isConf ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportCxcStagePreset('confirmados')" title="Excluye presupuestos en Recepción, Diagnóstico y Aprobación">
+            Confirmadas 4–Arch. (${cntConf})
+          </button>
+          <button type="button" class="btn ${isListas ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportCxcStagePreset('listas')" title="Órdenes en 5. Calidad, 6. Entrega y Archivadas">
+            <i class="fas fa-check-double"></i> Listas + Arch. (${cntListas})
+          </button>
+          <button type="button" class="btn ${isEntregables ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportCxcStagePreset('entregables')" title="Cobros exigibles en 6. Entrega + Archivadas">
+            <i class="fas fa-clipboard-check"></i> En Entrega + Arch. (${cntEntreg})
+          </button>
+          <button type="button" class="btn ${isArchOnly ? "btn--gold" : "btn--ghost"} btn--xs" onclick="setReportCxcStagePreset('archivado')" title="Únicamente piezas ya entregadas físicamente (Archivadas) con saldo pendiente">
+            <i class="fas fa-box-archive"></i> Solo Archivadas (${cntArch})
+          </button>
+        </div>
+      </div>
+      <div class="profit-stage-chips-row">
+        ${PROFIT_STAGE_DEFS.map((st) => {
+          const checked = reportCxcStages.includes(st.key);
+          const cnt = countsMap[st.key] || 0;
+          const sum = sumsMap[st.key] || 0;
+          return `
+            <button type="button" class="profit-stage-chip ${checked ? "is-selected" : ""}" onclick="toggleReportCxcStage('${st.key}')" title="${st.label}: ${cnt} factura(s) · $${sum.toFixed(2)}">
+              <i class="fas ${checked ? "fa-check-square" : "fa-square"}" style="font-size:12px;"></i>
+              <span>${st.label}</span>
+              <span style="opacity:0.8;">(${cnt}${sum > 0 ? ` · $${sum.toFixed(0)}` : ""})</span>
+            </button>
+          `;
+        }).join("")}
+        ${manualCount > 0 ? `
+          <button type="button" class="profit-stage-chip ${reportCxcIncludeManual ? "is-selected" : ""}" onclick="toggleReportCxcManual()" title="Incluir o excluir Préstamos y Cuentas por Cobrar Migradas independientes">
+            <i class="fas ${reportCxcIncludeManual ? "fa-check-square" : "fa-square"}" style="font-size:12px;"></i>
+            <span>Préstamos / Migradas</span>
+            <span style="opacity:0.8;">(${manualCount}${manualSum > 0 ? ` · $${manualSum.toFixed(0)}` : ""})</span>
+          </button>
+        ` : ""}
+      </div>
     </div>
   `;
 }
@@ -43764,30 +43895,48 @@ function buildExecutiveReportsModel() {
       cxcManuales.reduce((a, x) => a + (Number(x.cxc.saldo_pendiente) || 0), 0)
     ).toFixed(2)
   );
-  const cxcByClientMap = {};
-  cxcOrders.forEach(({ order, days }) => {
-    const key = order.cliente_id || order.documento_cliente || order.nombre_cliente || "Cliente";
-    if (!cxcByClientMap[key]) {
-      const cli = (db.clientes || []).find((c) => c.id_cliente === order.cliente_id);
-      cxcByClientMap[key] = {
-        nombre: order.nombre_cliente || "Cliente",
-        documento: order.documento_cliente || "-",
-        esAliado: Boolean(cli && cli.es_taller_aliado),
-        facturas: 0,
-        totalFacturado: 0,
-        abonado: 0,
-        saldo: 0,
-        maxDias: 0
-      };
-    }
-    const g = cxcByClientMap[key];
-    g.facturas += 1;
-    g.totalFacturado += Number(order.monto_total) || 0;
-    g.abonado += Number(order.monto_abonado) || 0;
-    g.saldo += Number(order.saldo_pendiente) || 0;
-    if (days > g.maxDias) g.maxDias = days;
-  });
-  const cxcByClient = Object.values(cxcByClientMap).sort((a, b) => b.saldo - a.saldo);
+  const groupCxcOrdersByClient = (list) => {
+    const map = {};
+    (list || []).forEach(({ order, days }) => {
+      const key = order.cliente_id || order.documento_cliente || order.nombre_cliente || "Cliente";
+      if (!map[key]) {
+        const cli = (db.clientes || []).find((c) => c.id_cliente === order.cliente_id);
+        map[key] = {
+          nombre: order.nombre_cliente || "Cliente",
+          documento: order.documento_cliente || "-",
+          esAliado: Boolean(cli && cli.es_taller_aliado),
+          facturas: 0,
+          totalFacturado: 0,
+          abonado: 0,
+          saldo: 0,
+          maxDias: 0
+        };
+      }
+      const g = map[key];
+      g.facturas += 1;
+      g.totalFacturado += Number(order.monto_total) || 0;
+      g.abonado += Number(order.monto_abonado) || 0;
+      g.saldo += Number(order.saldo_pendiente) || 0;
+      if (days > g.maxDias) g.maxDias = days;
+    });
+    return Object.values(map).sort((a, b) => b.saldo - a.saldo);
+  };
+  const cxcByClient = groupCxcOrdersByClient(cxcOrders);
+
+  // Filtro multi-etapa exclusivo de Informes -> Facturas por Cobrar (v54.2)
+  const cxcIsFiltered =
+    reportCxcStages.length !== PROFIT_STAGE_DEFS.length ||
+    (!reportCxcIncludeManual && cxcManuales.length > 0);
+  const cxcFilteredOrders = cxcOrders.filter((x) => reportCxcStages.includes(getOrderProfitStageKey(x.order)));
+  const cxcFilteredManuales = reportCxcIncludeManual ? cxcManuales : [];
+  const cxcFilteredByClient = groupCxcOrdersByClient(cxcFilteredOrders);
+  const totalCxCFiltered = Number(
+    (
+      cxcFilteredOrders.reduce((a, x) => a + (Number(x.order.saldo_pendiente) || 0), 0) +
+      cxcFilteredManuales.reduce((a, x) => a + (Number(x.cxc.saldo_pendiente) || 0), 0)
+    ).toFixed(2)
+  );
+  const cxcStageLabel = getReportCxcStageSummaryLabel(cxcManuales.length);
 
   const cxpActivas = (db.cuentas_por_pagar || []).filter((c) => c.estado === "activa");
   const totalCxP = Number(cxpActivas.reduce((a, c) => a + (Number(c.saldo_pendiente) || 0), 0).toFixed(2));
@@ -43919,6 +44068,12 @@ function buildExecutiveReportsModel() {
     cxcManuales,
     cxcByClient,
     totalCxC,
+    cxcIsFiltered,
+    cxcFilteredOrders,
+    cxcFilteredManuales,
+    cxcFilteredByClient,
+    totalCxCFiltered,
+    cxcStageLabel,
     cxpActivas,
     totalCxP,
     payrollRows
@@ -44520,17 +44675,41 @@ function renderReportsCenterScreen() {
       </div>
     `;
   } else if (activeReportTab === "cxc") {
+    const activeCxcOrders = Array.isArray(m.cxcFilteredOrders) ? m.cxcFilteredOrders : m.cxcOrders;
+    const activeCxcManuales = Array.isArray(m.cxcFilteredManuales) ? m.cxcFilteredManuales : (m.cxcManuales || []);
+    const activeCxcByClient = Array.isArray(m.cxcFilteredByClient) ? m.cxcFilteredByClient : m.cxcByClient;
+    const activeTotalCxC = m.totalCxCFiltered !== undefined ? m.totalCxCFiltered : m.totalCxC;
+    const sumClientFact = activeCxcByClient.reduce((a, c) => a + c.totalFacturado, 0);
+    const sumClientAbon = activeCxcByClient.reduce((a, c) => a + c.abonado, 0);
+    const sumClientSaldo = activeCxcByClient.reduce((a, c) => a + c.saldo, 0);
+    const sumOrdersSaldo = activeCxcOrders.reduce((a, x) => a + (Number(x.order.saldo_pendiente) || 0), 0);
+    const sumManualTot = activeCxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_total) || 0), 0);
+    const sumManualAbon = activeCxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_abonado) || 0), 0);
+    const sumManualSaldo = activeCxcManuales.reduce((a, x) => a + (Number(x.cxc.saldo_pendiente) || 0), 0);
+
     bodyHtml = `
+      ${renderCxcStageFilterBarHtml(m.cxcOrders, m.cxcManuales)}
+      ${m.cxcIsFiltered ? `
+        <div style="background:rgba(245,223,0,0.08); border:1px solid rgba(245,223,0,0.38); border-radius:10px; padding:8px 12px; margin-bottom:12px; font-size:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <span>
+            <i class="fas fa-filter" style="color:var(--gold-readable);"></i>
+            <strong>Etapas seleccionadas:</strong> ${escapeHtml(m.cxcStageLabel || "")}
+            · <span style="opacity:0.85;">Global todas las etapas: <strong>$${m.totalCxC.toFixed(2)}</strong> (${m.cxcOrders.length + (m.cxcManuales ? m.cxcManuales.length : 0)} cta/s)</span>
+          </span>
+          <button type="button" class="btn btn--ghost btn--xs no-print-in-report" onclick="setReportCxcStagePreset('todos')">Ver Todas</button>
+        </div>
+      ` : ""}
+
       <div class="kpi-strip" style="margin-bottom:14px;">
         <div class="kpi-card">
-          <span class="kpi-label">Total Cuentas por Cobrar</span>
-          <div class="kpi-value" style="color:#dc2626;">$${m.totalCxC.toFixed(2)}</div>
-          <span class="kpi-sub">≈ ${(m.totalCxC * m.tasaBcv).toLocaleString("es-VE", { maximumFractionDigits: 0 })} Bs. (BCV €)</span>
+          <span class="kpi-label">${m.cxcIsFiltered ? "Cuentas por Cobrar (Etapas Seleccionadas)" : "Total Cuentas por Cobrar"}</span>
+          <div class="kpi-value" style="color:#dc2626;">$${activeTotalCxC.toFixed(2)}</div>
+          <span class="kpi-sub">≈ ${(activeTotalCxC * m.tasaBcv).toLocaleString("es-VE", { maximumFractionDigits: 0 })} Bs. (${isManualWorkshopRateActive() ? "Tasa Taller" : "BCV €"})${m.cxcIsFiltered ? ` · Global: $${m.totalCxC.toFixed(2)}` : ""}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Facturas / Cuentas con Saldo</span>
-          <div class="kpi-value" style="color:#d97706;">${m.cxcOrders.length + (m.cxcManuales ? m.cxcManuales.length : 0)}</div>
-          <span class="kpi-sub">${m.cxcOrders.length} factura(s) · ${m.cxcManuales ? m.cxcManuales.length : 0} préstamo/migrada(s)</span>
+          <div class="kpi-value" style="color:#d97706;">${activeCxcOrders.length + activeCxcManuales.length}</div>
+          <span class="kpi-sub">${activeCxcOrders.length} factura(s) · ${activeCxcManuales.length} préstamo/migrada(s)</span>
         </div>
       </div>
 
@@ -44549,7 +44728,7 @@ function renderReportsCenterScreen() {
             </tr>
           </thead>
           <tbody>
-            ${m.cxcByClient.length ? m.cxcByClient.map((c) => `
+            ${activeCxcByClient.length ? activeCxcByClient.map((c) => `
               <tr>
                 <td><strong>${escapeHtml(c.nombre)}</strong> <span style="font-size:11px; color:var(--text-muted);">(${escapeHtml(c.documento)})</span></td>
                 <td><span class="state-badge ${c.esAliado ? "state-badge--exec" : "state-badge--diag"}" style="font-size:10px;">${c.esAliado ? "ALIADO" : "PARTICULAR"}</span></td>
@@ -44559,13 +44738,24 @@ function renderReportsCenterScreen() {
                 <td style="text-align:right; font-family:'JetBrains Mono',monospace; font-weight:900; color:#dc2626;">$${c.saldo.toFixed(2)}</td>
                 <td style="text-align:right; font-weight:800;">${c.maxDias} día(s)</td>
               </tr>
-            `).join("") : `<tr><td colspan="7" style="text-align:center; padding:20px; color:#16a34a; font-weight:800;">¡Excelente! No hay facturas pendientes por cobrar.</td></tr>`}
+            `).join("") : `<tr><td colspan="7" style="text-align:center; padding:20px; color:${m.cxcIsFiltered ? "var(--text-muted)" : "#16a34a"}; font-weight:800;">${m.cxcIsFiltered ? "No hay facturas con saldo pendiente en las etapas marcadas." : "¡Excelente! No hay facturas pendientes por cobrar."}</td></tr>`}
           </tbody>
+          ${activeCxcByClient.length ? `
+          <tfoot>
+            <tr style="font-weight:900; background:var(--bg-subtle);">
+              <td colspan="2">TOTAL CLIENTES (${activeCxcByClient.length})</td>
+              <td style="text-align:right;">${activeCxcOrders.length}</td>
+              <td style="text-align:right; font-family:'JetBrains Mono',monospace;">$${sumClientFact.toFixed(2)}</td>
+              <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#16a34a;">$${sumClientAbon.toFixed(2)}</td>
+              <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#dc2626;">$${sumClientSaldo.toFixed(2)}</td>
+              <td></td>
+            </tr>
+          </tfoot>` : ""}
         </table>
       </div>
 
-      ${m.cxcOrders.length ? `
-      <h3 style="font-size:14px; font-weight:900; margin:10px 0 8px;">Detalle de Facturas Pendientes</h3>
+      ${activeCxcOrders.length ? `
+      <h3 style="font-size:14px; font-weight:900; margin:10px 0 8px;">Detalle de Facturas Pendientes (${activeCxcOrders.length})</h3>
       <div class="data-table-wrapper">
         <table class="renacer-table">
           <thead>
@@ -44580,7 +44770,7 @@ function renderReportsCenterScreen() {
             </tr>
           </thead>
           <tbody>
-            ${m.cxcOrders.map(({ order, days }) => `
+            ${activeCxcOrders.map(({ order, days }) => `
               <tr>
                 <td><strong>#${escapeHtml(order.codigo_troquel)}</strong></td>
                 <td>${formatDateHuman(order.fecha_ingreso, false)}</td>
@@ -44592,9 +44782,16 @@ function renderReportsCenterScreen() {
               </tr>
             `).join("")}
           </tbody>
+          <tfoot>
+            <tr style="font-weight:900; background:var(--bg-subtle);">
+              <td colspan="5">TOTAL FACTURAS PENDIENTES (${activeCxcOrders.length})</td>
+              <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#dc2626;">$${sumOrdersSaldo.toFixed(2)}</td>
+              <td></td>
+            </tr>
+          </tfoot>
         </table>
       </div>` : ""}
-      ${m.cxcManuales && m.cxcManuales.length ? `
+      ${activeCxcManuales.length ? `
       <h3 style="font-size:14px; font-weight:900; margin:16px 0 8px;">Préstamos y Cuentas por Cobrar Migradas (Independientes)</h3>
       <div class="data-table-wrapper">
         <table class="renacer-table">
@@ -44610,7 +44807,7 @@ function renderReportsCenterScreen() {
             </tr>
           </thead>
           <tbody>
-            ${m.cxcManuales.map(({ cxc }) => `
+            ${activeCxcManuales.map(({ cxc }) => `
               <tr>
                 <td><strong>${escapeHtml(cxc.deudor)}</strong></td>
                 <td>${escapeHtml(formatManualCxcTypeLabel(cxc.tipo).label)}</td>
@@ -44622,6 +44819,14 @@ function renderReportsCenterScreen() {
               </tr>
             `).join("")}
           </tbody>
+          <tfoot>
+            <tr style="font-weight:900; background:var(--bg-subtle);">
+              <td colspan="4">TOTAL PRÉSTAMOS / MIGRADAS (${activeCxcManuales.length})</td>
+              <td style="text-align:right; font-family:'JetBrains Mono',monospace;">$${sumManualTot.toFixed(2)}</td>
+              <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#16a34a;">$${sumManualAbon.toFixed(2)}</td>
+              <td style="text-align:right; font-family:'JetBrains Mono',monospace; color:#dc2626;">$${sumManualSaldo.toFixed(2)}</td>
+            </tr>
+          </tfoot>
         </table>
       </div>` : ""}
     `;
@@ -44822,7 +45027,7 @@ function printActiveExecutiveReport() {
     <div class="hdr">
       <div>
         <h1>RECTIFICADORA RENACER (JOB 8:7)</h1>
-        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitDateModeLabel ? ` · Base: ${escapeHtml(m.profitDateModeLabel)}` : (activeReportTab === "ventas" && m.reportDateModeLabel ? ` · Base: ${escapeHtml(m.reportDateModeLabel)}` : "")}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}${activeReportTab === "financiero" && m.finCategoriesFiltered ? ` · ${escapeHtml(m.finCategoriesSummaryLabel)}` : ""}${activeReportTab === "costos" && m.costCategoriesFiltered ? ` · ${escapeHtml(m.costCategoriesSummaryLabel)}` : ""}</small>
+        <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitDateModeLabel ? ` · Base: ${escapeHtml(m.profitDateModeLabel)}` : (activeReportTab === "ventas" && m.reportDateModeLabel ? ` · Base: ${escapeHtml(m.reportDateModeLabel)}` : "")}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}${activeReportTab === "cxc" && m.cxcStageLabel ? ` · Etapas: ${escapeHtml(m.cxcStageLabel)}` : ""}${activeReportTab === "financiero" && m.finCategoriesFiltered ? ` · ${escapeHtml(m.finCategoriesSummaryLabel)}` : ""}${activeReportTab === "costos" && m.costCategoriesFiltered ? ` · ${escapeHtml(m.costCategoriesSummaryLabel)}` : ""}</small>
       </div>
       <div style="text-align:right;font-size:11px;">
         <div><strong>Emitido:</strong> ${new Date().toLocaleString("es-VE")}</div>
@@ -46032,21 +46237,26 @@ function buildExecutiveReportExcelWorkbookData(m) {
     sheets.push(sh.toSpec());
   } else if (activeReportTab === "cxc") {
     filename = `Renacer_Facturas_Por_Cobrar_${todayIso}.xlsx`;
-    const cxcDeliveredCnt = m.cxcOrders.filter((x) => getOrderDeliveryExportStatus(x.order).isDelivered).length;
-    const cxcNotDeliveredCnt = m.cxcOrders.length - cxcDeliveredCnt;
+    const activeCxcOrders = Array.isArray(m.cxcFilteredOrders) ? m.cxcFilteredOrders : m.cxcOrders;
+    const activeCxcManuales = Array.isArray(m.cxcFilteredManuales) ? m.cxcFilteredManuales : (m.cxcManuales || []);
+    const activeCxcByClient = Array.isArray(m.cxcFilteredByClient) ? m.cxcFilteredByClient : m.cxcByClient;
+    const activeTotalCxC = m.totalCxCFiltered !== undefined ? m.totalCxCFiltered : m.totalCxC;
+    const cxcDeliveredCnt = activeCxcOrders.filter((x) => getOrderDeliveryExportStatus(x.order).isDelivered).length;
+    const cxcNotDeliveredCnt = activeCxcOrders.length - cxcDeliveredCnt;
+    const cxcStageSubtitle = m.cxcStageLabel ? ` · Etapas: ${m.cxcStageLabel}` : "";
 
     // Hoja 1: Detalle de Facturas Pendientes (con Entregado)
     const sh1 = createXlsxSheetBuilder("Facturas Pendientes", 12, [12, 13, 13, 12, 23, 22, 15, 18, 14, 14, 15, 10]);
     sh1.addBanner(
       `RECTIFICADORA RENACER (JOB 8:7) — FACTURAS POR COBRAR`,
-      `Estado de cartera al ${formatDateHuman(todayIso, false)} · ${m.cxcOrders.length} factura(s) · ${m.cxcManuales ? m.cxcManuales.length : 0} préstamo/migrada(s)`,
-      `Entregadas con saldo: ${cxcDeliveredCnt} · En Taller / Por Retirar: ${cxcNotDeliveredCnt} · ${rateLabel} · Emitido: ${emittedStr}`
+      `Estado de cartera al ${formatDateHuman(todayIso, false)}${cxcStageSubtitle}`,
+      `${activeCxcOrders.length} factura(s) · ${activeCxcManuales.length} préstamo/migrada(s) · Entregadas: ${cxcDeliveredCnt} · En Taller/Por Retirar: ${cxcNotDeliveredCnt}${m.cxcIsFiltered ? ` · Global todas las etapas: $${m.totalCxC.toFixed(2)}` : ""} · ${rateLabel} · Emitido: ${emittedStr}`
     );
     sh1.addKpiRow([
-      { label: "TOTAL CUENTAS POR COBRAR ($)", t: "n", v: Number(m.totalCxC.toFixed(2)), s: S.KPI_USD_RED },
-      { label: "FACTURAS CON SALDO", t: "n", v: m.cxcOrders.length, s: S.KPI_INT },
+      { label: m.cxcIsFiltered ? "CxC ETAPAS SELECCIONADAS ($)" : "TOTAL CUENTAS POR COBRAR ($)", t: "n", v: Number(activeTotalCxC.toFixed(2)), s: S.KPI_USD_RED },
+      { label: "FACTURAS CON SALDO", t: "n", v: activeCxcOrders.length, s: S.KPI_INT },
       { label: "ENTREGADAS CON SALDO", t: "n", v: cxcDeliveredCnt, s: S.KPI_INT },
-      { label: "PRÉSTAMOS / MIGRADAS", t: "n", v: m.cxcManuales ? m.cxcManuales.length : 0, s: S.KPI_INT }
+      { label: "PRÉSTAMOS / MIGRADAS", t: "n", v: activeCxcManuales.length, s: S.KPI_INT }
     ]);
     const h1 = sh1.addHeaderRow([
       { label: "Troquel", align: "center" },
@@ -46062,12 +46272,12 @@ function buildExecutiveReportExcelWorkbookData(m) {
       { label: "Saldo ($)", align: "right" },
       { label: "Días", align: "right" }
     ], { freeze: true });
-    if (m.cxcOrders.length) {
+    if (activeCxcOrders.length) {
       const sR = h1 + 1;
       let sumTot = 0;
       let sumAb = 0;
       let sumSa = 0;
-      m.cxcOrders.forEach(({ order, days }, idx) => {
+      activeCxcOrders.forEach(({ order, days }, idx) => {
         const z = idx % 2 === 1;
         const deliv = getOrderDeliveryExportStatus(order);
         const veh = `${((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || ""}`.trim() || "—";
@@ -46092,9 +46302,9 @@ function buildExecutiveReportExcelWorkbookData(m) {
           { t: "n", v: Number(days) || 0, s: z ? S.INT_Z : S.INT }
         ]);
       });
-      const eR = h1 + m.cxcOrders.length;
+      const eR = h1 + activeCxcOrders.length;
       sh1.addRow([
-        { t: "s", v: `TOTAL (${m.cxcOrders.length} facturas)`, s: S.TOT_LBL },
+        { t: "s", v: `TOTAL (${activeCxcOrders.length} facturas)`, s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
         { t: "s", v: `${cxcDeliveredCnt} Sí / ${cxcNotDeliveredCnt} No`, s: S.TOT_LBL },
@@ -46109,7 +46319,7 @@ function buildExecutiveReportExcelWorkbookData(m) {
       ], 23);
       sh1.setAutoFilter(h1, eR);
     } else {
-      sh1.addEmptyRow("¡Excelente! No hay facturas pendientes por cobrar.");
+      sh1.addEmptyRow(m.cxcIsFiltered ? "No hay facturas con saldo pendiente en las etapas marcadas." : "¡Excelente! No hay facturas pendientes por cobrar.");
     }
     sheets.push(sh1.toSpec());
 
@@ -46117,7 +46327,7 @@ function buildExecutiveReportExcelWorkbookData(m) {
     const sh2 = createXlsxSheetBuilder("Resumen por Cliente", 8, [26, 16, 14, 10, 15, 14, 15, 14]);
     sh2.addBanner(
       `RECTIFICADORA RENACER (JOB 8:7) — CxC AGRUPADO POR CLIENTE`,
-      `Cartera consolidada al ${formatDateHuman(todayIso, false)} · ${m.cxcByClient.length} cliente(s)`,
+      `Cartera consolidada al ${formatDateHuman(todayIso, false)} · ${activeCxcByClient.length} cliente(s)${cxcStageSubtitle}`,
       `${rateLabel} · Emitido: ${emittedStr}`
     );
     const h2 = sh2.addHeaderRow([
@@ -46130,9 +46340,9 @@ function buildExecutiveReportExcelWorkbookData(m) {
       { label: "Saldo ($)", align: "right" },
       { label: "Máx. Días", align: "right" }
     ], { freeze: true });
-    if (m.cxcByClient.length) {
+    if (activeCxcByClient.length) {
       const sR = h2 + 1;
-      m.cxcByClient.forEach((c, idx) => {
+      activeCxcByClient.forEach((c, idx) => {
         const z = idx % 2 === 1;
         sh2.addRow([
           { t: "s", v: c.nombre, s: z ? S.TEXT_BZ : S.TEXT_B },
@@ -46145,28 +46355,28 @@ function buildExecutiveReportExcelWorkbookData(m) {
           { t: "n", v: c.maxDias, s: z ? S.INT_Z : S.INT }
         ]);
       });
-      const eR = h2 + m.cxcByClient.length;
+      const eR = h2 + activeCxcByClient.length;
       sh2.addRow([
-        { t: "s", v: `TOTAL (${m.cxcByClient.length} clientes)`, s: S.TOT_LBL },
+        { t: "s", v: `TOTAL (${activeCxcByClient.length} clientes)`, s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
-        { t: "f", f: `SUM(D${sR}:D${eR})`, v: m.cxcByClient.reduce((a, c) => a + c.facturas, 0), s: S.TOT_INT },
-        { t: "f", f: `SUM(E${sR}:E${eR})`, v: Number(m.cxcByClient.reduce((a, c) => a + c.totalFacturado, 0).toFixed(2)), s: S.TOT_USD },
-        { t: "f", f: `SUM(F${sR}:F${eR})`, v: Number(m.cxcByClient.reduce((a, c) => a + c.abonado, 0).toFixed(2)), s: S.TOT_USD_GREEN },
-        { t: "f", f: `SUM(G${sR}:G${eR})`, v: Number(m.cxcByClient.reduce((a, c) => a + c.saldo, 0).toFixed(2)), s: S.TOT_USD_RED },
+        { t: "f", f: `SUM(D${sR}:D${eR})`, v: activeCxcByClient.reduce((a, c) => a + c.facturas, 0), s: S.TOT_INT },
+        { t: "f", f: `SUM(E${sR}:E${eR})`, v: Number(activeCxcByClient.reduce((a, c) => a + c.totalFacturado, 0).toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(F${sR}:F${eR})`, v: Number(activeCxcByClient.reduce((a, c) => a + c.abonado, 0).toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(G${sR}:G${eR})`, v: Number(activeCxcByClient.reduce((a, c) => a + c.saldo, 0).toFixed(2)), s: S.TOT_USD_RED },
         { t: "s", v: "", s: S.TOT_LBL }
       ], 23);
       sh2.setAutoFilter(h2, eR);
     } else {
-      sh2.addEmptyRow("No hay clientes con saldo pendiente.");
+      sh2.addEmptyRow(m.cxcIsFiltered ? "No hay clientes con saldo pendiente en las etapas marcadas." : "No hay clientes con saldo pendiente.");
     }
     sheets.push(sh2.toSpec());
 
-    if (m.cxcManuales && m.cxcManuales.length) {
+    if (activeCxcManuales.length) {
       const sh3 = createXlsxSheetBuilder("Préstamos y Migradas", 8, [16, 13, 22, 16, 28, 14, 14, 14]);
       sh3.addBanner(
         `RECTIFICADORA RENACER (JOB 8:7) — PRÉSTAMOS Y CxC MIGRADAS`,
-        `${m.cxcManuales.length} cuenta(s) independiente(s) activa(s)`,
+        `${activeCxcManuales.length} cuenta(s) independiente(s) activa(s)`,
         `${rateLabel} · Emitido: ${emittedStr}`
       );
       const h3 = sh3.addHeaderRow([
@@ -46180,7 +46390,7 @@ function buildExecutiveReportExcelWorkbookData(m) {
         { label: "Saldo ($)", align: "right" }
       ], { freeze: true });
       const sR = h3 + 1;
-      m.cxcManuales.forEach(({ cxc }, idx) => {
+      activeCxcManuales.forEach(({ cxc }, idx) => {
         const z = idx % 2 === 1;
         sh3.addRow([
           { t: "s", v: cxc.id_cxc || "", s: z ? S.TEXT_BZ : S.TEXT_B },
@@ -46193,16 +46403,16 @@ function buildExecutiveReportExcelWorkbookData(m) {
           { t: "n", v: Number((Number(cxc.saldo_pendiente) || 0).toFixed(2)), s: z ? S.USD_RED_Z : S.USD_RED }
         ]);
       });
-      const eR = h3 + m.cxcManuales.length;
+      const eR = h3 + activeCxcManuales.length;
       sh3.addRow([
-        { t: "s", v: `TOTAL (${m.cxcManuales.length})`, s: S.TOT_LBL },
+        { t: "s", v: `TOTAL (${activeCxcManuales.length})`, s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
         { t: "s", v: "", s: S.TOT_LBL },
-        { t: "f", f: `SUM(F${sR}:F${eR})`, v: Number(m.cxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_total) || 0), 0).toFixed(2)), s: S.TOT_USD },
-        { t: "f", f: `SUM(G${sR}:G${eR})`, v: Number(m.cxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_abonado) || 0), 0).toFixed(2)), s: S.TOT_USD_GREEN },
-        { t: "f", f: `SUM(H${sR}:H${eR})`, v: Number(m.cxcManuales.reduce((a, x) => a + (Number(x.cxc.saldo_pendiente) || 0), 0).toFixed(2)), s: S.TOT_USD_RED }
+        { t: "f", f: `SUM(F${sR}:F${eR})`, v: Number(activeCxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_total) || 0), 0).toFixed(2)), s: S.TOT_USD },
+        { t: "f", f: `SUM(G${sR}:G${eR})`, v: Number(activeCxcManuales.reduce((a, x) => a + (Number(x.cxc.monto_abonado) || 0), 0).toFixed(2)), s: S.TOT_USD_GREEN },
+        { t: "f", f: `SUM(H${sR}:H${eR})`, v: Number(activeCxcManuales.reduce((a, x) => a + (Number(x.cxc.saldo_pendiente) || 0), 0).toFixed(2)), s: S.TOT_USD_RED }
       ], 23);
       sh3.setAutoFilter(h3, eR);
       sheets.push(sh3.toSpec());
