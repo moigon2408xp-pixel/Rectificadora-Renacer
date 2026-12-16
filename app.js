@@ -468,7 +468,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.12.v54.2";
+const CURRENT_APP_VERSION = "2026.12.15.v54.3";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -2603,6 +2603,7 @@ function safeJsonParse(val, fallback) {
 function sanitizeSheetsCellStr(val, maxChars = 44000) {
   if (val === undefined || val === null) return "";
   const str = typeof val === "string" ? val : JSON.stringify(val);
+  if (str.startsWith("data:video") || str.startsWith("blob:")) return "";
   if (str.length <= maxChars) return str;
   if (str.startsWith("data:image")) return "";
   return str.slice(0, maxChars);
@@ -2610,7 +2611,10 @@ function sanitizeSheetsCellStr(val, maxChars = 44000) {
 
 function sanitizeSheetsPhotoList(arr, maxChars = 42000) {
   if (!Array.isArray(arr) || arr.length === 0) return "[]";
-  let list = arr.filter(Boolean);
+  let list = arr.filter((item) => {
+    const s = String(item || "").trim();
+    return Boolean(s) && !s.startsWith("data:video") && !s.startsWith("blob:");
+  });
   let json = JSON.stringify(list);
   if (json.length <= maxChars) return json;
   // Mantener primero URLs externas/Drive y luego imágenes comprimidas que quepan en el límite de Google Sheets
@@ -2633,7 +2637,7 @@ function prepareSheetsPayload(sourceDb) {
 
   const safeSecondaryMediaRef = (val, maxInlineChars = 16000) => {
     const s = String(val || "").trim();
-    if (!s) return "";
+    if (!s || s.startsWith("data:video") || s.startsWith("blob:")) return "";
     if (!s.startsWith("data:")) return s;
     return s.length <= maxInlineChars ? s : "";
   };
@@ -4218,6 +4222,349 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
     console.warn("Subida directa a Drive no disponible tras reintento (se usará copia local comprimida):", err2);
   }
   return dataUrl;
+}
+
+/* ============================================================================
+   MOTOR MULTIMEDIA DE VIDEOS + FOTOS EN GOOGLE DRIVE (v54.3)
+   - Los videos se suben directo a la carpeta del pedido en Google Drive.
+   - En Google Sheets SOLO se guarda el enlace (~75 caracteres), CERO peso extra.
+   ============================================================================ */
+const MAX_VIDEO_UPLOAD_MB = 18;
+const MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
+const VIDEO_FALLBACK_POSTER_SVG =
+  "data:image/svg+xml;charset=UTF-8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">' +
+      '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#182254"/></linearGradient></defs>' +
+      '<rect width="320" height="200" fill="url(#g)"/>' +
+      '<text x="160" y="168" fill="#f5df00" font-family="Arial,sans-serif" font-size="13" font-weight="bold" text-anchor="middle">VIDEO EN GOOGLE DRIVE</text>' +
+    '</svg>'
+  );
+const tempVideoPosterCache = new Map();
+const tempLocalVideoBlobUrls = new Set();
+
+function isVideoFile(file) {
+  if (!file) return false;
+  const mime = String(file.type || "").toLowerCase().trim();
+  if (mime.indexOf("video/") === 0) return true;
+  const name = String(file.name || "").toLowerCase().trim();
+  return /\.(mp4|mov|webm|m4v|3gp|3gpp|mkv|avi|ogv)$/i.test(name);
+}
+
+function extractDriveFileIdFromUrl(url) {
+  const s = String(url || "").trim();
+  if (!s) return "";
+  const m1 = s.match(/drive\.google\.com\/file\/d\/([^\/?#&]+)/i);
+  if (m1 && m1[1]) return m1[1];
+  const m2 = s.match(/drive\.google\.com\/(?:thumbnail|uc)\?[^#]*\bid=([^&#]+)/i);
+  if (m2 && m2[1]) return m2[1];
+  return "";
+}
+
+function isVideoMediaUrl(url) {
+  const s = String(url || "").trim();
+  if (!s) return false;
+  if (s.indexOf("#renacer-video") !== -1) return true;
+  if (s.indexOf("data:video/") === 0) return true;
+  if (tempLocalVideoBlobUrls.has(s)) return true;
+  const cleanPath = s.split("?")[0].split("#")[0].toLowerCase();
+  return /\.(mp4|mov|webm|m4v|3gp|3gpp|ogv)$/i.test(cleanPath);
+}
+
+function buildDriveVideoTaggedUrl(fileId) {
+  const id = String(fileId || "").trim();
+  if (!id) return "";
+  return `https://drive.google.com/file/d/${id}/preview#renacer-video`;
+}
+
+function getVideoExternalViewUrl(url) {
+  const s = String(url || "").trim();
+  const id = extractDriveFileIdFromUrl(s);
+  if (id) return `https://drive.google.com/file/d/${id}/view`;
+  return s.replace(/#renacer-video$/i, "");
+}
+
+function getVideoDownloadUrl(url) {
+  const s = String(url || "").trim();
+  const id = extractDriveFileIdFromUrl(s);
+  if (id) return `https://drive.google.com/uc?export=download&id=${id}`;
+  return s.replace(/#renacer-video$/i, "");
+}
+
+function getVideoPosterThumbnailUrl(url) {
+  const s = String(url || "").trim();
+  if (!s) return VIDEO_FALLBACK_POSTER_SVG;
+  if (tempVideoPosterCache.has(s)) return tempVideoPosterCache.get(s);
+  const id = extractDriveFileIdFromUrl(s);
+  if (id) return `https://drive.google.com/thumbnail?id=${id}&sz=w800`;
+  return VIDEO_FALLBACK_POSTER_SVG;
+}
+
+function extractVideoPosterFrame(file) {
+  return new Promise((resolve) => {
+    if (!file || typeof document === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      resolve("");
+      return;
+    }
+    let settled = false;
+    let objUrl = "";
+    const vid = document.createElement("video");
+    const finish = (poster) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        vid.pause();
+        vid.removeAttribute("src");
+        vid.load();
+      } catch (e0) {}
+      if (objUrl) {
+        try { URL.revokeObjectURL(objUrl); } catch (e1) {}
+      }
+      resolve(poster || "");
+    };
+    const timer = setTimeout(() => finish(""), 3500);
+    try {
+      objUrl = URL.createObjectURL(file);
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = "metadata";
+      vid.onloadeddata = () => {
+        try {
+          if (vid.duration && isFinite(vid.duration) && vid.duration > 0.4) {
+            vid.currentTime = Math.min(0.4, vid.duration * 0.15);
+          } else {
+            captureFrame();
+          }
+        } catch (e) {
+          captureFrame();
+        }
+      };
+      const captureFrame = () => {
+        try {
+          const w = vid.videoWidth || 320;
+          const h = vid.videoHeight || 200;
+          const maxW = 360;
+          const scale = w > maxW ? maxW / w : 1;
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(vid, 0, 0, cw, ch);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.65);
+          canvas.width = 0;
+          canvas.height = 0;
+          finish(dataUrl);
+        } catch (e) {
+          finish("");
+        }
+      };
+      vid.onseeked = captureFrame;
+      vid.onerror = () => finish("");
+      vid.src = objUrl;
+    } catch (e) {
+      finish("");
+    }
+  });
+}
+
+function readFileAsRawDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = (ev) => resolve(ev && ev.target ? String(ev.target.result || "") : "");
+      reader.onerror = () => reject(new Error("No se pudo leer el archivo de video."));
+      reader.readAsDataURL(file);
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+function getSafeVideoExtAndMime(file) {
+  const rawMime = String((file && file.type) || "").toLowerCase().trim();
+  const rawName = String((file && file.name) || "").toLowerCase().trim();
+  if (rawMime.indexOf("webm") !== -1 || /\.webm$/.test(rawName)) {
+    return { mime: "video/webm", ext: "webm" };
+  }
+  if (rawMime.indexOf("quicktime") !== -1 || /\.mov$/.test(rawName)) {
+    return { mime: "video/quicktime", ext: "mov" };
+  }
+  if (rawMime.indexOf("3gpp") !== -1 || /\.3gp$/.test(rawName)) {
+    return { mime: "video/3gpp", ext: "3gp" };
+  }
+  return { mime: rawMime && rawMime.indexOf("video/") === 0 ? rawMime : "video/mp4", ext: "mp4" };
+}
+
+async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", driveMeta = null) {
+  if (!file) return { ok: false, error: "No se seleccionó ningún archivo de video." };
+  const sizeBytes = Number(file.size) || 0;
+  const sizeMb = Number((sizeBytes / (1024 * 1024)).toFixed(2));
+  if (sizeBytes > MAX_VIDEO_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      sizeMb,
+      error: `El video pesa ${sizeMb} MB (límite ${MAX_VIDEO_UPLOAD_MB} MB por clip para subida rápida a Google Drive). Graba un video un poco más corto (1–2 min) o en calidad estándar.`
+    };
+  }
+  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    return {
+      ok: false,
+      sizeMb,
+      error: "Para subir videos se necesita conexión a internet (los videos se respaldan directamente en Google Drive para no saturar tu teléfono)."
+    };
+  }
+
+  const meta = driveMeta && typeof driveMeta === "object" ? driveMeta : {};
+  const prefix = meta.category || fileNamePrefix || "video_evidencia";
+  const { mime, ext } = getSafeVideoExtAndMime(file);
+
+  // Capturar fotograma de portada localmente (<300ms) para vista previa instantánea
+  let posterDataUrl = "";
+  try {
+    posterDataUrl = await extractVideoPosterFrame(file);
+  } catch (e0) {}
+
+  let dataUrl = "";
+  try {
+    dataUrl = await readFileAsRawDataUrl(file);
+  } catch (errRead) {
+    return { ok: false, sizeMb, error: "No se pudo leer el video desde tu dispositivo. Intenta de nuevo." };
+  }
+  if (!dataUrl) {
+    return { ok: false, sizeMb, error: "Archivo de video vacío o dañado." };
+  }
+  if (dataUrl.indexOf("data:video/") !== 0) {
+    const commaIdx = dataUrl.indexOf(",");
+    const rawB64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    dataUrl = `data:${mime};base64,${rawB64}`;
+  }
+
+  const sendVideoAttempt = async (attemptTimeoutMs) => {
+    const fileName = `video_${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+    const bodyObj = {
+      action: "upload_photo",
+      base64: dataUrl,
+      fileName,
+      mimeType: mime,
+      mediaType: "video"
+    };
+    if (meta.orderFolder) bodyObj.orderFolder = meta.orderFolder;
+    if (meta.codigoTroquel || meta.troquel) bodyObj.codigoTroquel = meta.codigoTroquel || meta.troquel;
+    if (meta.clienteNombre || meta.cliente) bodyObj.clienteNombre = meta.clienteNombre || meta.cliente;
+    if (meta.category) bodyObj.category = meta.category;
+
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(bodyObj)
+      },
+      attemptTimeoutMs
+    );
+    if (!res || !res.ok) return null;
+    const json = await res.json();
+    if (json && json.success && json.data) {
+      const fid = String(json.data.fileId || extractDriveFileIdFromUrl(json.data.url || "")).trim();
+      const canonicalUrl = fid ? buildDriveVideoTaggedUrl(fid) : String(json.data.url || "");
+      if (canonicalUrl) {
+        if (json.data.rootFolderUrl || json.data.ownerEmail) {
+          saveCachedDriveFolderInfo({
+            rootFolderUrl: json.data.rootFolderUrl || (cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl) || "",
+            ownerEmail: json.data.ownerEmail || (cachedDriveFolderInfo && cachedDriveFolderInfo.ownerEmail) || ""
+          });
+        }
+        return { url: canonicalUrl, fileId: fid, folderName: json.data.folderName || "" };
+      }
+    }
+    return null;
+  };
+
+  const timeoutMs = Math.max(45000, Math.min(110000, 35000 + Math.round(sizeMb * 4500)));
+  let uploaded = null;
+  try {
+    uploaded = await sendVideoAttempt(timeoutMs);
+  } catch (e1) {
+    console.warn("Primer intento de subida de video a Drive falló:", e1);
+  }
+  if (!uploaded && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+    try {
+      await new Promise((r) => setTimeout(r, 900));
+      uploaded = await sendVideoAttempt(Math.max(60000, timeoutMs));
+    } catch (e2) {
+      console.warn("Reintento de subida de video a Drive falló:", e2);
+    }
+  }
+
+  if (!uploaded || !uploaded.url) {
+    return {
+      ok: false,
+      sizeMb,
+      error: `No se pudo completar la subida del video (${sizeMb} MB) a Google Drive. Verifica tu señal de internet o prueba con un clip más corto.`
+    };
+  }
+
+  if (posterDataUrl) {
+    tempVideoPosterCache.set(uploaded.url, posterDataUrl);
+  }
+  return {
+    ok: true,
+    url: uploaded.url,
+    fileId: uploaded.fileId,
+    folderName: uploaded.folderName,
+    posterDataUrl,
+    sizeMb
+  };
+}
+
+function renderMediaThumbHtml(url, options) {
+  const opts = options || {};
+  const rawUrl = String(url || "");
+  const isVid = isVideoMediaUrl(rawUrl);
+  const safeClass = opts.className ? ` ${opts.className}` : "";
+  const sizeClass = opts.size === "xs" ? " video-thumb-wrap--xs" : (opts.size === "sm" ? " video-thumb-wrap--sm" : "");
+  const styleAttr = opts.style ? ` style="${opts.style}"` : "";
+  const onclickAttr = opts.onclick ? ` onclick="${opts.onclick}"` : "";
+  const titleAttr = opts.title ? ` title="${escapeHtml(opts.title)}"` : "";
+  const altAttr = escapeHtml(opts.alt || (isVid ? "Video evidencia" : "Foto evidencia"));
+
+  if (!isVid) {
+    return `<img src="${escapeHtml(rawUrl)}" alt="${altAttr}"${opts.imgClass ? ` class="${opts.imgClass}"` : ""}${styleAttr}${onclickAttr}${titleAttr} />`;
+  }
+  const poster = getVideoPosterThumbnailUrl(rawUrl);
+  const safeFallback = VIDEO_FALLBACK_POSTER_SVG.replace(/'/g, "%27");
+  return `
+    <div class="video-thumb-wrap${sizeClass}${safeClass}"${styleAttr}${onclickAttr}${titleAttr}>
+      <img src="${escapeHtml(poster)}" alt="${altAttr}" onerror="this.onerror=null;this.src='${safeFallback}';" />
+      <span class="video-badge-pill"><i class="fas fa-video"></i> VIDEO</span>
+      <div class="video-play-overlay">
+        <span class="video-play-circle"><i class="fas fa-play"></i></span>
+      </div>
+    </div>
+  `;
+}
+
+function formatDriveStorageBarHtml(info) {
+  if (!info || !(Number(info.storageLimitGb) > 0)) return "";
+  const used = Number(info.storageUsedGb || 0);
+  const limit = Number(info.storageLimitGb || 0);
+  const free = Math.max(0, Number((limit - used).toFixed(2)));
+  const pct = Math.min(100, Math.max(0, Number(info.storageUsedPct || (limit > 0 ? (used / limit) * 100 : 0))));
+  const barColor = pct >= 85 ? "#ef4444" : (pct >= 65 ? "#f59e0b" : "#22c55e");
+  return `
+    <div style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(15,23,42,0.35); border:1px solid rgba(148,163,184,0.22);">
+      <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:800; margin-bottom:4px; gap:8px; flex-wrap:wrap;">
+        <span style="color:#e2e8f0;"><i class="fas fa-hard-drive" style="color:${barColor};"></i> Espacio en Google Drive: <strong>${used.toFixed(2)} GB</strong> de <strong>${limit.toFixed(2)} GB</strong></span>
+        <span style="color:${barColor};">${pct.toFixed(1)}% usado · ${free.toFixed(2)} GB libres</span>
+      </div>
+      <div style="height:6px; border-radius:99px; background:rgba(148,163,184,0.25); overflow:hidden;">
+        <div style="height:100%; width:${pct.toFixed(1)}%; background:${barColor}; border-radius:99px;"></div>
+      </div>
+    </div>
+  `;
 }
 
 async function fetchDriveFoldersInfo(timeoutMs = 12000) {
@@ -6703,16 +7050,16 @@ function openCloudSyncModal() {
         </button>
       </div>
 
-      <!-- Carpeta Organizada de Fotos en Google Drive (Por Pedido — v48) -->
+      <!-- Carpeta Organizada de Fotos y Videos en Google Drive (Por Pedido — v48 / v54.3) -->
       <div class="form-section-box" style="border-color:rgba(34,197,94,0.45); margin-bottom:14px; background:rgba(22,163,74,0.07);">
         <div class="form-section-title" style="color:#4ade80;">
-          <i class="fab fa-google-drive"></i> Respaldo Organizado de Fotos en Google Drive (Carpetas por Pedido)
+          <i class="fab fa-google-drive"></i> Respaldo Organizado de Fotos y Videos en Google Drive (Carpetas por Pedido)
         </div>
         <div id="cloud-drive-info-summary" style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">
           ${
             cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl
-              ? `Carpeta raíz: <strong>Rectificadora_Renacer_Evidencias</strong>${cachedDriveFolderInfo.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(cachedDriveFolderInfo.ownerEmail)}</strong>` : ""}${cachedDriveFolderInfo.orderFoldersCount ? ` · <strong>${cachedDriveFolderInfo.orderFoldersCount}</strong> subcarpeta(s) de pedidos` : ""}. Cada foto se guarda comprimida y organizada dentro de <code>Pedido_#Troquel_Modelo_Cliente</code>.`
-              : `Consultando carpeta <strong>Rectificadora_Renacer_Evidencias</strong> en Google Drive... (Las fotos nuevas y existentes se organizan automáticamente en subcarpetas por pedido).`
+              ? `Carpeta raíz: <strong>Rectificadora_Renacer_Evidencias</strong>${cachedDriveFolderInfo.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(cachedDriveFolderInfo.ownerEmail)}</strong>` : ""}${cachedDriveFolderInfo.orderFoldersCount ? ` · <strong>${cachedDriveFolderInfo.orderFoldersCount}</strong> subcarpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda en Drive dentro de <code>Pedido_#Troquel_Modelo_Cliente</code> y solo su enlace liviano queda en Sheets.${formatDriveStorageBarHtml(cachedDriveFolderInfo)}`
+              : `Consultando carpeta <strong>Rectificadora_Renacer_Evidencias</strong> en Google Drive... (Las fotos y videos se organizan automáticamente en subcarpetas por pedido sin saturar Google Sheets).`
           }
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -6724,7 +7071,7 @@ function openCloudSyncModal() {
             class="btn btn--success btn--sm ${cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl ? "" : "hidden"}"
             style="text-decoration:none;"
           >
-            <i class="fab fa-google-drive"></i> Abrir Carpeta de Fotos en Drive
+            <i class="fab fa-google-drive"></i> Abrir Carpeta Multimedia en Drive
           </a>
           <button type="button" class="btn btn--gold btn--sm" onclick="closeModal(); runOrganizeDrivePhotosByOrder(true);">
             <i class="fas fa-folder-tree"></i> Organizar y Respaldar Fotos por Pedido
@@ -6791,7 +7138,7 @@ function openCloudSyncModal() {
     const sumEl = document.getElementById("cloud-drive-info-summary");
     const linkEl = document.getElementById("btn-open-drive-photos-folder");
     if (sumEl && info.rootFolderUrl) {
-      sumEl.innerHTML = `Carpeta raíz: <strong>${escapeHtml(info.rootFolderName || "Rectificadora_Renacer_Evidencias")}</strong>${info.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(info.ownerEmail)}</strong>` : ""}${info.orderFoldersCount !== undefined ? ` · <strong>${info.orderFoldersCount}</strong> subcarpeta(s) de pedidos` : ""}. Cada foto se guarda comprimida y organizada dentro de <code>Pedido_#Troquel_Modelo_Cliente</code>.`;
+      sumEl.innerHTML = `Carpeta raíz: <strong>${escapeHtml(info.rootFolderName || "Rectificadora_Renacer_Evidencias")}</strong>${info.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(info.ownerEmail)}</strong>` : ""}${info.orderFoldersCount !== undefined ? ` · <strong>${info.orderFoldersCount}</strong> subcarpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda en Drive dentro de <code>Pedido_#Troquel_Modelo_Cliente</code> y solo su enlace liviano queda en Sheets.${formatDriveStorageBarHtml(info)}`;
     }
     if (linkEl && info.rootFolderUrl) {
       linkEl.href = info.rootFolderUrl;
@@ -7317,7 +7664,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v54.2 · Motor listo";
+      st.textContent = "v54.3 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -7941,8 +8288,8 @@ function renderBitacoraNotificationsDropdown() {
               </div>
               <div class="bitacora-notif-preview">
                 <strong>${escapeHtml(msg.autor_nombre || "Taller")}:</strong>
-                ${hasPhoto ? '<i class="fas fa-camera" style="color:#38bdf8; margin-right:3px;"></i>' : ""}
-                ${escapeHtml(preview || "Foto adjunta en bitácora")}
+                ${hasPhoto ? `<i class="fas ${isVideoMediaUrl(msg.foto_adjunta_url) ? "fa-video" : "fa-camera"}" style="color:${isVideoMediaUrl(msg.foto_adjunta_url) ? "#f87171" : "#38bdf8"}; margin-right:3px;"></i>` : ""}
+                ${escapeHtml(preview || (isVideoMediaUrl(msg.foto_adjunta_url) ? "Video adjunto en bitácora" : "Foto adjunta en bitácora"))}
               </div>
               <div class="bitacora-notif-item-bottom">
                 <span class="bitacora-notif-time"><i class="far fa-clock"></i> ${formatDateHuman(msg.fecha_hora, true)}</span>
@@ -18297,11 +18644,41 @@ let tempDeliverOrderId = null;
 let tempDeliverProductPhoto = "";
 
 async function handleDeliverProductPhotoUpload(event) {
-  const file = event.target.files && event.target.files[0];
+  const inputEl = event && event.target ? event.target : null;
+  const file = inputEl && inputEl.files && inputEl.files[0];
   if (!file) return;
-  tempDeliverProductPhoto = await compressImageForSheets(file, 700, 34000);
-  renderDeliverProductPhotoBox();
-  showToast("Foto del producto final adjuntada y validada.", "success");
+  const ord = (db.ordenes || []).find((o) => o.id_orden === tempDeliverOrderId);
+  const driveMeta = {
+    orderFolder: ord ? buildOrderDriveFolderName(ord) : "General_Pedidos",
+    codigoTroquel: ord ? ord.codigo_troquel : "",
+    clienteNombre: ord ? ord.nombre_cliente : "",
+    category: "entrega_final"
+  };
+  try {
+    if (isVideoFile(file)) {
+      const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
+      const statusEl = document.getElementById("deliver-product-photo-status");
+      if (statusEl) {
+        statusEl.innerHTML = `<span style="color:#38bdf8; font-weight:800;"><i class="fas fa-spinner fa-spin"></i> Subiendo video de entrega (${sizeMb} MB) a Google Drive...</span>`;
+      }
+      showToast(`Subiendo video de entrega (${sizeMb} MB) a Google Drive...`, "info");
+      const up = await uploadVideoFileToDrive(file, "entrega_final", driveMeta);
+      if (!up.ok) {
+        renderDeliverProductPhotoBox();
+        showToast(up.error || "No se pudo subir el video de entrega.", "error");
+        return;
+      }
+      tempDeliverProductPhoto = up.url;
+      renderDeliverProductPhotoBox();
+      showToast("Video del producto final respaldado en Drive y validado.", "success");
+    } else {
+      tempDeliverProductPhoto = await compressImageForSheets(file, 700, 34000, true, driveMeta);
+      renderDeliverProductPhotoBox();
+      showToast("Foto del producto final adjuntada y validada.", "success");
+    }
+  } finally {
+    try { if (inputEl) inputEl.value = ""; } catch (e0) {}
+  }
 }
 
 function clearDeliverProductPhoto() {
@@ -18313,18 +18690,25 @@ function renderDeliverProductPhotoBox() {
   const box = document.getElementById("deliver-product-photo-section");
   if (!box) return;
   const hasPhoto = Boolean(tempDeliverProductPhoto);
+  const isVid = hasPhoto && isVideoMediaUrl(tempDeliverProductPhoto);
   box.style.borderColor = hasPhoto ? "rgba(34,197,94,0.6)" : "rgba(239,68,68,0.55)";
   const statusEl = document.getElementById("deliver-product-photo-status");
   if (statusEl) {
     statusEl.innerHTML = hasPhoto
-      ? `<span style="color:#22c55e; font-weight:800;"><i class="fas fa-check-circle"></i> Foto del producto final cargada y validada</span>`
-      : `<span style="color:#f59e0b; font-weight:800;"><i class="fas fa-lock"></i> Obligatorio: toma o sube la foto de la pieza terminada antes de entregar</span>`;
+      ? `<span style="color:#22c55e; font-weight:800;"><i class="fas fa-check-circle"></i> ${isVid ? "Video" : "Foto"} del producto final cargad${isVid ? "o" : "a"} y validad${isVid ? "o" : "a"}</span>`
+      : `<span style="color:#f59e0b; font-weight:800;"><i class="fas fa-lock"></i> Obligatorio: toma o sube la foto o video de la pieza terminada antes de entregar</span>`;
   }
   const previewWrap = document.getElementById("deliver-product-photo-preview");
   if (previewWrap) {
+    const safeUrlJs = String(tempDeliverProductPhoto || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
     previewWrap.innerHTML = hasPhoto
-      ? `<img src="${tempDeliverProductPhoto}" alt="Producto Final Entregado" style="width:74px; height:58px; object-fit:cover; border-radius:9px; border:2px solid #22c55e; cursor:zoom-in;" onclick="openPhotoLightbox('${tempDeliverProductPhoto}', 'Producto Final Entregado')" />
-         <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444; padding:4px 7px;" onclick="clearDeliverProductPhoto()" title="Quitar foto"><i class="fas fa-trash-alt"></i></button>`
+      ? `${renderMediaThumbHtml(tempDeliverProductPhoto, {
+          size: "sm",
+          alt: "Producto Final Entregado",
+          style: "width:74px; height:58px; object-fit:cover; border-radius:9px; border:2px solid #22c55e; cursor:pointer;",
+          onclick: `openPhotoLightbox('${safeUrlJs}', 'Producto Final Entregado')`
+        })}
+         <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444; padding:4px 7px;" onclick="clearDeliverProductPhoto()" title="Quitar evidencia"><i class="fas fa-trash-alt"></i></button>`
       : "";
   }
 }
@@ -18401,9 +18785,13 @@ function openDeliverAndArchiveModal(orderId) {
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
             </label>
-            <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(56,189,248,0.5); color:#38bdf8;">
-              <i class="fas fa-images"></i> Galería
-              <input type="file" accept="image/*" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
+            <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la pieza entregada (máx. 18 MB)">
+              <i class="fas fa-video"></i> Video
+              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
+            </label>
+            <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir foto o video de la galería">
+              <i class="fas fa-photo-film"></i> Galería
+              <input type="file" accept="image/*,video/*" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
             </label>
           </div>
         </div>
@@ -18725,13 +19113,22 @@ function openWarrantyManageModal(orderId) {
     (externalOthers.length ? `<optgroup label="🤝 Talleres Externos / Outsourcing">${externalOthers.map(buildUserOpt).join("")}</optgroup>` : "");
 
   const photosHtml = order.garantia_fotos.length
-    ? order.garantia_fotos.map((u, idx) => `
+    ? order.garantia_fotos.map((u, idx) => {
+        const safeUrlJs = String(u).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        const isVid = isVideoMediaUrl(u);
+        return `
         <div style="position:relative; width:74px; height:74px; border-radius:10px; overflow:hidden; border:1.5px solid rgba(239,68,68,0.5);">
-          <img src="${escapeHtml(u)}" alt="Foto garantía ${idx + 1}" style="width:100%; height:100%; object-fit:cover; cursor:pointer;" onclick="openPhotoLightbox('${String(u).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Garantía #${escapeHtml(order.codigo_troquel)} — Foto ${idx + 1}', ${JSON.stringify(order.garantia_fotos).replace(/"/g, "&quot;")}, ${idx})" />
-          <button type="button" onclick="removeWarrantyPhoto('${order.id_orden}', ${idx})" style="position:absolute; top:2px; right:2px; width:20px; height:20px; border-radius:99px; border:none; background:rgba(220,38,38,0.9); color:#fff; font-size:10px; cursor:pointer; font-weight:900;" title="Quitar foto">&times;</button>
+          ${renderMediaThumbHtml(u, {
+            size: "sm",
+            alt: `${isVid ? "Video" : "Foto"} garantía ${idx + 1}`,
+            style: "width:100%; height:100%; object-fit:cover; cursor:pointer;",
+            onclick: `openPhotoLightbox('${safeUrlJs}', 'Garantía #${escapeHtml(order.codigo_troquel)} — ${isVid ? "Video" : "Foto"} ${idx + 1}', ${JSON.stringify(order.garantia_fotos).replace(/"/g, "&quot;")}, ${idx})`
+          })}
+          <button type="button" onclick="removeWarrantyPhoto('${order.id_orden}', ${idx})" style="position:absolute; top:2px; right:2px; z-index:4; width:20px; height:20px; border-radius:99px; border:none; background:rgba(220,38,38,0.9); color:#fff; font-size:10px; cursor:pointer; font-weight:900;" title="Quitar archivo">&times;</button>
         </div>
-      `).join("")
-    : `<span style="font-size:12px; color:var(--text-muted);">Sin fotos de garantía cargadas aún.</span>`;
+      `;
+      }).join("")
+    : `<span style="font-size:12px; color:var(--text-muted);">Sin fotos ni videos de garantía cargados aún.</span>`;
 
   const historyHtml = order.garantia_movimientos.length
     ? order.garantia_movimientos.slice().reverse().map((gm) => {
@@ -18884,17 +19281,21 @@ function openWarrantyManageModal(orderId) {
           </div>
         </div>
 
-        <!-- 4. Evidencia Fotográfica del Caso de Garantía -->
+        <!-- 4. Evidencia Multimedia (Fotos y Videos) del Caso de Garantía -->
         <div class="form-section-box" style="border-color:var(--border-color);">
           <div class="form-section-title">
-            <i class="fas fa-camera"></i> 4. Fotos del Caso de Garantía (${order.garantia_fotos.length})
+            <i class="fas fa-photo-film"></i> 4. Fotos y Videos del Caso de Garantía (${order.garantia_fotos.length})
           </div>
           <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
             <label class="btn btn--ghost btn--xs" style="cursor:pointer;">
-              <i class="fas fa-camera"></i> Subir / Tomar Foto(s) de Garantía
-              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
+              <i class="fas fa-photo-film"></i> Subir Foto(s) / Video(s) de Garantía
+              <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
             </label>
-            <span style="font-size:11px; color:var(--text-muted);">Se guardan automáticamente en la carpeta Drive del pedido #${escapeHtml(order.codigo_troquel)}.</span>
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la falla (máx. 18 MB)">
+              <i class="fas fa-video"></i> Grabar Video
+              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
+            </label>
+            <span style="font-size:11px; color:var(--text-muted);">Se guardan automáticamente en la carpeta Drive del pedido #${escapeHtml(order.codigo_troquel)} (videos hasta ${MAX_VIDEO_UPLOAD_MB} MB).</span>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${photosHtml}</div>
         </div>
@@ -19147,21 +19548,37 @@ async function handleWarrantyPhotoUpload(orderId, inputEl) {
   const files = inputEl && inputEl.files ? Array.from(inputEl.files) : [];
   if (!order || !files.length) return;
   if (!Array.isArray(order.garantia_fotos)) order.garantia_fotos = [];
-  showToast(`Subiendo ${files.length} foto(s) de garantía...`, "info");
+  showToast(`Subiendo ${files.length} archivo(s) multimedia de garantía...`, "info");
   const driveMeta = {
+    orderFolder: buildOrderDriveFolderName(order),
+    codigoTroquel: order.codigo_troquel,
     troquel: order.codigo_troquel,
     orderId: order.id_orden,
+    clienteNombre: order.nombre_cliente,
     cliente: order.nombre_cliente,
     motor: `${(order.datos_motor && order.datos_motor.marca) || ""} ${(order.datos_motor && order.datos_motor.modelo) || ""}`.trim(),
     category: "garantia"
   };
   let added = 0;
+  let addedVideos = 0;
   for (let i = 0; i < files.length; i++) {
     try {
-      const url = await readFileAsCompressedDataUrl(files[i], driveMeta);
-      if (url) {
-        order.garantia_fotos.push(url);
-        added++;
+      const f = files[i];
+      if (isVideoFile(f)) {
+        const up = await uploadVideoFileToDrive(f, "garantia", driveMeta);
+        if (up.ok && up.url) {
+          order.garantia_fotos.push(up.url);
+          added++;
+          addedVideos++;
+        } else if (up.error) {
+          showToast(up.error, "error");
+        }
+      } else {
+        const url = await readFileAsCompressedDataUrl(f, driveMeta);
+        if (url) {
+          order.garantia_fotos.push(url);
+          added++;
+        }
       }
     } catch (e) {}
   }
@@ -19169,6 +19586,7 @@ async function handleWarrantyPhotoUpload(orderId, inputEl) {
   if (added > 0) {
     order.photos_updated_at = Date.now();
     order.updated_at = Date.now();
+    const labelStr = addedVideos > 0 ? (addedVideos === added ? `${added} video(s)` : `${added} archivo(s) (fotos/videos)`) : `${added} foto(s)`;
     db.bitacora.push({
       id_mensaje: "MSG-" + Date.now(),
       orden_id: order.id_orden,
@@ -19177,14 +19595,14 @@ async function handleWarrantyPhotoUpload(orderId, inputEl) {
       autor_nombre: currentUser ? currentUser.nombre : "Sistema",
       autor_rol: currentUser ? currentUser.rol_label : "Sistema",
       tipo_evento: "garantia",
-      mensaje: `${currentUser ? currentUser.nombre : "Sistema"} adjuntó ${added} foto(s) al expediente de Garantía.`,
+      mensaje: `${currentUser ? currentUser.nombre : "Sistema"} adjuntó ${labelStr} al expediente de Garantía.`,
       foto_adjunta_url: order.garantia_fotos[order.garantia_fotos.length - 1] || "",
       fecha_hora: getLocalIsoDateTime()
     });
-    saveDatabase(`Fotos de garantía (#${order.codigo_troquel})`);
+    saveDatabase(`Multimedia de garantía (#${order.codigo_troquel})`);
     renderApp();
     openWarrantyManageModal(order.id_orden);
-    showToast(`${added} foto(s) de garantía guardadas.`, "success");
+    showToast(`${labelStr} de garantía guardado(s) en Drive.`, "success");
   }
 }
 
@@ -19443,9 +19861,19 @@ function quickViewOrderDetails(orderId) {
   const fotos = (order.galeria_fotos_pieza || []).concat(order.galeria_fotos_repuestos || []);
   const fotosHtml = fotos.length
     ? `<div style="display:flex; gap:8px; overflow-x:auto; padding:6px 0;">
-        ${fotos.map((f, i) => `<img src="${f}" onclick="openPhotoLightbox('${f}', 'Foto Troquel #${order.codigo_troquel}', ${JSON.stringify(fotos).replace(/"/g, '&quot;')}, ${i})" style="width:72px; height:72px; border-radius:8px; object-fit:cover; border:1px solid var(--border-color); cursor:pointer;" title="Clic para ampliar foto ${i+1}" />`).join("")}
+        ${fotos.map((f, i) => {
+          const safeF = String(f).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+          const isVid = isVideoMediaUrl(f);
+          return renderMediaThumbHtml(f, {
+            size: "sm",
+            alt: `${isVid ? "Video" : "Foto"} Troquel #${order.codigo_troquel}`,
+            style: "width:72px; height:72px; flex-shrink:0; border-radius:8px; object-fit:cover; border:1px solid var(--border-color); cursor:pointer;",
+            title: isVid ? `Clic para reproducir video ${i + 1}` : `Clic para ampliar foto ${i + 1}`,
+            onclick: `openPhotoLightbox('${safeF}', '${isVid ? "Video" : "Foto"} Troquel #${escapeHtml(order.codigo_troquel)}', ${JSON.stringify(fotos).replace(/"/g, "&quot;")}, ${i})`
+          });
+        }).join("")}
        </div>`
-    : `<div style="font-size:11.5px; color:var(--text-muted); font-style:italic;">Sin fotos registradas para esta pieza.</div>`;
+    : `<div style="font-size:11.5px; color:var(--text-muted); font-style:italic;">Sin fotos ni videos registrados para esta pieza.</div>`;
 
   const clientServices = getOrderClientServices(order);
   const clientServicesHtml = clientServices.length
@@ -20365,37 +20793,93 @@ function renderLightboxDOM() {
   let existing = document.getElementById("renacer-photo-lightbox");
   if (existing) existing.remove();
 
-  const currentImgUrl = lightboxState.images[lightboxState.currentIndex] || "";
+  const currentMediaUrl = lightboxState.images[lightboxState.currentIndex] || "";
+  const isCurrentVideo = isVideoMediaUrl(currentMediaUrl);
   const totalImgs = lightboxState.images.length;
   const currentNum = lightboxState.currentIndex + 1;
+  const driveId = isCurrentVideo ? extractDriveFileIdFromUrl(currentMediaUrl) : "";
+  const extViewUrl = isCurrentVideo ? getVideoExternalViewUrl(currentMediaUrl) : currentMediaUrl;
+  const dlUrl = isCurrentVideo ? getVideoDownloadUrl(currentMediaUrl) : currentMediaUrl;
+
+  let mediaStageHtml = "";
+  if (isCurrentVideo) {
+    if (driveId) {
+      const embedUrl = `https://drive.google.com/file/d/${driveId}/preview`;
+      mediaStageHtml = `
+        <div class="photo-lightbox-video-wrap" onclick="event.stopPropagation()">
+          <iframe
+            id="lightbox-current-video"
+            src="${embedUrl}"
+            class="photo-lightbox-video-frame"
+            allow="autoplay; fullscreen"
+            allowfullscreen
+          ></iframe>
+          <div class="video-drive-note">
+            <span><i class="fab fa-google-drive" style="color:#4ade80;"></i> Reproducción directa desde Google Drive (si se acaba de subir puede tardar unos segundos en procesar).</span>
+            <a href="${escapeHtml(extViewUrl)}" target="_blank" rel="noopener noreferrer" style="color:#f5df00; font-weight:800; text-decoration:underline;">Abrir en Drive</a>
+          </div>
+        </div>
+      `;
+    } else {
+      mediaStageHtml = `
+        <div class="photo-lightbox-video-wrap" onclick="event.stopPropagation()">
+          <video
+            id="lightbox-current-video"
+            src="${escapeHtml(currentMediaUrl.replace(/#renacer-video$/i, ""))}"
+            controls
+            playsinline
+            autoplay
+            class="photo-lightbox-video"
+          ></video>
+        </div>
+      `;
+    }
+  } else {
+    mediaStageHtml = `
+      <img
+        id="lightbox-current-img"
+        src="${currentMediaUrl}"
+        alt="Foto inspección de pieza"
+        class="photo-lightbox-img"
+        style="transform: scale(${lightboxState.zoom}) translate(${lightboxState.panX}px, ${lightboxState.panY}px);"
+        draggable="false"
+      />
+    `;
+  }
 
   const html = `
     <div id="renacer-photo-lightbox" class="photo-lightbox-backdrop" onclick="handleLightboxBackdropClick(event)">
       <div class="photo-lightbox-toolbar" onclick="event.stopPropagation()">
         <div class="photo-lightbox-title">
-          <i class="fas fa-camera" style="color:var(--renacer-gold);"></i>
+          <i class="fas ${isCurrentVideo ? "fa-video" : "fa-camera"}" style="color:var(--renacer-gold);"></i>
           <span>${lightboxState.title}</span>
-          ${totalImgs > 1 ? `<span style="background:rgba(245,223,0,0.2); color:var(--renacer-gold); padding:2px 8px; border-radius:6px; font-weight:800; font-size:11.5px;">Foto ${currentNum} de ${totalImgs}</span>` : ""}
+          ${totalImgs > 1 ? `<span style="background:rgba(245,223,0,0.2); color:var(--renacer-gold); padding:2px 8px; border-radius:6px; font-weight:800; font-size:11.5px;">${isCurrentVideo ? "Video" : "Foto"} ${currentNum} de ${totalImgs}</span>` : ""}
         </div>
 
         <div class="photo-lightbox-controls">
-          <button type="button" class="lightbox-btn" onclick="lightboxZoom(-0.25)" title="Alejar (-)">
-            <i class="fas fa-search-minus"></i>
-          </button>
-          <span id="lightbox-zoom-val" style="font-family:'JetBrains Mono',monospace; font-size:12px; font-weight:800; min-width:44px; text-align:center;">
-            ${Math.round(lightboxState.zoom * 100)}%
-          </span>
-          <button type="button" class="lightbox-btn" onclick="lightboxZoom(0.25)" title="Acercar (+)">
-            <i class="fas fa-search-plus"></i>
-          </button>
-          <button type="button" class="lightbox-btn" onclick="lightboxResetZoom()" title="100%">
-            <i class="fas fa-undo"></i> 100%
-          </button>
+          ${
+            !isCurrentVideo
+              ? `
+                <button type="button" class="lightbox-btn" onclick="lightboxZoom(-0.25)" title="Alejar (-)">
+                  <i class="fas fa-search-minus"></i>
+                </button>
+                <span id="lightbox-zoom-val" style="font-family:'JetBrains Mono',monospace; font-size:12px; font-weight:800; min-width:44px; text-align:center;">
+                  ${Math.round(lightboxState.zoom * 100)}%
+                </span>
+                <button type="button" class="lightbox-btn" onclick="lightboxZoom(0.25)" title="Acercar (+)">
+                  <i class="fas fa-search-plus"></i>
+                </button>
+                <button type="button" class="lightbox-btn" onclick="lightboxResetZoom()" title="100%">
+                  <i class="fas fa-undo"></i> 100%
+                </button>
+              `
+              : ""
+          }
           <button type="button" class="lightbox-btn" onclick="toggleLightboxFullscreen()" title="Pantalla completa">
             <i class="fas fa-expand"></i>
           </button>
-          <a href="${currentImgUrl}" download="Foto_Renacer_${Date.now()}.jpg" target="_blank" class="lightbox-btn" title="Descargar / Abrir en HD">
-            <i class="fas fa-download"></i> HD
+          <a href="${escapeHtml(isCurrentVideo ? extViewUrl : dlUrl)}" ${isCurrentVideo ? "" : `download="Foto_Renacer_${Date.now()}.jpg"`} target="_blank" rel="noopener noreferrer" class="lightbox-btn" title="${isCurrentVideo ? "Abrir o descargar video en Google Drive" : "Descargar / Abrir en HD"}">
+            <i class="fas ${isCurrentVideo ? "fa-external-link-alt" : "fa-download"}"></i> ${isCurrentVideo ? "Drive" : "HD"}
           </a>
           <button type="button" class="lightbox-btn lightbox-btn--close" onclick="closePhotoLightbox()" title="Cerrar (Esc)">
             <i class="fas fa-times"></i> Cerrar
@@ -20403,23 +20887,16 @@ function renderLightboxDOM() {
         </div>
       </div>
 
-      <div class="photo-lightbox-viewport" id="lightbox-viewport" onwheel="handleLightboxWheel(event)" onmousedown="handleLightboxMouseDown(event)">
+      <div class="photo-lightbox-viewport" id="lightbox-viewport" style="${isCurrentVideo ? "cursor:default;" : ""}" onwheel="handleLightboxWheel(event)" onmousedown="handleLightboxMouseDown(event)">
         ${
           totalImgs > 1
-            ? `<button type="button" class="lightbox-nav-arrow lightbox-nav-arrow--prev" onclick="event.stopPropagation(); lightboxPrevPhoto()" title="Foto anterior (←)"><i class="fas fa-chevron-left"></i></button>`
+            ? `<button type="button" class="lightbox-nav-arrow lightbox-nav-arrow--prev" onclick="event.stopPropagation(); lightboxPrevPhoto()" title="Anterior (←)"><i class="fas fa-chevron-left"></i></button>`
             : ""
         }
-        <img
-          id="lightbox-current-img"
-          src="${currentImgUrl}"
-          alt="Foto inspección de pieza"
-          class="photo-lightbox-img"
-          style="transform: scale(${lightboxState.zoom}) translate(${lightboxState.panX}px, ${lightboxState.panY}px);"
-          draggable="false"
-        />
+        ${mediaStageHtml}
         ${
           totalImgs > 1
-            ? `<button type="button" class="lightbox-nav-arrow lightbox-nav-arrow--next" onclick="event.stopPropagation(); lightboxNextPhoto()" title="Siguiente foto (→)"><i class="fas fa-chevron-right"></i></button>`
+            ? `<button type="button" class="lightbox-nav-arrow lightbox-nav-arrow--next" onclick="event.stopPropagation(); lightboxNextPhoto()" title="Siguiente (→)"><i class="fas fa-chevron-right"></i></button>`
             : ""
         }
       </div>
@@ -20467,6 +20944,8 @@ function applyLightboxTransform() {
 }
 
 function handleLightboxWheel(e) {
+  const curUrl = lightboxState.images[lightboxState.currentIndex] || "";
+  if (isVideoMediaUrl(curUrl)) return;
   e.preventDefault();
   const delta = e.deltaY < 0 ? 0.2 : -0.2;
   lightboxZoom(delta);
@@ -20510,6 +20989,8 @@ function toggleLightboxFullscreen() {
 }
 
 function handleLightboxMouseDown(e) {
+  const curUrl = lightboxState.images[lightboxState.currentIndex] || "";
+  if (isVideoMediaUrl(curUrl)) return;
   if (e.button !== 0) return;
   lightboxState.isDragging = true;
   lightboxState.startX = e.clientX - lightboxState.panX;
@@ -21184,10 +21665,10 @@ function openNewOrderModal() {
               <div class="gallery-upload-header">
                 <div>
                   <h4 style="font-size:13.5px; font-weight:900; color:var(--renacer-gold);">
-                    <i class="fas fa-camera"></i> Galería A: Fotos del Estado de la Pieza
+                    <i class="fas fa-photo-film"></i> Galería A: Fotos y Videos del Estado de la Pieza
                   </h4>
                   <p style="font-size:11.5px; color:var(--text-muted);">
-                    Evidencia de cómo llega la cámara/bloque (rayones, fisuras o quemaduras).
+                    Evidencia de cómo llega la cámara/bloque (fotos o videos hasta ${MAX_VIDEO_UPLOAD_MB} MB en Drive: rayones, fisuras o juego/movimiento).
                   </p>
                 </div>
                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
@@ -21198,9 +21679,13 @@ function openNewOrderModal() {
                     <i class="fas fa-camera"></i> Tomar Foto
                     <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
                   </label>
-                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir fotos existentes de la galería">
-                    <i class="fas fa-images"></i> Galería
-                    <input type="file" accept="image/*" multiple style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
+                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la pieza (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
+                    <i class="fas fa-video"></i> Grabar Video
+                    <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
+                  </label>
+                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir fotos o videos existentes de la galería">
+                    <i class="fas fa-photo-film"></i> Galería
+                    <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
                   </label>
                 </div>
               </div>
@@ -21211,10 +21696,10 @@ function openNewOrderModal() {
               <div class="gallery-upload-header">
                 <div>
                   <h4 style="font-size:13.5px; font-weight:900; color:#b45309;">
-                    <i class="fas fa-camera"></i> Galería B: Fotos de Repuestos del Cliente
+                    <i class="fas fa-photo-film"></i> Galería B: Fotos y Videos de Repuestos del Cliente
                   </h4>
                   <p style="font-size:11.5px; color:var(--text-muted);">
-                    Solo soporte visual de guías, válvulas, sellos o empacaduras traídas por el cliente (sin conteo de inventario).
+                    Soporte visual (fotos o videos hasta ${MAX_VIDEO_UPLOAD_MB} MB) de guías, válvulas, sellos o empacaduras traídas por el cliente.
                   </p>
                 </div>
                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
@@ -21225,9 +21710,13 @@ function openNewOrderModal() {
                     <i class="fas fa-camera"></i> Tomar Foto
                     <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
                   </label>
-                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(245,223,0,0.5); color:#fde047;" title="Elegir fotos de repuestos de la galería">
-                    <i class="fas fa-images"></i> Galería
-                    <input type="file" accept="image/*" multiple style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
+                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de los repuestos (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
+                    <i class="fas fa-video"></i> Grabar Video
+                    <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
+                  </label>
+                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(245,223,0,0.5); color:#fde047;" title="Elegir fotos o videos de repuestos de la galería">
+                    <i class="fas fa-photo-film"></i> Galería
+                    <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
                   </label>
                 </div>
               </div>
@@ -21415,7 +21904,8 @@ function addDemoPhotoToTempOrder(galleryType) {
 }
 
 async function handleNewOrderGalleryUpload(event, galleryType) {
-  const files = Array.from(event.target.files || []);
+  const inputEl = event && event.target ? event.target : null;
+  const files = Array.from((inputEl && inputEl.files) ? inputEl.files : []);
   if (!files.length) return;
   const troqVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-troquel")) || "").trim();
   const modeloVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-modelo")) || "").trim();
@@ -21423,40 +21913,64 @@ async function handleNewOrderGalleryUpload(event, galleryType) {
   const cliVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-name")) || "").trim();
   const orderFolder = buildOrderDriveFolderName({ codigo_troquel: troqVal, modelo: modeloVal, marca: marcaVal, nombre_cliente: cliVal });
   const category = galleryType === "pieza" ? "recepcion_pieza" : "recepcion_repuestos";
+  const targetArr = galleryType === "pieza" ? tempNewOrderState.galeriaPieza : tempNewOrderState.galeriaRepuestos;
 
-  // 1. Comprimir TODAS en paralelo (<200ms) y mostrar vista previa AL INSTANTE sin congelar la pantalla
-  const compressedList = await Promise.all(files.map((f) => compressImageFastLocal(f, 1080, 195000)));
-  const validItems = compressedList.filter((item) => item && item.driveDataUrl);
-  if (!validItems.length) return;
+  const imageFiles = files.filter((f) => !isVideoFile(f));
+  const videoFiles = files.filter((f) => isVideoFile(f));
 
-  validItems.forEach((item) => {
-    const previewUrl = item.getFallback();
-    item._localPreview = previewUrl;
-    if (galleryType === "pieza") {
-      tempNewOrderState.galeriaPieza.push(previewUrl);
-    } else {
-      tempNewOrderState.galeriaRepuestos.push(previewUrl);
+  if (imageFiles.length) {
+    // 1. Comprimir fotos en paralelo (<200ms) y mostrar vista previa AL INSTANTE
+    const compressedList = await Promise.all(imageFiles.map((f) => compressImageFastLocal(f, 1080, 195000)));
+    const validItems = compressedList.filter((item) => item && item.driveDataUrl);
+    if (validItems.length) {
+      validItems.forEach((item) => {
+        const previewUrl = item.getFallback();
+        item._localPreview = previewUrl;
+        targetArr.push(previewUrl);
+      });
+      renderTempOrderGalleries();
+      showToast(`${validItems.length} foto(s) lista(s) · respaldando en carpeta ${orderFolder} de Drive...`, "info");
+
+      Promise.all(
+        validItems.map(async (item) => {
+          const driveUrl = await uploadImageDataUrlToDrive(item.driveDataUrl, category, 14000, {
+            orderFolder,
+            codigoTroquel: troqVal,
+            clienteNombre: cliVal,
+            category
+          });
+          if (driveUrl && driveUrl.startsWith("http")) {
+            replacePhotoDataUrlEverywhere(item._localPreview, driveUrl);
+          }
+        })
+      ).then(() => {
+        if (document.getElementById("preview-gallery-pieza")) renderTempOrderGalleries();
+      });
     }
-  });
-  renderTempOrderGalleries();
-  showToast(`${validItems.length} foto(s) lista(s) · respaldando en carpeta ${orderFolder} de Drive...`, "info");
+  }
 
-  // 2. Subir a Drive en paralelo en segundo plano hacia la carpeta del pedido y reemplazar URLs silenciosamente
-  Promise.all(
-    validItems.map(async (item) => {
-      const driveUrl = await uploadImageDataUrlToDrive(item.driveDataUrl, category, 14000, {
+  if (videoFiles.length) {
+    for (let i = 0; i < videoFiles.length; i++) {
+      const vf = videoFiles[i];
+      const sizeMb = (Number(vf.size || 0) / (1024 * 1024)).toFixed(1);
+      showToast(`Subiendo video ${i + 1}/${videoFiles.length} (${sizeMb} MB) a Google Drive...`, "info");
+      const up = await uploadVideoFileToDrive(vf, category, {
         orderFolder,
         codigoTroquel: troqVal,
         clienteNombre: cliVal,
         category
       });
-      if (driveUrl && driveUrl.startsWith("http")) {
-        replacePhotoDataUrlEverywhere(item._localPreview, driveUrl);
+      if (up.ok && up.url) {
+        targetArr.push(up.url);
+        renderTempOrderGalleries();
+        showToast(`Video ${i + 1}/${videoFiles.length} respaldado en Drive (${orderFolder}).`, "success");
+      } else {
+        showToast(up.error || "No se pudo subir el video a Google Drive.", "error");
       }
-    })
-  ).then(() => {
-    if (document.getElementById("preview-gallery-pieza")) renderTempOrderGalleries();
-  });
+    }
+  }
+
+  try { if (inputEl) inputEl.value = ""; } catch (e0) {}
 }
 
 function removeTempGalleryPhoto(galleryType, idx) {
@@ -21471,33 +21985,36 @@ function removeTempGalleryPhoto(galleryType, idx) {
 function renderTempOrderGalleries() {
   const elPieza = document.getElementById("preview-gallery-pieza");
   const elRep = document.getElementById("preview-gallery-repuestos");
+  const renderGridItems = (arr, galleryType, labelPrefix) => {
+    const galleryAttr = JSON.stringify(arr).replace(/"/g, "&quot;");
+    return arr
+      .map((src, i) => {
+        const safeSrcJs = String(src).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+        const isVid = isVideoMediaUrl(src);
+        return `
+          <div class="gallery-thumb-item">
+            ${renderMediaThumbHtml(src, {
+              size: "sm",
+              alt: `${isVid ? "Video" : "Foto"} ${labelPrefix} ${i + 1}`,
+              style: "width:100%; height:100%; object-fit:cover; cursor:pointer;",
+              title: isVid ? "Toca para reproducir video" : "Toca para ampliar en 4K HD",
+              onclick: `openPhotoLightbox('${safeSrcJs}', '${labelPrefix} #${i + 1}', ${galleryAttr}, ${i})`
+            })}
+            <button type="button" class="thumb-remove-btn" onclick="removeTempGalleryPhoto('${galleryType}', ${i})">&times;</button>
+          </div>
+        `;
+      })
+      .join("");
+  };
   if (elPieza) {
     elPieza.innerHTML = tempNewOrderState.galeriaPieza.length
-      ? tempNewOrderState.galeriaPieza
-          .map(
-            (src, i) => `
-          <div class="gallery-thumb-item">
-            <img src="${src}" alt="Foto pieza ${i + 1}" onclick="openPhotoLightbox('${src}', 'Inspección de Pieza #${i + 1}')" style="cursor:zoom-in;" title="Toca para ampliar en 4K HD" />
-            <button type="button" class="thumb-remove-btn" onclick="removeTempGalleryPhoto('pieza', ${i})">&times;</button>
-          </div>
-        `
-          )
-          .join("")
-      : `<span style="font-size:11.5px; color:var(--text-muted); grid-column:1/-1;">Sin fotos aún.</span>`;
+      ? renderGridItems(tempNewOrderState.galeriaPieza, "pieza", "Inspección de Pieza")
+      : `<span style="font-size:11.5px; color:var(--text-muted); grid-column:1/-1;">Sin fotos ni videos aún.</span>`;
   }
   if (elRep) {
     elRep.innerHTML = tempNewOrderState.galeriaRepuestos.length
-      ? tempNewOrderState.galeriaRepuestos
-          .map(
-            (src, i) => `
-          <div class="gallery-thumb-item">
-            <img src="${src}" alt="Foto repuestos ${i + 1}" onclick="openPhotoLightbox('${src}', 'Repuestos del Cliente #${i + 1}')" style="cursor:zoom-in;" title="Toca para ampliar en 4K HD" />
-            <button type="button" class="thumb-remove-btn" onclick="removeTempGalleryPhoto('repuestos', ${i})">&times;</button>
-          </div>
-        `
-          )
-          .join("")
-      : `<span style="font-size:11.5px; color:var(--text-muted); grid-column:1/-1;">Sin fotos de repuestos aún.</span>`;
+      ? renderGridItems(tempNewOrderState.galeriaRepuestos, "repuestos", "Repuestos del Cliente")
+      : `<span style="font-size:11.5px; color:var(--text-muted); grid-column:1/-1;">Sin fotos ni videos de repuestos aún.</span>`;
   }
 }
 
@@ -25267,10 +25784,10 @@ function getOrderReceptionPhotos(order) {
   const items = [];
   const piezaArr = Array.isArray(order.galeria_fotos_pieza) ? order.galeria_fotos_pieza.filter(isRealPhoto) : [];
   const repArr = Array.isArray(order.galeria_fotos_repuestos) ? order.galeria_fotos_repuestos.filter(isRealPhoto) : [];
-  piezaArr.forEach((url, idx) => items.push({ url, label: `Pieza #${idx + 1}`, category: "pieza" }));
-  repArr.forEach((url, idx) => items.push({ url, label: `Repuestos #${idx + 1}`, category: "repuestos" }));
+  piezaArr.forEach((url, idx) => items.push({ url, label: `${isVideoMediaUrl(url) ? "Video Pieza" : "Pieza"} #${idx + 1}`, category: "pieza", isVideo: isVideoMediaUrl(url) }));
+  repArr.forEach((url, idx) => items.push({ url, label: `${isVideoMediaUrl(url) ? "Video Repuestos" : "Repuestos"} #${idx + 1}`, category: "repuestos", isVideo: isVideoMediaUrl(url) }));
   if (!items.length && isRealPhoto(order.foto_pieza_url)) {
-    items.push({ url: order.foto_pieza_url, label: "Pieza #1", category: "pieza" });
+    items.push({ url: order.foto_pieza_url, label: "Pieza #1", category: "pieza", isVideo: isVideoMediaUrl(order.foto_pieza_url) });
   }
   return items;
 }
@@ -25347,26 +25864,36 @@ async function downloadAllOrderReceptionPhotos(orderId) {
   const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
   const photos = getOrderReceptionPhotos(order);
   if (!photos.length) {
-    showToast("Esta orden no tiene fotos iniciales de recepción.", "warning");
+    showToast("Esta orden no tiene fotos ni videos iniciales de recepción.", "warning");
     return;
   }
   for (let i = 0; i < photos.length; i++) {
     const p = photos[i];
-    const safeName = `Orden_${order.codigo_troquel}_${p.label.replace(/[^a-z0-9]+/gi, "_")}.jpg`;
-    await downloadOrderPhotoFile(p.url, safeName);
+    if (p.isVideo) {
+      window.open(getVideoExternalViewUrl(p.url), "_blank", "noopener");
+    } else {
+      const safeName = `Orden_${order.codigo_troquel}_${p.label.replace(/[^a-z0-9]+/gi, "_")}.jpg`;
+      await downloadOrderPhotoFile(p.url, safeName);
+    }
     await new Promise((r) => setTimeout(r, 220));
   }
-  showToast(`Se descargaron ${photos.length} foto(s) iniciales de la Orden #${order.codigo_troquel}.`);
+  showToast(`Se procesaron ${photos.length} archivo(s) de la Orden #${order.codigo_troquel}.`);
 }
 
 async function shareWhatsAppTextWithReceptionPhotos(orderId, textareaId = "wa-budget-textarea") {
   const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
   if (!order) return;
   const ta = document.getElementById(textareaId);
-  const textMsg = ta ? ta.value : buildWhatsAppTermsOnlyPlainText(order);
-  const photos = getOrderReceptionPhotos(order);
+  const baseTextMsg = ta ? ta.value : buildWhatsAppTermsOnlyPlainText(order);
+  const allMedia = getOrderReceptionPhotos(order);
+  const imageItems = allMedia.filter((p) => !p.isVideo);
+  const videoItems = allMedia.filter((p) => p.isVideo);
+  const videoLinksText = videoItems.length
+    ? "\n\n🎥 *Videos de Recepción:*\n" + videoItems.map((v) => `• ${v.label}: ${getVideoExternalViewUrl(v.url)}`).join("\n")
+    : "";
+  const textMsg = baseTextMsg + videoLinksText;
 
-  if (!photos.length) {
+  if (!imageItems.length) {
     const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
     if (intlPhone) window.open(buildWhatsAppSendUrl(order.telefono_cliente, textMsg), "_blank", "noopener");
     return;
@@ -25375,11 +25902,11 @@ async function shareWhatsAppTextWithReceptionPhotos(orderId, textareaId = "wa-bu
   try {
     if (navigator.share) {
       const files = [];
-      for (let i = 0; i < photos.length; i++) {
+      for (let i = 0; i < imageItems.length; i++) {
         try {
-          const blob = await resolveImageUrlToBlob(photos[i].url);
+          const blob = await resolveImageUrlToBlob(imageItems[i].url);
           const ext = blob.type && blob.type.includes("png") ? "png" : "jpg";
-          const fname = `Orden_${order.codigo_troquel}_${photos[i].label.replace(/[^a-z0-9]+/gi, "_")}.${ext}`;
+          const fname = `Orden_${order.codigo_troquel}_${imageItems[i].label.replace(/[^a-z0-9]+/gi, "_")}.${ext}`;
           files.push(new File([blob], fname, { type: blob.type || "image/jpeg" }));
         } catch (e) {}
       }
@@ -25406,7 +25933,7 @@ async function shareWhatsAppTextWithReceptionPhotos(orderId, textareaId = "wa-bu
   if (intlPhone) {
     window.open(buildWhatsAppSendUrl(order.telefono_cliente, textMsg), "_blank", "noopener");
   }
-  showToast("WhatsApp abierto y fotos descargadas: arrástralas al chat del cliente (en móvil se envían juntas automáticamente).", "info");
+  showToast("WhatsApp abierto y archivos listos: adjunta al chat del cliente.", "info");
 }
 
 function renderWhatsAppReceptionPhotosStripHtml(order, textareaId = "wa-budget-textarea") {
@@ -25415,8 +25942,8 @@ function renderWhatsAppReceptionPhotosStripHtml(order, textareaId = "wa-budget-t
     return `
       <div class="wa-reception-photos-card" style="opacity:0.85;">
         <div style="font-size:11.5px; color:var(--text-muted); display:flex; align-items:center; gap:6px;">
-          <i class="fas fa-camera" style="color:#38bdf8;"></i>
-          <span>Esta orden aún no tiene fotos iniciales de <strong>Pieza</strong> o <strong>Repuestos</strong> cargadas en Recepción.</span>
+          <i class="fas fa-photo-film" style="color:#38bdf8;"></i>
+          <span>Esta orden aún no tiene fotos ni videos iniciales de <strong>Pieza</strong> o <strong>Repuestos</strong> cargados en Recepción.</span>
         </div>
       </div>
     `;
@@ -25428,6 +25955,29 @@ function renderWhatsAppReceptionPhotosStripHtml(order, textareaId = "wa-budget-t
       const safeUrlJs = String(p.url).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
       const safeLabelJs = String(p.label).replace(/'/g, "\\'");
       const safeFileJs = `Orden_${order.codigo_troquel}_${p.label.replace(/[^a-z0-9]+/gi, "_")}.jpg`;
+      if (p.isVideo) {
+        const viewUrl = getVideoExternalViewUrl(p.url);
+        return `
+          <div class="wa-reception-photo-item">
+            ${renderMediaThumbHtml(p.url, {
+              size: "sm",
+              alt: p.label,
+              style: "width:100%; height:72px; border-radius:8px; cursor:pointer;",
+              title: "Clic para reproducir video",
+              onclick: `openPhotoLightbox('${safeUrlJs}', 'Recepción Orden #${order.codigo_troquel} — ${safeLabelJs}', ${galleryAttr}, ${idx})`
+            })}
+            <div class="wa-reception-photo-label">${escapeHtml(p.label)}</div>
+            <div style="display:flex; gap:4px; width:100%;">
+              <button type="button" class="btn btn--ghost btn--xs" style="flex:1; padding:2px 4px; font-size:10px;" onclick="copyTextToClipboard('${String(viewUrl).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Enlace del video copiado para WhatsApp.')" title="Copiar enlace del video en Drive para enviar por WhatsApp">
+                <i class="fas fa-link"></i> Link
+              </button>
+              <a href="${escapeHtml(viewUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn--ghost btn--xs" style="padding:2px 5px; font-size:10px; text-decoration:none;" title="Abrir video en Google Drive">
+                <i class="fab fa-google-drive"></i>
+              </a>
+            </div>
+          </div>
+        `;
+      }
       return `
         <div class="wa-reception-photo-item">
           <img src="${p.url}" alt="${escapeHtml(p.label)}" onclick="openPhotoLightbox('${safeUrlJs}', 'Recepción Orden #${order.codigo_troquel} — ${safeLabelJs}', ${galleryAttr}, ${idx})" title="Clic para ampliar" />
@@ -26606,14 +27156,35 @@ function printOrderReceptionTicket(orderId) {
   printWindow.document.close();
 }
 
-function copyTextToClipboard(text) {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => {
-      showToast("Texto del presupuesto copiado al portapapeles.");
+function copyTextToClipboard(text, customToast) {
+  const okMsg = customToast || "Texto del presupuesto copiado al portapapeles.";
+  const str = String(text == null ? "" : text);
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    return navigator.clipboard.writeText(str).then(function () {
+      showToast(okMsg);
+      return true;
+    }).catch(function () {
+      showToast("Texto listo para copiar.");
+      return false;
     });
-  } else {
-    showToast("Texto listo para copiar.");
   }
+  try {
+    if (typeof document !== "undefined" && document.body && typeof document.execCommand === "function") {
+      const ta = document.createElement("textarea");
+      ta.value = str;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand("copy");
+      document.body.removeChild(ta);
+      showToast(copied ? okMsg : "Texto listo para copiar.");
+      return Promise.resolve(Boolean(copied));
+    }
+  } catch (e) {}
+  showToast("Texto listo para copiar.");
+  return Promise.resolve(false);
 }
 
 /* ============================================================================
@@ -29074,7 +29645,13 @@ function renderWorkerPanelScreen() {
           </span>
           ${
             troquelGeneralPhoto
-              ? `<img src="${troquelGeneralPhoto}" class="checklist-finish-photo" style="width:34px; height:26px;" onclick="openPhotoLightbox('${troquelGeneralPhoto}', 'Foto General Terminada · Troquel #${escapeHtml(ord.codigo_troquel)}')" title="Ver foto general del troquel terminado" />`
+              ? renderMediaThumbHtml(troquelGeneralPhoto, {
+                  size: "xs",
+                  imgClass: "checklist-finish-photo",
+                  style: "width:34px; height:26px; border-radius:6px; cursor:pointer;",
+                  title: isVideoMediaUrl(troquelGeneralPhoto) ? "Reproducir video del troquel terminado" : "Ver foto general del troquel terminado",
+                  onclick: `openPhotoLightbox('${String(troquelGeneralPhoto).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', '${isVideoMediaUrl(troquelGeneralPhoto) ? "Video" : "Foto"} General Terminada · Troquel #${escapeHtml(ord.codigo_troquel)}')`
+                })
               : ""
           }
         </div>
@@ -29910,8 +30487,12 @@ function openCompleteSubtaskModal(subtaskId) {
           />
           ${inlineCamBtn}
           <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(56,189,248,0.55); color:#38bdf8;">
-            <i class="fas fa-images"></i> Subir de Galería
-            <input type="file" accept="image/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
+            <i class="fas fa-photo-film"></i> Galería (Foto/Video)
+            <input type="file" accept="image/*,video/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
+          </label>
+          <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de evidencia (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
+            <i class="fas fa-video"></i> Grabar Video
+            <input type="file" accept="video/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           </label>
           <label class="btn btn--primary" style="position:relative; cursor:pointer;">
             <i class="fas fa-mobile-alt"></i> Cámara del Teléfono
@@ -29938,14 +30519,17 @@ function openCompleteSubtaskModal(subtaskId) {
 
 function unlockFinishSubtaskButton(photoUrl) {
   tempFinishSubtaskPhoto = photoUrl;
+  const isVid = isVideoMediaUrl(photoUrl);
   const img = document.getElementById("finish-subtask-photo-preview");
   if (img) {
-    img.src = tempFinishSubtaskPhoto;
+    img.src = isVid ? getVideoPosterThumbnailUrl(photoUrl) : tempFinishSubtaskPhoto;
     img.style.display = "block";
+    img.style.cursor = "pointer";
+    img.onclick = () => openPhotoLightbox(tempFinishSubtaskPhoto, isVid ? "Video Evidencia Pieza Terminada" : "Foto Evidencia Pieza Terminada");
   }
   setFinishPhotoStatusBanner(
     "ok",
-    '<i class="fas fa-check-circle" style="color:#22c55e;"></i> Fotografía del artículo finalizado validada. Ya puedes confirmar y enviar a Control de Calidad.'
+    `<i class="fas fa-check-circle" style="color:#22c55e;"></i> ${isVid ? "Video de evidencia respaldado en Google Drive y validado" : "Fotografía del artículo finalizado validada"}. Ya puedes confirmar y enviar a Control de Calidad.`
   );
   const box = document.getElementById("finish-photo-validation-box");
   if (box) {
@@ -29966,6 +30550,47 @@ async function handleSubtaskFinishPhoto(event) {
   if (!file) return;
   stopFinishInlineCamera();
   activeFinishPhotoDriveStatus = "processing";
+
+  if (isVideoFile(file)) {
+    const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
+    setFinishPhotoStatusBanner(
+      "info",
+      `<i class="fas fa-spinner fa-spin"></i> Subiendo video de evidencia (${sizeMb} MB) a Google Drive... Espera un momento.`
+    );
+    try {
+      const ord = (db.ordenes || []).find((o) => o.id_orden === currentFinishSubtaskOrderId);
+      const orderFolder = ord ? buildOrderDriveFolderName(ord) : "General_Pedidos";
+      const up = await uploadVideoFileToDrive(file, "evidencia_terminado", {
+        orderFolder,
+        codigoTroquel: ord ? ord.codigo_troquel : "",
+        clienteNombre: ord ? ord.nombre_cliente : "",
+        category: "evidencia_terminado"
+      });
+      if (!up.ok || !up.url) {
+        activeFinishPhotoDriveStatus = "idle";
+        setFinishPhotoStatusBanner(
+          "error",
+          `<i class="fas fa-exclamation-triangle"></i> ${escapeHtml(up.error || "No se pudo subir el video.")}`
+        );
+        showToast(up.error || "No se pudo subir el video.", "error");
+        return;
+      }
+      tempFinishSubtaskFallbackPhoto = up.url;
+      tempFinishSubtaskDrivePayload = "";
+      activeFinishPhotoDriveStatus = "uploaded";
+      activeFinishPhotoUploadPromise = null;
+      unlockFinishSubtaskButton(up.url);
+      showToast("Video respaldado en Google Drive · listo para enviar a Control de Calidad.", "success");
+    } catch (errV) {
+      activeFinishPhotoDriveStatus = "idle";
+      setFinishPhotoStatusBanner("error", '<i class="fas fa-exclamation-triangle"></i> Error al subir el video. Intenta de nuevo.');
+      showToast("Error al subir el video.", "error");
+    } finally {
+      try { if (inputEl) inputEl.value = ""; } catch (e0) {}
+    }
+    return;
+  }
+
   setFinishPhotoStatusBanner(
     "info",
     '<i class="fas fa-spinner fa-spin"></i> Procesando y optimizando fotografía para tu teléfono... Espera un momento.'
@@ -29979,7 +30604,7 @@ async function handleSubtaskFinishPhoto(event) {
     activeFinishPhotoDriveStatus = "idle";
     setFinishPhotoStatusBanner(
       "error",
-      '<i class="fas fa-exclamation-triangle"></i> Ocurrió un error al leer la foto. Intenta de nuevo usando <strong>Cámara Rápida</strong> o <strong>Subir de Galería</strong>.'
+      '<i class="fas fa-exclamation-triangle"></i> Ocurrió un error al leer la foto. Intenta de nuevo usando <strong>Cámara Rápida</strong> o <strong>Galería</strong>.'
     );
     showToast("Error al leer la foto. Intenta nuevamente.", "error");
   } finally {
@@ -30489,8 +31114,12 @@ function openCompleteWorkerTroquelModal(orderId, workerId, opts = {}) {
           />
           ${inlineCamBtn}
           <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(56,189,248,0.55); color:#38bdf8;" onclick="markPendingFinishModalPicking('gallery')">
-            <i class="fas fa-images"></i> Subir de Galería
-            <input type="file" accept="image/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
+            <i class="fas fa-photo-film"></i> Galería (Foto/Video)
+            <input type="file" accept="image/*,video/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
+          </label>
+          <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" onclick="markPendingFinishModalPicking('native_camera')" title="Grabar video de evidencia (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
+            <i class="fas fa-video"></i> Grabar Video
+            <input type="file" accept="video/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           </label>
           <label class="btn btn--primary" style="position:relative; cursor:pointer;" onclick="markPendingFinishModalPicking('native_camera')">
             <i class="fas fa-mobile-alt"></i> Cámara del Teléfono
@@ -31793,9 +32422,9 @@ function openDualGalleryInspector(orderId) {
             <i class="fas fa-camera"></i> Cámara
             <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="replaceOrderGalleryPhoto(event, '${safeOrderId}', '${galleryType}', ${idx})" />
           </label>
-          <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:4px 8px; font-size:11px; border-color:rgba(148,163,184,0.45); color:#e2e8f0;" title="Reemplazar esta foto eligiendo otra de la galería">
+          <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:4px 8px; font-size:11px; border-color:rgba(148,163,184,0.45); color:#e2e8f0;" title="Reemplazar por otra foto o video de la galería">
             <i class="fas fa-sync-alt"></i> Cambiar
-            <input type="file" accept="image/*" style="display:none;" onchange="replaceOrderGalleryPhoto(event, '${safeOrderId}', '${galleryType}', ${idx})" />
+            <input type="file" accept="image/*,video/*" style="display:none;" onchange="replaceOrderGalleryPhoto(event, '${safeOrderId}', '${galleryType}', ${idx})" />
           </label>
         </div>
         <button type="button" class="btn btn--ghost btn--xs" style="font-weight:800; padding:4px 8px; font-size:11px; border-color:rgba(239,68,68,0.55); color:#f87171; background:rgba(239,68,68,0.12);" title="Eliminar esta foto" onclick="deleteOrderGalleryPhoto('${safeOrderId}', '${galleryType}', ${idx})">
@@ -31818,49 +32447,61 @@ function openDualGalleryInspector(orderId) {
     `;
   };
 
-  const piezaImgs = (order.galeria_fotos_pieza || [])
-    .map(
-      (url, i) => `
+  const piezaGalleryList = Array.isArray(order.galeria_fotos_pieza) ? order.galeria_fotos_pieza : [];
+  const piezaGalleryAttr = JSON.stringify(piezaGalleryList).replace(/"/g, "&quot;");
+  const piezaImgs = piezaGalleryList
+    .map((url, i) => {
+      const safeUrlJs = String(url).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+      const isVid = isVideoMediaUrl(url);
+      return `
       <div style="border-radius:12px; overflow:hidden; border:1.5px solid var(--border-color); background:#000; position:relative;">
         ${renderFloatingRemoveBtn("pieza", i)}
-        <div style="cursor:zoom-in;" onclick="openPhotoLightbox('${url}', 'Troquel #${safeTroquel} · Estado de Pieza #${i + 1}')">
-          <img src="${url}" alt="Pieza ${i + 1}" style="width:100%; height:210px; object-fit:cover; display:block;" />
+        <div style="cursor:${isVid ? "pointer" : "zoom-in"};" onclick="openPhotoLightbox('${safeUrlJs}', 'Troquel #${safeTroquel} · ${isVid ? "Video" : "Foto"} Estado de Pieza #${i + 1}', ${piezaGalleryAttr}, ${i})">
+          ${renderMediaThumbHtml(url, { alt: `${isVid ? "Video" : "Foto"} Pieza ${i + 1}`, style: "width:100%; height:210px; object-fit:cover; display:block;" })}
           <div style="padding:6px 10px; font-size:11.5px; font-weight:800; color:#fff; background:#0f172a; display:flex; justify-content:space-between; align-items:center;">
-            <span>Foto Pieza #${i + 1} · Troquel #${safeTroquel}</span>
-            <span style="color:var(--renacer-gold); font-size:10px;"><i class="fas fa-search-plus"></i> Ampliar 4K</span>
+            <span>${isVid ? "Video" : "Foto"} Pieza #${i + 1} · Troquel #${safeTroquel}</span>
+            <span style="color:var(--renacer-gold); font-size:10px;"><i class="fas ${isVid ? "fa-play-circle" : "fa-search-plus"}"></i> ${isVid ? "Reproducir Video" : "Ampliar 4K"}</span>
           </div>
         </div>
         ${renderPhotoEditBar("pieza", i)}
       </div>
-    `
-    )
+    `;
+    })
     .join("");
 
-  const repuestosImgs = (order.galeria_fotos_repuestos || []).length
-    ? order.galeria_fotos_repuestos
-        .map(
-          (url, i) => `
+  const repGalleryList = Array.isArray(order.galeria_fotos_repuestos) ? order.galeria_fotos_repuestos : [];
+  const repGalleryAttr = JSON.stringify(repGalleryList).replace(/"/g, "&quot;");
+  const repuestosImgs = repGalleryList.length
+    ? repGalleryList
+        .map((url, i) => {
+          const safeUrlJs = String(url).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+          const isVid = isVideoMediaUrl(url);
+          return `
           <div style="border-radius:12px; overflow:hidden; border:2px solid var(--renacer-gold); background:#000; position:relative;">
             ${renderFloatingRemoveBtn("repuestos", i)}
-            <div style="cursor:zoom-in;" onclick="openPhotoLightbox('${url}', 'Troquel #${safeTroquel} · Repuestos #${i + 1}')">
-              <img src="${url}" alt="Repuestos ${i + 1}" style="width:100%; height:210px; object-fit:cover; display:block;" />
+            <div style="cursor:${isVid ? "pointer" : "zoom-in"};" onclick="openPhotoLightbox('${safeUrlJs}', 'Troquel #${safeTroquel} · ${isVid ? "Video" : "Foto"} Repuestos #${i + 1}', ${repGalleryAttr}, ${i})">
+              ${renderMediaThumbHtml(url, { alt: `${isVid ? "Video" : "Foto"} Repuestos ${i + 1}`, style: "width:100%; height:210px; object-fit:cover; display:block;" })}
               <div style="padding:6px 10px; font-size:11.5px; font-weight:800; color:#0f1638; background:var(--renacer-gold); display:flex; justify-content:space-between; align-items:center;">
-                <span><i class="fas fa-camera"></i> Repuestos del Cliente #${i + 1}</span>
-                <span style="font-size:10px;"><i class="fas fa-search-plus"></i> Ampliar 4K</span>
+                <span><i class="fas ${isVid ? "fa-video" : "fa-camera"}"></i> Repuestos del Cliente #${i + 1}</span>
+                <span style="font-size:10px;"><i class="fas ${isVid ? "fa-play-circle" : "fa-search-plus"}"></i> ${isVid ? "Reproducir Video" : "Ampliar 4K"}</span>
               </div>
             </div>
             ${renderPhotoEditBar("repuestos", i)}
           </div>
-        `
-        )
+        `;
+        })
         .join("")
     : `<div style="padding:24px; background:var(--bg-input); border-radius:12px; font-size:13px; color:var(--text-muted); grid-column:1/-1;">El cliente no dejó repuestos físicos en recepción para esta orden.</div>`;
 
   const finalDeliveryPhotoHtml = order.foto_entrega_final
     ? `
       <div class="form-section-box" style="margin-top:14px; border-color:rgba(34,197,94,0.55); background:rgba(34,197,94,0.05);">
-        <div class="form-section-title" style="color:#22c55e;"><i class="fas fa-handshake"></i> Galería 3: Foto del Producto Final Entregado al Cliente</div>
-        <img src="${order.foto_entrega_final}" alt="Producto Final Entregado" style="max-width:340px; border-radius:12px; border:2px solid #22c55e; cursor:zoom-in;" onclick="openPhotoLightbox('${order.foto_entrega_final}', 'Producto Final Entregado · Troquel #${safeTroquel}')" />
+        <div class="form-section-title" style="color:#22c55e;"><i class="fas fa-handshake"></i> Galería 3: Evidencia del Producto Final Entregado al Cliente</div>
+        ${renderMediaThumbHtml(order.foto_entrega_final, {
+          alt: "Producto Final Entregado",
+          style: "max-width:340px; max-height:240px; border-radius:12px; border:2px solid #22c55e; cursor:pointer;",
+          onclick: `openPhotoLightbox('${String(order.foto_entrega_final).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Producto Final Entregado · Troquel #${safeTroquel}')`
+        })}
       </div>
     `
     : "";
@@ -31909,37 +32550,45 @@ function openDualGalleryInspector(orderId) {
       <div class="form-section-box">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
           <div class="form-section-title" style="margin-bottom:0;">
-            <i class="fas fa-camera"></i> Galería 1: Fotos del Estado de la Pieza (${(order.galeria_fotos_pieza || []).length})
+            <i class="fas fa-photo-film"></i> Galería 1: Fotos y Videos del Estado de la Pieza (${(order.galeria_fotos_pieza || []).length})
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
             <label class="btn btn--primary btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; background:#0284c7;" title="Tomar foto con la cámara del teléfono">
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
             </label>
-            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir fotos de la galería">
-              <i class="fas fa-images"></i> Galería
-              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la pieza (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
+              <i class="fas fa-video"></i> Grabar Video
+              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
+            </label>
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir fotos o videos de la galería">
+              <i class="fas fa-photo-film"></i> Galería
+              <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
             </label>
           </div>
         </div>
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:12px;">
-          ${piezaImgs || `<div style="grid-column:1/-1; padding:20px; color:var(--text-muted); font-size:12px;">Sin fotos registradas de la pieza.</div>`}
+          ${piezaImgs || `<div style="grid-column:1/-1; padding:20px; color:var(--text-muted); font-size:12px;">Sin fotos ni videos registrados de la pieza.</div>`}
         </div>
       </div>
 
       <div class="form-section-box" style="border-color:rgba(245,196,0,0.6); background:rgba(245,196,0,0.04);">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
           <div class="form-section-title" style="color:#b45309; margin-bottom:0;">
-            <i class="fas fa-camera"></i> Galería 2: Fotos de Repuestos Aportados por el Cliente (${(order.galeria_fotos_repuestos || []).length})
+            <i class="fas fa-photo-film"></i> Galería 2: Fotos y Videos de Repuestos del Cliente (${(order.galeria_fotos_repuestos || []).length})
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
             <label class="btn btn--gold btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px;" title="Tomar foto con la cámara del teléfono">
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
             </label>
-            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(245,223,0,0.5); color:#fde047;" title="Elegir fotos de repuestos de la galería">
-              <i class="fas fa-images"></i> Galería
-              <input type="file" accept="image/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de repuestos (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
+              <i class="fas fa-video"></i> Grabar Video
+              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
+            </label>
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(245,223,0,0.5); color:#fde047;" title="Elegir fotos o videos de repuestos de la galería">
+              <i class="fas fa-photo-film"></i> Galería
+              <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
             </label>
           </div>
         </div>
@@ -32025,8 +32674,38 @@ async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
   const orderFolder = buildOrderDriveFolderName(order);
   const category = galleryType === "pieza" ? "recepcion_pieza" : "recepcion_repuestos";
   const label = galleryType === "pieza" ? "Estado de la Pieza" : "Repuestos del Cliente";
+  const pickedFile = files[0];
 
-  const compressed = await compressImageFastLocal(files[0], 1080, 195000);
+  if (isVideoFile(pickedFile)) {
+    const sizeMb = (Number(pickedFile.size || 0) / (1024 * 1024)).toFixed(1);
+    showToast(`Subiendo nuevo video (${sizeMb} MB) a Google Drive (${orderFolder})...`, "info");
+    const up = await uploadVideoFileToDrive(pickedFile, category, {
+      orderFolder,
+      codigoTroquel: order.codigo_troquel,
+      clienteNombre: order.nombre_cliente,
+      category
+    });
+    if (event && event.target) {
+      try { event.target.value = ""; } catch (e) {}
+    }
+    if (!up.ok || !up.url) {
+      showToast(up.error || "No se pudo subir el nuevo video.", "error");
+      return false;
+    }
+    order[field][index] = up.url;
+    order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
+    order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+    saveDatabase(`Video reemplazado (${label}) Troquel #${order.codigo_troquel}`);
+    openDualGalleryInspector(orderId);
+    renderApp();
+    showToast(`Archivo #${index + 1} reemplazado por video en Drive (${orderFolder}).`, "success");
+    if (typeof flushCloudPush === "function") {
+      flushCloudPush(true, `Video reemplazado Troquel #${order.codigo_troquel}`).catch(() => {});
+    }
+    return true;
+  }
+
+  const compressed = await compressImageFastLocal(pickedFile, 1080, 195000);
   if (!compressed || !compressed.driveDataUrl) {
     showToast("No se pudo procesar la nueva foto. Intenta nuevamente.", "warning");
     return false;
@@ -32082,54 +32761,86 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
   const category = galleryType === "pieza" ? "recepcion_pieza" : "recepcion_repuestos";
 
   inspectionPhotoUploadBusy = true;
-  showToast(`Procesando ${files.length} foto(s)...`, "info");
+  const imageFiles = files.filter((f) => !isVideoFile(f));
+  const videoFiles = files.filter((f) => isVideoFile(f));
+  showToast(`Procesando ${files.length} archivo(s) multimedia...`, "info");
 
   try {
-    // Compresión paralela en <200ms -> visualización inmediata
-    const compressedList = await Promise.all(files.map((f) => compressImageFastLocal(f, 1080, 195000)));
-    const validItems = compressedList.filter((item) => item && item.driveDataUrl);
-    if (!validItems.length) return;
+    const targetArr = galleryType === "pieza"
+      ? (order.galeria_fotos_pieza || (order.galeria_fotos_pieza = []))
+      : (order.galeria_fotos_repuestos || (order.galeria_fotos_repuestos = []));
+    let addedImages = 0;
+    let addedVideos = 0;
 
-    if (galleryType === "pieza") {
-      if (!order.galeria_fotos_pieza) order.galeria_fotos_pieza = [];
-      validItems.forEach((item) => {
-        item._localPreview = item.getFallback();
-        if (!order.galeria_fotos_pieza.includes(item._localPreview)) {
-          order.galeria_fotos_pieza.push(item._localPreview);
-        }
-      });
-    } else {
-      if (!order.galeria_fotos_repuestos) order.galeria_fotos_repuestos = [];
-      validItems.forEach((item) => {
-        item._localPreview = item.getFallback();
-        if (!order.galeria_fotos_repuestos.includes(item._localPreview)) {
-          order.galeria_fotos_repuestos.push(item._localPreview);
-        }
-      });
-    }
-    order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
-    if (event && event.target) {
-      try { event.target.value = ""; } catch (e) {}
-    }
-    saveDatabase(`Fotos agregadas Troquel #${order.codigo_troquel}`);
-    openDualGalleryInspector(orderId);
-    renderApp();
-    showToast(`${validItems.length} foto(s) agregada(s) · respaldando en Drive (${orderFolder})...`, "info");
+    if (imageFiles.length) {
+      // Compresión paralela en <200ms -> visualización inmediata
+      const compressedList = await Promise.all(imageFiles.map((f) => compressImageFastLocal(f, 1080, 195000)));
+      const validItems = compressedList.filter((item) => item && item.driveDataUrl);
+      if (validItems.length) {
+        validItems.forEach((item) => {
+          item._localPreview = item.getFallback();
+          if (!targetArr.includes(item._localPreview)) {
+            targetArr.push(item._localPreview);
+            addedImages++;
+          }
+        });
+        order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
+        order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+        saveDatabase(`Fotos agregadas Troquel #${order.codigo_troquel}`);
+        openDualGalleryInspector(orderId);
+        renderApp();
+        showToast(`${validItems.length} foto(s) agregada(s) · respaldando en Drive (${orderFolder})...`, "info");
 
-    // Subida en paralelo a Google Drive en la carpeta del pedido + sustitución silenciosa
-    Promise.all(
-      validItems.map(async (item) => {
-        const driveUrl = await uploadImageDataUrlToDrive(item.driveDataUrl, category, 14000, {
+        Promise.all(
+          validItems.map(async (item) => {
+            const driveUrl = await uploadImageDataUrlToDrive(item.driveDataUrl, category, 14000, {
+              orderFolder,
+              codigoTroquel: order.codigo_troquel,
+              clienteNombre: order.nombre_cliente,
+              category
+            });
+            if (driveUrl && driveUrl.startsWith("http")) {
+              replacePhotoDataUrlEverywhere(item._localPreview, driveUrl);
+            }
+          })
+        );
+      }
+    }
+
+    if (videoFiles.length) {
+      for (let i = 0; i < videoFiles.length; i++) {
+        const vf = videoFiles[i];
+        const sizeMb = (Number(vf.size || 0) / (1024 * 1024)).toFixed(1);
+        showToast(`Subiendo video ${i + 1}/${videoFiles.length} (${sizeMb} MB) a Drive (${orderFolder})...`, "info");
+        const up = await uploadVideoFileToDrive(vf, category, {
           orderFolder,
           codigoTroquel: order.codigo_troquel,
           clienteNombre: order.nombre_cliente,
           category
         });
-        if (driveUrl && driveUrl.startsWith("http")) {
-          replacePhotoDataUrlEverywhere(item._localPreview, driveUrl);
+        if (up.ok && up.url) {
+          if (!targetArr.includes(up.url)) {
+            targetArr.push(up.url);
+            addedVideos++;
+          }
+          order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
+          order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+          saveDatabase(`Video agregado Troquel #${order.codigo_troquel}`);
+          openDualGalleryInspector(orderId);
+          renderApp();
+          showToast(`Video ${i + 1}/${videoFiles.length} guardado en Drive (${orderFolder}).`, "success");
+        } else {
+          showToast(up.error || "No se pudo subir el video a Google Drive.", "error");
         }
-      })
-    );
+      }
+      if (addedVideos > 0 && typeof flushCloudPush === "function") {
+        flushCloudPush(true, `Videos agregados Troquel #${order.codigo_troquel}`).catch(() => {});
+      }
+    }
+
+    if (event && event.target) {
+      try { event.target.value = ""; } catch (e) {}
+    }
   } finally {
     inspectionPhotoUploadBusy = false;
   }
@@ -32196,7 +32907,13 @@ function openOrderCrmModal(orderId) {
             <div class="crm-msg-text">${visibleMsgText}</div>
             ${
               m.foto_adjunta_url
-                ? `<img src="${m.foto_adjunta_url}" class="crm-msg-photo" alt="Adjunto" onclick="openPhotoLightbox('${m.foto_adjunta_url}', 'Orden #${order.codigo_troquel} · Bitácora')" style="cursor:zoom-in;" />`
+                ? renderMediaThumbHtml(m.foto_adjunta_url, {
+                    imgClass: "crm-msg-photo",
+                    className: "crm-msg-photo",
+                    alt: isVideoMediaUrl(m.foto_adjunta_url) ? "Video adjunto" : "Foto adjunta",
+                    style: isVideoMediaUrl(m.foto_adjunta_url) ? "width:240px; height:145px; margin-top:8px; border-radius:8px; border:1px solid var(--border-color); cursor:pointer;" : "cursor:zoom-in;",
+                    onclick: `openPhotoLightbox('${String(m.foto_adjunta_url).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Orden #${escapeHtml(order.codigo_troquel)} · Bitácora')`
+                  })
                 : ""
             }
           </div>
@@ -32250,10 +32967,14 @@ function openOrderCrmModal(orderId) {
           <textarea id="crm-new-msg-text" rows="2" placeholder="Ej: Se detectó asiento de válvula fisurado en cilindro #3, adjunto foto para aprobación de ítem extra..."></textarea>
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; flex-wrap:wrap; gap:10px;">
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-            <label class="btn btn--ghost btn--sm" style="cursor:pointer;">
-              <i class="fas fa-camera"></i> Adjuntar Foto
-              <input type="file" accept="image/*" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <label class="btn btn--ghost btn--sm" style="cursor:pointer;" title="Adjuntar foto o video de la galería">
+              <i class="fas fa-photo-film"></i> Foto / Video
+              <input type="file" accept="image/*,video/*" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
+            </label>
+            <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video directo para la bitácora (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
+              <i class="fas fa-video"></i> Grabar Video
+              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             </label>
             <span id="crm-photo-status" style="font-size:11.5px; font-weight:700; color:#16a34a;"></span>
           </div>
@@ -32280,10 +33001,38 @@ async function handleCrmPhotoSelect(event) {
   const file = inputEl && inputEl.files && inputEl.files[0];
   if (!file) return;
   const st = document.getElementById("crm-photo-status");
-  if (st) st.innerHTML = '<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Comprimiendo...';
-
   const ord = (db.ordenes || []).find((o) => o.id_orden === currentCrmOrderId);
   const orderFolder = ord ? buildOrderDriveFolderName(ord) : "General_Pedidos";
+
+  if (isVideoFile(file)) {
+    const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
+    if (st) st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Subiendo video (${sizeMb} MB) a Google Drive...`;
+    try {
+      const up = await uploadVideoFileToDrive(file, "bitacora", {
+        orderFolder,
+        codigoTroquel: ord ? ord.codigo_troquel : "",
+        clienteNombre: ord ? ord.nombre_cliente : "",
+        category: "bitacora"
+      });
+      if (!up.ok || !up.url) {
+        if (st) st.innerHTML = `<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> ${escapeHtml(up.error || "No se pudo subir el video.")}</span>`;
+        showToast(up.error || "No se pudo subir el video.", "error");
+        return;
+      }
+      tempCrmPhotoUrl = up.url;
+      if (st) st.innerHTML = `<i class="fas fa-video" style="color:#16a34a;"></i> Video listo y respaldado en Drive (${sizeMb} MB) — pulsa Publicar`;
+      showToast("Video listo en Google Drive · pulsa Publicar en Bitácora.", "success");
+    } catch (errV) {
+      console.warn("Error al adjuntar video en bitácora:", errV);
+      if (st) st.innerHTML = '<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> Error al subir el video.</span>';
+      showToast("Error al subir el video para bitácora.", "error");
+    } finally {
+      try { if (inputEl) inputEl.value = ""; } catch (e0) {}
+    }
+    return;
+  }
+
+  if (st) st.innerHTML = '<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Comprimiendo...';
 
   try {
     // Compresión ligera adaptada a dispositivos antiguos -> permite publicar al instante sin agotar RAM
@@ -32327,9 +33076,10 @@ function sendCrmMessage(orderId) {
   if (!order) return;
   const txt = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("crm-new-msg-text")) || "").trim();
   if (!txt && !tempCrmPhotoUrl) {
-    showToast("Escribe un comentario o adjunta una foto.", "error");
+    showToast("Escribe un comentario o adjunta una foto o video.", "error");
     return;
   }
+  const isVidAttachment = isVideoMediaUrl(tempCrmPhotoUrl);
 
   db.bitacora.push({
     id_mensaje: "MSG-" + Date.now(),
@@ -32339,7 +33089,7 @@ function sendCrmMessage(orderId) {
     autor_nombre: currentUser.nombre,
     autor_rol: currentUser.rol_label,
     tipo_evento: "comentario",
-    mensaje: txt || "Fotografía de inspección adjuntada a la bitácora.",
+    mensaje: txt || (isVidAttachment ? "Video de inspección adjuntado a la bitácora." : "Fotografía de inspección adjuntada a la bitácora."),
     foto_adjunta_url: tempCrmPhotoUrl,
     fecha_hora: getLocalDateTimeISO().slice(0, 16)
   });
@@ -34469,8 +35219,11 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
             ? `${ord.datos_motor.marca || ""} ${ord.datos_motor.modelo || ""} (${ord.datos_motor.tipo_pieza || "Pieza"})`.trim()
             : "Motor N/A";
           const clientName = ord ? ord.nombre_cliente : "Cliente N/A";
-          const photoThumb = ord && ord.galeria_fotos_pieza && ord.galeria_fotos_pieza[0]
-            ? `<img src="${ord.galeria_fotos_pieza[0]}" style="width:36px; height:36px; border-radius:6px; object-fit:cover; margin-right:8px;" />`
+          const firstOrderMedia = ord && ord.galeria_fotos_pieza && ord.galeria_fotos_pieza.length
+            ? (ord.galeria_fotos_pieza.find((u) => !isVideoMediaUrl(u)) || ord.galeria_fotos_pieza[0])
+            : "";
+          const photoThumb = firstOrderMedia
+            ? `<img src="${escapeHtml(isVideoMediaUrl(firstOrderMedia) ? getVideoPosterThumbnailUrl(firstOrderMedia) : firstOrderMedia)}" style="width:36px; height:36px; border-radius:6px; object-fit:cover; margin-right:8px;" />`
             : "";
 
           const groupCommission = g.items.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
