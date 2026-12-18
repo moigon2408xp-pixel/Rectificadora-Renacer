@@ -410,9 +410,9 @@ function checkRemoteForceLogoutBroadcast(cloudData, metaFromCloud, cfgTabFromClo
     return false;
   }
 }
-const DEFAULT_GAS_API_URL = "https://script.google.com/macros/s/AKfycbxyK00PgiP58wNO8bWhsmnfq_V424dcUh3_bcktKeeepTXEWWJmA4QuPN9k_aLB6mrWCA/exec";
+const DEFAULT_GAS_API_URL = "https://renacer-api.moigon2408xp.workers.dev";
 let GAS_API_URL = safeLocalStorageGet("RENACER_GAS_API_URL") || DEFAULT_GAS_API_URL;
-if (!GAS_API_URL || !GAS_API_URL.includes("AKfycbxyK00PgiP58wNO8bWhsmnfq_V424dcUh3_bcktKeeepTXEWWJmA4QuPN9k_aLB6mrWCA")) {
+if (!GAS_API_URL || GAS_API_URL.includes("script.google.com") || !GAS_API_URL.includes("renacer-api.moigon2408xp.workers.dev")) {
   GAS_API_URL = DEFAULT_GAS_API_URL;
   safeLocalStorageSet("RENACER_GAS_API_URL", DEFAULT_GAS_API_URL);
 }
@@ -468,7 +468,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.15.v54.3";
+const CURRENT_APP_VERSION = "2026.12.17.v55.0";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -4225,11 +4225,11 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
 }
 
 /* ============================================================================
-   MOTOR MULTIMEDIA DE VIDEOS + FOTOS EN GOOGLE DRIVE (v54.3)
-   - Los videos se suben directo a la carpeta del pedido en Google Drive.
-   - En Google Sheets SOLO se guarda el enlace (~75 caracteres), CERO peso extra.
+   MOTOR MULTIMEDIA DE VIDEOS + FOTOS EN NUBE RENACER (CLOUDFLARE R2 — v55.0)
+   - Subida binaria directa (sin base64) a la carpeta exacta del pedido en R2.
+   - En D1 SOLO se guarda el enlace liviano, reproducción nativa HTTP Range 206.
    ============================================================================ */
-const MAX_VIDEO_UPLOAD_MB = 18;
+const MAX_VIDEO_UPLOAD_MB = 45;
 const MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
 const VIDEO_FALLBACK_POSTER_SVG =
   "data:image/svg+xml;charset=UTF-8," +
@@ -4237,7 +4237,7 @@ const VIDEO_FALLBACK_POSTER_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">' +
       '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#182254"/></linearGradient></defs>' +
       '<rect width="320" height="200" fill="url(#g)"/>' +
-      '<text x="160" y="168" fill="#f5df00" font-family="Arial,sans-serif" font-size="13" font-weight="bold" text-anchor="middle">VIDEO EN GOOGLE DRIVE</text>' +
+      '<text x="160" y="168" fill="#f5df00" font-family="Arial,sans-serif" font-size="13" font-weight="bold" text-anchor="middle">VIDEO EN NUBE RENACER</text>' +
     '</svg>'
   );
 const tempVideoPosterCache = new Map();
@@ -4400,20 +4400,23 @@ function getSafeVideoExtAndMime(file) {
 
 async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", driveMeta = null) {
   if (!file) return { ok: false, error: "No se seleccionó ningún archivo de video." };
+  const isCloudflareBackend = String(GAS_API_URL || "").includes("workers.dev");
+  const maxMb = isCloudflareBackend ? MAX_VIDEO_UPLOAD_MB : 18;
+  const maxBytes = maxMb * 1024 * 1024;
   const sizeBytes = Number(file.size) || 0;
   const sizeMb = Number((sizeBytes / (1024 * 1024)).toFixed(2));
-  if (sizeBytes > MAX_VIDEO_UPLOAD_BYTES) {
+  if (sizeBytes > maxBytes) {
     return {
       ok: false,
       sizeMb,
-      error: `El video pesa ${sizeMb} MB (límite ${MAX_VIDEO_UPLOAD_MB} MB por clip para subida rápida a Google Drive). Graba un video un poco más corto (1–2 min) o en calidad estándar.`
+      error: `El video pesa ${sizeMb} MB (límite ${maxMb} MB por clip). Graba un video un poco más corto o en calidad estándar.`
     };
   }
   if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) {
     return {
       ok: false,
       sizeMb,
-      error: "Para subir videos se necesita conexión a internet (los videos se respaldan directamente en Google Drive para no saturar tu teléfono)."
+      error: "Para subir videos se necesita conexión a internet (los videos se respaldan directamente en la nube para no saturar tu teléfono)."
     };
   }
 
@@ -4428,43 +4431,60 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
   } catch (e0) {}
 
   let dataUrl = "";
-  try {
-    dataUrl = await readFileAsRawDataUrl(file);
-  } catch (errRead) {
-    return { ok: false, sizeMb, error: "No se pudo leer el video desde tu dispositivo. Intenta de nuevo." };
-  }
-  if (!dataUrl) {
-    return { ok: false, sizeMb, error: "Archivo de video vacío o dañado." };
-  }
-  if (dataUrl.indexOf("data:video/") !== 0) {
-    const commaIdx = dataUrl.indexOf(",");
-    const rawB64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-    dataUrl = `data:${mime};base64,${rawB64}`;
+  if (!isCloudflareBackend) {
+    try {
+      dataUrl = await readFileAsRawDataUrl(file);
+    } catch (errRead) {
+      return { ok: false, sizeMb, error: "No se pudo leer el video desde tu dispositivo. Intenta de nuevo." };
+    }
+    if (!dataUrl) {
+      return { ok: false, sizeMb, error: "Archivo de video vacío o dañado." };
+    }
+    if (dataUrl.indexOf("data:video/") !== 0) {
+      const commaIdx = dataUrl.indexOf(",");
+      const rawB64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      dataUrl = `data:${mime};base64,${rawB64}`;
+    }
   }
 
   const sendVideoAttempt = async (attemptTimeoutMs) => {
     const fileName = `video_${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
-    const bodyObj = {
-      action: "upload_photo",
-      base64: dataUrl,
-      fileName,
-      mimeType: mime,
-      mediaType: "video"
-    };
-    if (meta.orderFolder) bodyObj.orderFolder = meta.orderFolder;
-    if (meta.codigoTroquel || meta.troquel) bodyObj.codigoTroquel = meta.codigoTroquel || meta.troquel;
-    if (meta.clienteNombre || meta.cliente) bodyObj.clienteNombre = meta.clienteNombre || meta.cliente;
-    if (meta.category) bodyObj.category = meta.category;
-
-    const res = await fetchWithTimeout(
-      GAS_API_URL,
-      {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(bodyObj)
-      },
-      attemptTimeoutMs
-    );
+    let res;
+    if (isCloudflareBackend) {
+      // Subida binaria directa (CERO base64, consumo mínimo de RAM en Android)
+      const fd = new FormData();
+      fd.append("file", file, fileName);
+      fd.append("fileName", fileName);
+      fd.append("mimeType", mime);
+      fd.append("mediaType", "video");
+      if (meta.orderFolder) fd.append("orderFolder", meta.orderFolder);
+      if (meta.codigoTroquel || meta.troquel) fd.append("codigoTroquel", meta.codigoTroquel || meta.troquel);
+      if (meta.clienteNombre || meta.cliente) fd.append("clienteNombre", meta.clienteNombre || meta.cliente);
+      if (meta.category) fd.append("category", meta.category);
+      const baseOrigin = String(GAS_API_URL).replace(/\/+$/, "");
+      res = await fetchWithTimeout(`${baseOrigin}/api/upload`, { method: "POST", body: fd }, attemptTimeoutMs);
+    } else {
+      const bodyObj = {
+        action: "upload_photo",
+        base64: dataUrl,
+        fileName,
+        mimeType: mime,
+        mediaType: "video"
+      };
+      if (meta.orderFolder) bodyObj.orderFolder = meta.orderFolder;
+      if (meta.codigoTroquel || meta.troquel) bodyObj.codigoTroquel = meta.codigoTroquel || meta.troquel;
+      if (meta.clienteNombre || meta.cliente) bodyObj.clienteNombre = meta.clienteNombre || meta.cliente;
+      if (meta.category) bodyObj.category = meta.category;
+      res = await fetchWithTimeout(
+        GAS_API_URL,
+        {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(bodyObj)
+        },
+        attemptTimeoutMs
+      );
+    }
     if (!res || !res.ok) return null;
     const json = await res.json();
     if (json && json.success && json.data) {
@@ -4483,19 +4503,19 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
     return null;
   };
 
-  const timeoutMs = Math.max(45000, Math.min(110000, 35000 + Math.round(sizeMb * 4500)));
+  const timeoutMs = Math.max(45000, Math.min(120000, 35000 + Math.round(sizeMb * 3500)));
   let uploaded = null;
   try {
     uploaded = await sendVideoAttempt(timeoutMs);
   } catch (e1) {
-    console.warn("Primer intento de subida de video a Drive falló:", e1);
+    console.warn("Primer intento de subida de video falló:", e1);
   }
   if (!uploaded && (typeof navigator === "undefined" || navigator.onLine !== false)) {
     try {
       await new Promise((r) => setTimeout(r, 900));
       uploaded = await sendVideoAttempt(Math.max(60000, timeoutMs));
     } catch (e2) {
-      console.warn("Reintento de subida de video a Drive falló:", e2);
+      console.warn("Reintento de subida de video falló:", e2);
     }
   }
 
@@ -4503,7 +4523,7 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
     return {
       ok: false,
       sizeMb,
-      error: `No se pudo completar la subida del video (${sizeMb} MB) a Google Drive. Verifica tu señal de internet o prueba con un clip más corto.`
+      error: `No se pudo completar la subida del video (${sizeMb} MB) a la nube. Verifica tu señal de internet o prueba con un clip más corto.`
     };
   }
 
@@ -4534,11 +4554,20 @@ function renderMediaThumbHtml(url, options) {
   if (!isVid) {
     return `<img src="${escapeHtml(rawUrl)}" alt="${altAttr}"${opts.imgClass ? ` class="${opts.imgClass}"` : ""}${styleAttr}${onclickAttr}${titleAttr} />`;
   }
-  const poster = getVideoPosterThumbnailUrl(rawUrl);
-  const safeFallback = VIDEO_FALLBACK_POSTER_SVG.replace(/'/g, "%27");
+  const hasCachedPoster = tempVideoPosterCache.has(rawUrl);
+  const driveId = extractDriveFileIdFromUrl(rawUrl);
+  let mediaPreviewEl = "";
+  if (!hasCachedPoster && !driveId && rawUrl.startsWith("http")) {
+    const cleanSrc = rawUrl.replace(/#renacer-video$/i, "");
+    mediaPreviewEl = `<video src="${escapeHtml(cleanSrc)}#t=0.1" muted playsinline preload="metadata"></video>`;
+  } else {
+    const poster = getVideoPosterThumbnailUrl(rawUrl);
+    const safeFallback = VIDEO_FALLBACK_POSTER_SVG.replace(/'/g, "%27");
+    mediaPreviewEl = `<img src="${escapeHtml(poster)}" alt="${altAttr}" onerror="this.onerror=null;this.src='${safeFallback}';" />`;
+  }
   return `
     <div class="video-thumb-wrap${sizeClass}${safeClass}"${styleAttr}${onclickAttr}${titleAttr}>
-      <img src="${escapeHtml(poster)}" alt="${altAttr}" onerror="this.onerror=null;this.src='${safeFallback}';" />
+      ${mediaPreviewEl}
       <span class="video-badge-pill"><i class="fas fa-video"></i> VIDEO</span>
       <div class="video-play-overlay">
         <span class="video-play-circle"><i class="fas fa-play"></i></span>
@@ -4554,10 +4583,11 @@ function formatDriveStorageBarHtml(info) {
   const free = Math.max(0, Number((limit - used).toFixed(2)));
   const pct = Math.min(100, Math.max(0, Number(info.storageUsedPct || (limit > 0 ? (used / limit) * 100 : 0))));
   const barColor = pct >= 85 ? "#ef4444" : (pct >= 65 ? "#f59e0b" : "#22c55e");
+  const storageLabel = info.provider === "cloudflare_r2" ? "Nube Renacer (Cloudflare R2)" : "Google Drive";
   return `
     <div style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(15,23,42,0.35); border:1px solid rgba(148,163,184,0.22);">
       <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:800; margin-bottom:4px; gap:8px; flex-wrap:wrap;">
-        <span style="color:#e2e8f0;"><i class="fas fa-hard-drive" style="color:${barColor};"></i> Espacio en Google Drive: <strong>${used.toFixed(2)} GB</strong> de <strong>${limit.toFixed(2)} GB</strong></span>
+        <span style="color:#e2e8f0;"><i class="fas fa-hard-drive" style="color:${barColor};"></i> Espacio en ${storageLabel}: <strong>${used.toFixed(3)} GB</strong> de <strong>${limit.toFixed(2)} GB</strong></span>
         <span style="color:${barColor};">${pct.toFixed(1)}% usado · ${free.toFixed(2)} GB libres</span>
       </div>
       <div style="height:6px; border-radius:99px; background:rgba(148,163,184,0.25); overflow:hidden;">
@@ -7032,7 +7062,7 @@ function openCloudSyncModal() {
       </div>` : ""}
 
       <div class="form-field" style="margin-bottom:14px;">
-        <label>URL del Web App de Google Apps Script</label>
+        <label>URL del Servidor Nube Renacer (Cloudflare Workers + D1 + R2)</label>
         <input
           type="url"
           id="input-gas-url"
@@ -7046,36 +7076,33 @@ function openCloudSyncModal() {
           <i class="fas fa-cloud-arrow-up"></i> Guardar Todo en la Nube Ahora
         </button>
         <button type="button" class="btn btn--primary btn--lg" style="justify-content:center;" onclick="syncFromGoogleSheets(false); closeModal();">
-          <i class="fas fa-cloud-arrow-down"></i> Traer Última Data de Sheets
+          <i class="fas fa-cloud-arrow-down"></i> Traer Última Data de la Nube
         </button>
       </div>
 
-      <!-- Carpeta Organizada de Fotos y Videos en Google Drive (Por Pedido — v48 / v54.3) -->
+      <!-- Archivo Organizado de Fotos, Videos y Comprobantes en Cloudflare R2 (v55.0) -->
       <div class="form-section-box" style="border-color:rgba(34,197,94,0.45); margin-bottom:14px; background:rgba(22,163,74,0.07);">
         <div class="form-section-title" style="color:#4ade80;">
-          <i class="fab fa-google-drive"></i> Respaldo Organizado de Fotos y Videos en Google Drive (Carpetas por Pedido)
+          <i class="fas fa-cloud"></i> Archivo Organizado en Nube Renacer (Cloudflare R2 · Carpetas por Pedido)
         </div>
         <div id="cloud-drive-info-summary" style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">
           ${
             cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl
-              ? `Carpeta raíz: <strong>Rectificadora_Renacer_Evidencias</strong>${cachedDriveFolderInfo.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(cachedDriveFolderInfo.ownerEmail)}</strong>` : ""}${cachedDriveFolderInfo.orderFoldersCount ? ` · <strong>${cachedDriveFolderInfo.orderFoldersCount}</strong> subcarpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda en Drive dentro de <code>Pedido_#Troquel_Modelo_Cliente</code> y solo su enlace liviano queda en Sheets.${formatDriveStorageBarHtml(cachedDriveFolderInfo)}`
-              : `Consultando carpeta <strong>Rectificadora_Renacer_Evidencias</strong> en Google Drive... (Las fotos y videos se organizan automáticamente en subcarpetas por pedido sin saturar Google Sheets).`
+              ? `Almacén exclusivo: <strong>${escapeHtml(cachedDriveFolderInfo.rootFolderName || "renacer-media")}</strong>${cachedDriveFolderInfo.ownerEmail ? ` · <strong style="color:#fde047;">${escapeHtml(cachedDriveFolderInfo.ownerEmail)}</strong>` : ""}${cachedDriveFolderInfo.orderFoldersCount ? ` · <strong>${cachedDriveFolderInfo.orderFoldersCount}</strong> carpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda catalogado por pedido en Cloudflare R2.${formatDriveStorageBarHtml(cachedDriveFolderInfo)}`
+              : `Consultando almacenamiento en <strong>Nube Renacer (Cloudflare R2)</strong>... (Las fotos, videos, comprobantes y PDFs se organizan automáticamente por pedido).`
           }
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <a
             id="btn-open-drive-photos-folder"
-            href="${cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl ? escapeHtml(cachedDriveFolderInfo.rootFolderUrl) : "#"}"
+            href="${cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl ? escapeHtml(cachedDriveFolderInfo.rootFolderUrl) : "https://renacer-api.moigon2408xp.workers.dev/explorer"}"
             target="_blank"
             rel="noopener noreferrer"
-            class="btn btn--success btn--sm ${cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl ? "" : "hidden"}"
+            class="btn btn--success btn--sm"
             style="text-decoration:none;"
           >
-            <i class="fab fa-google-drive"></i> Abrir Carpeta Multimedia en Drive
+            <i class="fas fa-folder-open"></i> Abrir Archivo Organizado (Explorador Web)
           </a>
-          <button type="button" class="btn btn--gold btn--sm" onclick="closeModal(); runOrganizeDrivePhotosByOrder(true);">
-            <i class="fas fa-folder-tree"></i> Organizar y Respaldar Fotos por Pedido
-          </button>
         </div>
       </div>
 
@@ -7085,7 +7112,7 @@ function openCloudSyncModal() {
           <i class="fas fa-shield-halved"></i> Respaldos Automáticos en la Nube y Recuperación Histórica
         </div>
         <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">
-          Cada cambio queda protegido localmente y se respalda en Google Sheets / Google Drive. Puedes ver versiones anteriores, restaurarlas en 1 clic o descargar una copia JSON.
+          Cada cambio queda protegido en la base de datos SQL (Cloudflare D1) y respaldado en Cloudflare R2. Puedes ver versiones anteriores, restaurarlas en 1 clic o descargar una copia JSON.
         </p>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn btn--primary btn--sm" onclick="openCloudBackupsModal()">
@@ -7664,7 +7691,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v54.3 · Motor listo";
+      st.textContent = "v55.0 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -19286,16 +19313,20 @@ function openWarrantyManageModal(orderId) {
           <div class="form-section-title">
             <i class="fas fa-photo-film"></i> 4. Fotos y Videos del Caso de Garantía (${order.garantia_fotos.length})
           </div>
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
-            <label class="btn btn--ghost btn--xs" style="cursor:pointer;">
-              <i class="fas fa-photo-film"></i> Subir Foto(s) / Video(s) de Garantía
-              <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <label class="btn btn--primary btn--xs" style="cursor:pointer;" title="Abrir cámara trasera para tomar foto directa de la falla">
+              <i class="fas fa-camera"></i> Tomar Foto
+              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
             </label>
-            <label class="btn btn--ghost btn--xs" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la falla (máx. 18 MB)">
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la falla (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
               <i class="fas fa-video"></i> Grabar Video
               <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
             </label>
-            <span style="font-size:11px; color:var(--text-muted);">Se guardan automáticamente en la carpeta Drive del pedido #${escapeHtml(order.codigo_troquel)} (videos hasta ${MAX_VIDEO_UPLOAD_MB} MB).</span>
+            <label class="btn btn--ghost btn--xs" style="cursor:pointer;" title="Elegir foto(s) o video(s) desde la galería">
+              <i class="fas fa-photo-film"></i> Galería
+              <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
+            </label>
+            <span style="font-size:11px; color:var(--text-muted);">Se guardan automáticamente en la carpeta del pedido #${escapeHtml(order.codigo_troquel)} en Nube Renacer (videos hasta ${MAX_VIDEO_UPLOAD_MB} MB).</span>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">${photosHtml}</div>
         </div>
@@ -32968,13 +32999,17 @@ function openOrderCrmModal(orderId) {
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; flex-wrap:wrap; gap:10px;">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <label class="btn btn--ghost btn--sm" style="cursor:pointer;" title="Adjuntar foto o video de la galería">
-              <i class="fas fa-photo-film"></i> Foto / Video
-              <input type="file" accept="image/*,video/*" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
+            <label class="btn btn--primary btn--sm" style="cursor:pointer;" title="Abrir cámara para tomar foto directa para la bitácora">
+              <i class="fas fa-camera"></i> Tomar Foto
+              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             </label>
             <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video directo para la bitácora (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
               <i class="fas fa-video"></i> Grabar Video
               <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
+            </label>
+            <label class="btn btn--ghost btn--sm" style="cursor:pointer;" title="Adjuntar foto o video guardado en tu galería">
+              <i class="fas fa-photo-film"></i> Galería
+              <input type="file" accept="image/*,video/*" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             </label>
             <span id="crm-photo-status" style="font-size:11.5px; font-weight:700; color:#16a34a;"></span>
           </div>
@@ -33006,7 +33041,7 @@ async function handleCrmPhotoSelect(event) {
 
   if (isVideoFile(file)) {
     const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
-    if (st) st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Subiendo video (${sizeMb} MB) a Google Drive...`;
+    if (st) st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Subiendo video (${sizeMb} MB) a la nube...`;
     try {
       const up = await uploadVideoFileToDrive(file, "bitacora", {
         orderFolder,
@@ -33020,8 +33055,8 @@ async function handleCrmPhotoSelect(event) {
         return;
       }
       tempCrmPhotoUrl = up.url;
-      if (st) st.innerHTML = `<i class="fas fa-video" style="color:#16a34a;"></i> Video listo y respaldado en Drive (${sizeMb} MB) — pulsa Publicar`;
-      showToast("Video listo en Google Drive · pulsa Publicar en Bitácora.", "success");
+      if (st) st.innerHTML = `<i class="fas fa-video" style="color:#16a34a;"></i> Video listo y respaldado en la nube (${sizeMb} MB) — pulsa Publicar`;
+      showToast("Video listo en Nube Renacer · pulsa Publicar en Bitácora.", "success");
     } catch (errV) {
       console.warn("Error al adjuntar video en bitácora:", errV);
       if (st) st.innerHTML = '<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> Error al subir el video.</span>';
@@ -33044,7 +33079,7 @@ async function handleCrmPhotoSelect(event) {
     }
     const previewUrl = local.getFallback();
     tempCrmPhotoUrl = previewUrl;
-    if (st) st.innerHTML = '<i class="fas fa-check-circle" style="color:#16a34a;"></i> Foto lista <span style="color:#38bdf8; font-size:10.5px;">(respaldando en Drive...)</span>';
+    if (st) st.innerHTML = '<i class="fas fa-check-circle" style="color:#16a34a;"></i> Foto lista <span style="color:#38bdf8; font-size:10.5px;">(subiendo a la nube...)</span>';
 
     // Subir en segundo plano directo a la subcarpeta del pedido y actualizar URL (incluso si ya pulsó Publicar)
     uploadImageDataUrlToDrive(local.driveDataUrl, "bitacora", 26000, {
@@ -33058,7 +33093,7 @@ async function handleCrmPhotoSelect(event) {
         replacePhotoDataUrlEverywhere(previewUrl, driveUrl);
         const stNow = document.getElementById("crm-photo-status");
         if (stNow && tempCrmPhotoUrl === driveUrl) {
-          stNow.innerHTML = '<i class="fas fa-cloud-check" style="color:#16a34a;"></i> Foto lista y respaldada en Drive';
+          stNow.innerHTML = '<i class="fas fa-cloud-check" style="color:#16a34a;"></i> Foto lista y respaldada en la nube';
         }
       }
     });
@@ -42871,7 +42906,7 @@ async function archiveOrderPdfToDrive(orderId, silent = false) {
   const cleanHtml = buildOrderPrintableDocumentHtml(order, { includeActionBar: false });
   const vehLabel = [order.datos_motor && order.datos_motor.marca, order.datos_motor && order.datos_motor.modelo].filter(Boolean).join(" ").trim();
 
-  if (!silent) showToast(`Generando y archivando PDF de Orden #${order.codigo_troquel} en Google Drive...`, "info");
+  if (!silent) showToast(`Generando y archivando expediente de Orden #${order.codigo_troquel} en Nube Renacer...`, "info");
   try {
     const res = await fetch(GAS_API_URL, {
       method: "POST",
@@ -42899,17 +42934,17 @@ async function archiveOrderPdfToDrive(orderId, silent = false) {
       if (!silent) {
         Swal.fire({
           icon: "success",
-          title: `PDF Archivado en Google Drive`,
-          html: `Orden <strong>#${escapeHtml(order.codigo_troquel)}</strong> guardada en:<br/>• <code>Rectificadora_Renacer_Facturas_PDF/${escapeHtml(json.data.monthFolder || "")}</code>${json.data.orderFolderName ? `<br/>• Carpeta del pedido: <code>${escapeHtml(json.data.orderFolderName)}</code>` : ""}<br/><br/><a href="${json.data.url}" target="_blank" rel="noopener" style="color:#0284c7; font-weight:800;">📄 Abrir PDF en Google Drive</a>`,
+          title: `Expediente Archivado en Nube Renacer`,
+          html: `Orden <strong>#${escapeHtml(order.codigo_troquel)}</strong> guardada en:<br/>• <code>pdfs/${escapeHtml(json.data.monthFolder || "")}</code>${json.data.orderFolderName ? `<br/>• Carpeta del pedido: <code>${escapeHtml(json.data.orderFolderName)}</code>` : ""}<br/><br/><a href="${json.data.url}" target="_blank" rel="noopener" style="color:#0284c7; font-weight:800;">📄 Abrir Expediente / PDF</a>`,
           confirmButtonColor: "#182254"
         });
       }
       return { ok: true, data: json.data };
     }
-    throw new Error((json && json.error) || "Actualiza Code.gs a v53 para habilitar el archivado de PDFs en Drive.");
+    throw new Error((json && json.error) || "No se pudo archivar el expediente en el servidor.");
   } catch (err) {
     if (!silent) {
-      showToast(`No se pudo archivar el PDF en Drive: ${err.message || err}`, "error");
+      showToast(`No se pudo archivar el expediente: ${err.message || err}`, "error");
     }
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -43068,26 +43103,26 @@ async function loadDriveArchivedPdfsList() {
   if (!box) return;
   const fromVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-from")) || "";
   const toVal = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("pdf-exp-to")) || "";
-  box.innerHTML = `<div style="text-align:center; padding:16px; color:var(--text-muted); font-size:12px;"><i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Consultando carpeta <code>Rectificadora_Renacer_Facturas_PDF</code> en Google Drive...</div>`;
+  box.innerHTML = `<div style="text-align:center; padding:16px; color:var(--text-muted); font-size:12px;"><i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Consultando expedientes archivados en Nube Renacer...</div>`;
 
   try {
     const qs = `action=list_order_pdfs&dateFrom=${encodeURIComponent(fromVal)}&dateTo=${encodeURIComponent(toVal)}&t=${Date.now()}`;
     const res = await fetch(`${GAS_API_URL}?${qs}`);
     const json = await res.json();
     if (!json || !json.success || !json.data || !Array.isArray(json.data.files)) {
-      box.innerHTML = `<div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); border-radius:10px; padding:12px; font-size:12px;">Actualiza <code>Code.gs</code> a la versión <strong>v40</strong> en Google Apps Script para consultar y archivar PDFs directamente en Google Drive. Mientras tanto puedes usar <strong>"Imprimir / Guardar Expediente en PDF"</strong> arriba.</div>`;
+      box.innerHTML = `<div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); border-radius:10px; padding:12px; font-size:12px;">No se pudo consultar el archivo en la nube. Mientras tanto puedes usar <strong>"Imprimir / Guardar Expediente en PDF"</strong> arriba.</div>`;
       return;
     }
 
     const files = json.data.files;
     const folderBtn = json.data.rootFolderUrl
-      ? `<a href="${json.data.rootFolderUrl}" target="_blank" rel="noopener" class="btn btn--gold btn--xs" style="text-decoration:none;"><i class="fab fa-google-drive"></i> Abrir Carpeta Completa en Drive</a>`
+      ? `<a href="${json.data.rootFolderUrl}" target="_blank" rel="noopener" class="btn btn--gold btn--xs" style="text-decoration:none;"><i class="fas fa-folder-open"></i> Abrir Archivo Completo</a>`
       : "";
 
     if (!files.length) {
       box.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <span style="font-size:12px; color:var(--text-muted);">No hay PDFs archivados en Google Drive para ese rango todavía.</span>
+          <span style="font-size:12px; color:var(--text-muted);">No hay expedientes archivados para ese rango todavía.</span>
           ${folderBtn}
         </div>
       `;
@@ -43096,7 +43131,7 @@ async function loadDriveArchivedPdfsList() {
 
     box.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-        <span style="font-size:12px; font-weight:900; color:#38bdf8;"><i class="fab fa-google-drive"></i> ${files.length} PDF(s) archivados en Google Drive</span>
+        <span style="font-size:12px; font-weight:900; color:#38bdf8;"><i class="fas fa-cloud"></i> ${files.length} expediente(s) archivados en Nube Renacer</span>
         ${folderBtn}
       </div>
       <div style="max-height:220px; overflow-y:auto;">
