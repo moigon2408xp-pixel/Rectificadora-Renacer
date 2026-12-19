@@ -142,6 +142,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
     userId: user.id_usuario,
     sessionToken: token,
     deviceId: deviceId,
+    appVersion: CURRENT_APP_VERSION,
     userName: user.nombre || "",
     userRol: user.rol || ""
   };
@@ -181,6 +182,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
         `&userId=${encodeURIComponent(String(payload.userId || ""))}` +
         `&sessionToken=${encodeURIComponent(String(payload.sessionToken || ""))}` +
         `&deviceId=${encodeURIComponent(String(payload.deviceId || ""))}` +
+        `&appVersion=${encodeURIComponent(String(payload.appVersion || ""))}` +
         `&userName=${encodeURIComponent(String(payload.userName || ""))}` +
         `&userRol=${encodeURIComponent(String(payload.userRol || ""))}` +
         `&t=${Date.now()}`;
@@ -440,6 +442,7 @@ let lastSyncedRecordDigests = (function () {
 let inFlightCloudPullPromise = null;
 let lastCloudPullWasSuccess = false;
 let activeModalKind = "";
+let pendingAutoAppRefreshVersion = "";
 let kioskTimerInterval = null;
 let kioskLivePollInterval = null;
 let html5QrCodeScannerInstance = null;
@@ -468,7 +471,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.17.v55.0";
+const CURRENT_APP_VERSION = "2026.12.18.v55.1";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -5761,6 +5764,8 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         isAutoRecovery: Boolean(opts.isAutoRecovery),
         sessionUserId: isPushTokenUnclaimed ? "" : activeUid,
         sessionToken: isPushTokenUnclaimed ? "" : activeTok,
+        deviceId: getOrCreateDeviceId(),
+        appVersion: CURRENT_APP_VERSION,
         explicitDeletedIds: getExplicitDeletionTombstoneIdsPayload(),
         reason: opts.reason || "Actualización del taller",
         actor: opts.actor || (currentUser ? currentUser.nombre : "Sistema")
@@ -6006,6 +6011,9 @@ function sendKeepaliveCloudPushOnExit() {
       changedTabs: canDelta ? changedTabs : undefined,
       baseRevision: Number(lastKnownCloudRevision || 0),
       force: false,
+      sessionUserId: currentUser ? String(currentUser.id_usuario || "") : "",
+      deviceId: getOrCreateDeviceId(),
+      appVersion: CURRENT_APP_VERSION,
       reason: "Guardado automático al salir",
       actor: currentUser ? currentUser.nombre : "Sistema"
     });
@@ -6111,9 +6119,10 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
     const pollUid = reqUserId && !isUnclaimedFreshLoginToken ? encodeURIComponent(reqUserId) : "";
     const pollTok = reqSessionToken && !isUnclaimedFreshLoginToken ? encodeURIComponent(reqSessionToken) : "";
     const sessQs = pollUid && pollTok ? `&sessionUserId=${pollUid}&sessionToken=${pollTok}` : "";
+    const clientMetaQs = `&deviceId=${encodeURIComponent(getOrCreateDeviceId())}&appVersion=${encodeURIComponent(CURRENT_APP_VERSION)}`;
     const syncUrl = useSinceRev
-      ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${sessQs}&t=${Date.now()}`
-      : `${GAS_API_URL}?action=sync_all${sessQs}&t=${Date.now()}`;
+      ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${sessQs}${clientMetaQs}&t=${Date.now()}`
+      : `${GAS_API_URL}?action=sync_all${sessQs}${clientMetaQs}&t=${Date.now()}`;
 
     const res = await fetchWithTimeout(syncUrl, {}, 28000);
     const json = await res.json();
@@ -6193,12 +6202,21 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       if (remoteForcedVer) {
         const localForcedVer = localStorage.getItem("RENACER_FORCED_VERSION");
         if (localForcedVer && remoteForcedVer !== localForcedVer) {
+          if (isAnyModalOpen()) {
+            if (pendingAutoAppRefreshVersion !== remoteForcedVer) {
+              pendingAutoAppRefreshVersion = remoteForcedVer;
+              showToast("Hay una actualización lista; se aplicará automáticamente al cerrar esta ventana.", "info");
+            }
+          } else {
+            localStorage.setItem("RENACER_FORCED_VERSION", remoteForcedVer);
+            pendingAutoAppRefreshVersion = "";
+            showToast("Actualización del sistema enviada desde Administración. Aplicando cambios...", "info");
+            setTimeout(() => forceAppRefresh({ isRemoteAuto: true, forcedVersion: remoteForcedVer }), 600);
+            return true;
+          }
+        } else {
           localStorage.setItem("RENACER_FORCED_VERSION", remoteForcedVer);
-          showToast("Actualización del sistema enviada desde Administración. Aplicando cambios...", "info");
-          setTimeout(() => forceAppRefresh(), 600);
-          return true;
         }
-        localStorage.setItem("RENACER_FORCED_VERSION", remoteForcedVer);
       }
 
       const cloudHasAnyData =
@@ -7691,7 +7709,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.0 · Motor listo";
+      st.textContent = "v55.1 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -7980,6 +7998,8 @@ function syncBitacoraReadToCloudSilently(userId, orderId, timestamp, bulkMap) {
     const body = {
       action: "save_bitacora_read",
       userId: String(userId || ""),
+      deviceId: getOrCreateDeviceId(),
+      appVersion: CURRENT_APP_VERSION,
       orderId: orderId ? String(orderId) : undefined,
       timestamp: timestamp ? Number(timestamp) : undefined,
       map: bulkMap && typeof bulkMap === "object" ? bulkMap : undefined
@@ -13224,8 +13244,8 @@ function renderReceptionScreen() {
                   <button type="button" class="btn btn--ghost btn--xs" onclick="openDualGalleryInspector('${o.id_orden}')" title="Ver fotos de la pieza y repuestos">
                     <i class="fas fa-camera"></i>
                   </button>
-                  <button type="button" class="btn btn--ghost btn--xs" style="color:#38bdf8;" onclick="printOrderReceptionTicket('${o.id_orden}')" title="Imprimir Ticket">
-                    <i class="fas fa-print"></i>
+                  <button type="button" class="btn btn--ghost btn--xs" style="color:#38bdf8;" onclick="printOrderExcelSheet('${o.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+                    <i class="fas fa-file-pdf"></i>
                   </button>
                   ${
                     saldo > 0
@@ -16392,12 +16412,31 @@ function toggleSidebarCollapse() {
   localStorage.setItem("RENACER_SIDEBAR_COLLAPSED", isCollapsed ? "1" : "0");
 }
 
-async function forceAppRefresh() {
+async function forceAppRefresh(opts = {}) {
+  const isRemoteAuto = Boolean(opts && opts.isRemoteAuto);
+  if (isAnyModalOpen()) {
+    if (isRemoteAuto) {
+      const nextVer = (opts && opts.forcedVersion) ? String(opts.forcedVersion) : (pendingAutoAppRefreshVersion || ("PENDING_" + Date.now()));
+      if (pendingAutoAppRefreshVersion !== nextVer) {
+        pendingAutoAppRefreshVersion = nextVer;
+        showToast("Actualización en espera: se aplicará automáticamente al cerrar este formulario.", "info");
+      }
+    } else {
+      showToast("Cierra o guarda el formulario abierto (ej. Nueva Orden) antes de actualizar para no perder tus datos.", "warning");
+    }
+    return false;
+  }
   try {
-    // Asegurar que cualquier cambio recién hecho termine de guardarse en Google Sheets antes de recargar
+    // Asegurar que cualquier cambio recién hecho termine de guardarse en la nube antes de recargar
     if (cloudPushInFlight || cloudPushPending || cloudPushDebounceTimer) {
-      showToast("Guardando últimos cambios en Google Sheets antes de recargar...", "info");
+      showToast("Guardando últimos cambios en la nube antes de recargar...", "info");
       await flushCloudPush(true);
+    }
+    if (isAnyModalOpen()) {
+      if (isRemoteAuto && !pendingAutoAppRefreshVersion) {
+        pendingAutoAppRefreshVersion = (opts && opts.forcedVersion) ? String(opts.forcedVersion) : ("PENDING_" + Date.now());
+      }
+      return false;
     }
     localStorage.removeItem("RECTIFICADORA_RENACER_DB_V6");
     localStorage.removeItem("RECTIFICADORA_RENACER_DB_V7");
@@ -16412,10 +16451,23 @@ async function forceAppRefresh() {
   } catch (err) {
     console.warn("Cache clean error:", err);
   }
+  if (isAnyModalOpen()) {
+    if (isRemoteAuto && !pendingAutoAppRefreshVersion) {
+      pendingAutoAppRefreshVersion = (opts && opts.forcedVersion) ? String(opts.forcedVersion) : ("PENDING_" + Date.now());
+    }
+    return false;
+  }
   showToast("Caché purgado. Recargando sistema...", "info");
   setTimeout(() => {
+    if (isAnyModalOpen()) {
+      if (isRemoteAuto && !pendingAutoAppRefreshVersion) {
+        pendingAutoAppRefreshVersion = (opts && opts.forcedVersion) ? String(opts.forcedVersion) : ("PENDING_" + Date.now());
+      }
+      return;
+    }
     window.location.reload(true);
   }, 400);
+  return true;
 }
 
 /* ---------- 1. MODO FÁCIL JEFE DE TALLER (BOTONES GIGANTES + TARJETAS FOTO) ---------- */
@@ -17105,8 +17157,8 @@ function renderOrdersCompactTable(orders) {
                     </button>`
                   : ""
               }
-              <button type="button" class="btn btn--ghost btn--xs" style="color:#22c55e;" onclick="printOrderExcelSheet('${o.id_orden}')" title="Hoja / Planilla de Servicio (Formato Excel)">
-                <i class="fas fa-file-excel"></i>
+              <button type="button" class="btn btn--ghost btn--xs" style="color:#38bdf8;" onclick="printOrderExcelSheet('${o.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+                <i class="fas fa-file-pdf"></i>
               </button>
               <button type="button" class="btn btn--ghost btn--xs" onclick="openDualGalleryInspector('${o.id_orden}')" title="Fotos de pieza y repuestos">
                 <i class="fas fa-camera"></i>
@@ -17119,9 +17171,6 @@ function renderOrdersCompactTable(orders) {
               </button>
               <button type="button" class="btn btn--ghost btn--xs" style="color:#22c55e;" onclick="openWhatsAppBudgetTextModal('${o.id_orden}')" title="Enviar presupuesto por WhatsApp">
                 <i class="fab fa-whatsapp"></i>
-              </button>
-              <button type="button" class="btn btn--ghost btn--xs" style="color:#38bdf8;" onclick="printOrderReceptionTicket('${o.id_orden}')" title="Ticket de Recepción 80mm">
-                <i class="fas fa-print"></i>
               </button>
               ${
                 !isArchivado && !isAnulado && canManage
@@ -17749,12 +17798,8 @@ function renderOrderCardTelegramStyle(order) {
             <i class="fab fa-whatsapp"></i>
           </button>
           <span style="color:#334155;">|</span>
-          <button type="button" class="order-clean-pill-btn" onclick="printOrderReceptionTicket('${order.id_orden}')" title="Imprimir Ticket de Recepción 80mm (Políticas)">
-            <i class="fas fa-print"></i>
-          </button>
-          <span style="color:#334155;">|</span>
-          <button type="button" class="order-clean-pill-btn" onclick="printOrderExcelSheet('${order.id_orden}')" title="Planilla y Hoja de Servicio Oficial (Formato Tabla / Excel)">
-            <i class="fas fa-file-excel" style="color:#22c55e;"></i>
+          <button type="button" class="order-clean-pill-btn" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+            <i class="fas fa-file-pdf" style="color:#38bdf8;"></i>
           </button>
           ${
             canManage && order.estado_actual !== "anulado" && order.estado_actual !== "archivado"
@@ -19820,6 +19865,19 @@ function closeModal(userInitiated = false) {
       }
     }, 60);
   }
+  // v55.1: Si había una actualización remota en espera mientras un modal estaba abierto, aplicarla ahora sin perder datos
+  if (pendingAutoAppRefreshVersion && !isAnyModalOpen()) {
+    const deferredVer = pendingAutoAppRefreshVersion;
+    setTimeout(() => {
+      if (pendingAutoAppRefreshVersion === deferredVer && !isAnyModalOpen()) {
+        pendingAutoAppRefreshVersion = "";
+        if (deferredVer && !deferredVer.startsWith("PENDING_")) {
+          localStorage.setItem("RENACER_FORCED_VERSION", deferredVer);
+        }
+        forceAppRefresh({ isRemoteAuto: true });
+      }
+    }, 900);
+  }
 }
 
 /* ==================== V31: INSPECTOR RÁPIDO DE ORDEN / TROQUEL ==================== */
@@ -20121,11 +20179,8 @@ function quickViewOrderDetails(orderId) {
           <button type="button" class="btn btn--ghost bitacora-btn-has-badge" onclick="openOrderCrmModal('${order.id_orden}')">
             <i class="fas fa-comments"></i> Bitácora${renderBitacoraUnreadBadgeHtml(order.id_orden, "bitacora-unread-badge--sm")}
           </button>
-          <button type="button" class="btn btn--ghost" onclick="printOrderReceptionTicket('${order.id_orden}')">
-            <i class="fas fa-print"></i> Ticket
-          </button>
-          <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')">
-            <i class="fas fa-file-excel" style="color:#22c55e;"></i> Planilla
+          <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+            <i class="fas fa-file-pdf" style="color:#38bdf8;"></i> Nota de Entrega
           </button>
           <button type="button" class="btn btn--secondary" onclick="closeModal()">
             Cerrar
@@ -26110,8 +26165,8 @@ function openWhatsAppTermsOnlyModal(orderId) {
       >${escapeHtml(textMsg)}</textarea>
     `,
     footer: `
-      <button type="button" class="btn btn--ghost" onclick="printOrderReceptionTicket('${order.id_orden}')" title="Imprimir Ticket Físico">
-        <i class="fas fa-print"></i> Imprimir Ticket
+      <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+        <i class="fas fa-file-pdf" style="color:#38bdf8;"></i> Nota de Entrega
       </button>
       <button type="button" class="btn btn--ghost" onclick="copyTextToClipboard(document.getElementById('wa-terms-textarea').value)">
         <i class="fas fa-copy"></i> Copiar Texto
@@ -26429,11 +26484,11 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
       <!-- Guía rápida de flujo PDF + WhatsApp -->
       <div style="background:rgba(245,223,0,0.08); border:1.5px solid var(--renacer-gold); border-radius:12px; padding:10px 14px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div style="font-size:12px; color:var(--text-main); line-height:1.4;">
-          <strong><i class="fas fa-paperclip" style="color:var(--renacer-gold);"></i> Flujo de Presupuesto PDF:</strong>
-          1) Genera el PDF con el botón <strong>"Orden y Presupuesto PDF"</strong> · 2) Adjunta el PDF en el chat del cliente junto con este mensaje de <strong>Esperando Aprobación</strong>.
+          <strong><i class="fas fa-paperclip" style="color:var(--renacer-gold);"></i> Flujo de Nota de Entrega PDF:</strong>
+          1) Genera el PDF con el botón <strong>"Nota de Entrega PDF"</strong> · 2) Adjunta el PDF en el chat del cliente junto con este mensaje de <strong>Esperando Aprobación</strong>.
         </div>
         <button type="button" class="btn btn--gold btn--xs" onclick="printOrderExcelSheet('${order.id_orden}')">
-          <i class="fas fa-file-pdf"></i> Abrir Orden / Presupuesto PDF
+          <i class="fas fa-file-pdf"></i> Abrir Nota de Entrega PDF
         </button>
       </div>
 
@@ -26463,11 +26518,8 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
       >${escapeHtml(textMsg)}</textarea>
     `,
     footer: `
-      <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Generar PDF / Hoja de Orden y Presupuesto">
-        <i class="fas fa-file-pdf"></i> Generar PDF
-      </button>
-      <button type="button" class="btn btn--ghost" onclick="printOrderReceptionTicket('${order.id_orden}')" title="Imprimir Ticket 80mm">
-        <i class="fas fa-print"></i> Ticket 80mm
+      <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+        <i class="fas fa-file-pdf" style="color:#38bdf8;"></i> Nota de Entrega PDF
       </button>
       <button type="button" class="btn btn--ghost" onclick="cleanEmptyBulletsBeforeWaSend('${safePhoneAttr}'); copyTextToClipboard(document.getElementById('wa-budget-textarea').value)">
         <i class="fas fa-copy"></i> Copiar Texto
@@ -27020,171 +27072,11 @@ function saveWhatsAppTemplatesModal() {
 }
 
 /* ============================================================================
-   IMPRESIÓN DE TICKET DE RECEPCIÓN / ORDEN CON LAS 4 POLÍTICAS DEL TALLER
-   (Diseñado para impresoras térmicas de 80mm o formato carta industrial)
+   IMPRESIÓN UNIFICADA (v55.1): REDIRIGE SIEMPRE AL FORMATO OFICIAL DE NOTA DE ENTREGA
+   (Se eliminó el ticket térmico 80mm en desuso por solicitud operativa del taller)
    ============================================================================ */
 function printOrderReceptionTicket(orderId) {
-  if (currentUser && currentUser.rol === "tecnico") {
-    showToast("Acceso restringido a Gerencia y Recepción.", "warning");
-    return;
-  }
-  const order = db.ordenes.find((o) => o.id_orden === orderId);
-  if (!order) return;
-
-  const clientServices = getOrderClientServices(order);
-  const itemsRows = clientServices
-    .map(
-      (s, idx) => `
-      <tr>
-        <td style="padding:4px 0; border-bottom:1px dashed #ddd;">${idx + 1}. ${escapeHtml(formatServiceDisplayLabel(s))}</td>
-        <td style="padding:4px 0; text-align:right; font-weight:bold; border-bottom:1px dashed #ddd;">$${Number(s.monto).toFixed(2)}</td>
-      </tr>
-    `
-    )
-    .join("");
-
-  const printWindow = window.open("", "_blank", "width=680,height=820");
-  if (!printWindow) {
-    showToast("Permita las ventanas emergentes para generar el ticket imprimible.", "error");
-    return;
-  }
-
-  printWindow.document.write(`
-    <!DOCTYPE html>
-    <html lang="es">
-    <head>
-      <meta charset="UTF-8">
-      <title>Ticket Recepción Troquel #${order.codigo_troquel} - Rectificadora Renacer</title>
-      <style>
-        body {
-          font-family: 'Courier New', Courier, monospace;
-          font-size: 13px;
-          line-height: 1.4;
-          color: #000;
-          padding: 24px;
-          max-width: 400px;
-          margin: 0 auto;
-        }
-        .center { text-align: center; }
-        .bold { font-weight: bold; }
-        .divider { border-top: 1px dashed #000; margin: 8px 0; }
-        .double-divider { border-top: 2px solid #000; margin: 10px 0; }
-        .troquel-banner {
-          border: 2px solid #000;
-          padding: 8px 10px;
-          margin: 10px 0;
-          text-align: center;
-        }
-        .troquel-number {
-          font-size: 24px;
-          font-weight: 900;
-          letter-spacing: 2px;
-        }
-        .terms-box {
-          font-size: 10.5px;
-          line-height: 1.35;
-          margin-top: 10px;
-          text-align: justify;
-        }
-        .signature-row {
-          display: flex;
-          justify-content: space-between;
-          gap: 20px;
-          margin-top: 36px;
-        }
-        .sig-block {
-          width: 45%;
-          border-top: 1px solid #000;
-          text-align: center;
-          font-size: 10.5px;
-          padding-top: 4px;
-        }
-        @media print {
-          body { padding: 0; max-width: 100%; width: 100%; }
-          .no-print { display: none; }
-        }
-      </style>
-    </head>
-    <body>
-      <div class="center">
-        <h2 style="margin:0; font-size:18px; font-weight:900;">RECTIFICADORA RENACER</h2>
-        <div class="bold" style="font-size:11px;">JOB 8:7 · ESPECIALISTAS EN MOTORES</div>
-        <div style="font-size:11px;">Maracaibo, Edo. Zulia</div>
-        <div style="font-size:11px;">Atención al Cliente: +58 424-6999635</div>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="troquel-banner">
-        <div style="font-size:11px; font-weight:bold;">COMPROBANTE DE RECEPCIÓN</div>
-        <div class="troquel-number">TROQUEL: #${order.codigo_troquel}</div>
-        <div style="font-size:12px;">Orden: ${order.id_orden}</div>
-      </div>
-
-      <div><strong>Fecha:</strong> ${order.fecha_ingreso || new Date().toLocaleString()}</div>
-      <div><strong>Cliente:</strong> ${order.nombre_cliente}</div>
-      <div><strong>C.I. / RIF:</strong> ${order.documento_cliente}</div>
-      <div><strong>Teléfono:</strong> ${order.telefono_cliente}</div>
-
-      <div class="divider"></div>
-
-      <div><strong>Pieza:</strong> ${order.datos_motor.tipo_pieza}</div>
-      <div><strong>Vehículo / Motor:</strong> ${order.datos_motor.marca} ${order.datos_motor.modelo}</div>
-      <div><strong>Serial:</strong> ${order.datos_motor.serial || "S/N"}</div>
-      ${order.observaciones_ingreso ? `<div><strong>Obs. Entrada:</strong> ${order.observaciones_ingreso}</div>` : ""}
-
-      <div class="divider"></div>
-      <div class="bold">DESGLOSE DE SERVICIOS PREVISTOS:</div>
-      <table style="width:100%; border-collapse:collapse; margin:6px 0;">
-        ${itemsRows}
-      </table>
-
-      <div class="divider"></div>
-      <div style="display:flex; justify-content:space-between;">
-        <span>TOTAL PRESUPUESTO:</span>
-        <span class="bold">$${Number(order.monto_total).toFixed(2)}</span>
-      </div>
-      <div style="display:flex; justify-content:space-between;">
-        <span>MONTO ABONADO:</span>
-        <span class="bold">$${Number(order.monto_abonado).toFixed(2)}</span>
-      </div>
-      <div style="display:flex; justify-content:space-between; font-size:14px; margin-top:2px;">
-        <span class="bold">RESTO PENDIENTE:</span>
-        <span class="bold">$${Number(order.saldo_pendiente).toFixed(2)}</span>
-      </div>
-
-      <div class="double-divider"></div>
-      <div class="center bold" style="font-size:11px;">TÉRMINOS Y POLÍTICAS DEL TALLER:</div>
-      <div class="terms-box">
-        <strong>1.</strong> El cliente dispone de un plazo mínimo de tres (3) días para aprobar el presupuesto o retirar las piezas del taller.<br>
-        <strong>2.</strong> La rectificadora no asume responsabilidad alguna por cámaras, motores, repuestos o piezas una vez transcurrido un (1) mes sin concretar o finalizar el trabajo.<br>
-        <strong>3.</strong> El trabajo solo podrá ser retirado si se ha cancelado en su totalidad (100%).<br>
-        <strong>4.</strong> Existe la posibilidad de modificaciones del presupuesto debido a afectaciones adicionales encontradas en el proceso de limpieza o descarbonizado; el cliente será informado previamente.<br>
-        <strong>5.</strong> Garantía oficial de 1 mes (30 días) a partir de la entrega sobre los trabajos de rectificación realizados.<br>
-      </div>
-
-      <div class="signature-row">
-        <div class="sig-block">Firma del Cliente<br>C.I.:</div>
-        <div class="sig-block">Recepción Taller<br>Renacer (Job 8:7)</div>
-      </div>
-
-      <div class="center" style="font-size:10px; margin-top:20px;">
-        * Conserve este ticket como constancia para retirar su trabajo *
-      </div>
-
-      <div class="no-print" style="margin-top:20px; text-align:center;">
-        <button onclick="window.print()" style="padding:8px 16px; font-weight:bold; cursor:pointer;"><i class="fas fa-print"></i> Imprimir Ticket</button>
-      </div>
-
-      <script>
-        window.onload = function() {
-          setTimeout(function() { window.print(); }, 400);
-        };
-      </script>
-    </body>
-    </html>
-  `);
-  printWindow.document.close();
+  return printOrderExcelSheet(orderId);
 }
 
 function copyTextToClipboard(text, customToast) {
@@ -27380,11 +27272,8 @@ function renderAccountsReceivableScreen() {
                         </button>
                         `
                         : `
-                        <button type="button" class="btn btn--ghost btn--sm" style="color:#22c55e; border-color:rgba(34,197,94,0.4);" onclick="printOrderReceptionTicket('${ord.id_orden}')" title="Ver Recibo Oficial de Pago">
-                          <i class="fas fa-receipt"></i> Recibo
-                        </button>
-                        <button type="button" class="btn btn--ghost btn--sm" onclick="printOrderExcelSheet('${ord.id_orden}')" title="Ver Planilla y Hoja de Servicio">
-                          <i class="fas fa-file-excel" style="color:#22c55e;"></i> Planilla
+                        <button type="button" class="btn btn--ghost btn--sm" style="color:#22c55e; border-color:rgba(34,197,94,0.4);" onclick="printOrderExcelSheet('${ord.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+                          <i class="fas fa-file-pdf"></i> Nota de Entrega
                         </button>
                         `
                     }
@@ -41679,9 +41568,10 @@ async function pollKioskAttendanceUpdatesFromCloud() {
         .map((u) => u.id_usuario)
     );
     const useSinceRev = hasSyncedFromCloudOnce && lastKnownCloudRevision > 0;
+    const kioskMetaQs = `&deviceId=${encodeURIComponent(getOrCreateDeviceId())}&appVersion=${encodeURIComponent(CURRENT_APP_VERSION)}`;
     const syncUrl = useSinceRev
-      ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}&t=${Date.now()}`
-      : `${GAS_API_URL}?action=sync_all&t=${Date.now()}`;
+      ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${kioskMetaQs}&t=${Date.now()}`
+      : `${GAS_API_URL}?action=sync_all${kioskMetaQs}&t=${Date.now()}`;
     const res = await fetchWithTimeout(syncUrl, {}, 12000);
     const json = await res.json();
     if (!json || !json.success || !json.data || json.data.busy || json.data.unchanged) {
