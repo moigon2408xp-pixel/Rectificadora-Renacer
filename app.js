@@ -471,7 +471,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.18.v55.1";
+const CURRENT_APP_VERSION = "2026.12.19.v55.2";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -1066,19 +1066,40 @@ function isSubtaskExternal(sub, usersList) {
   return false;
 }
 
+function isIsoDateWeekend(dateIso) {
+  const clean = cleanDateISO(dateIso, false);
+  if (!clean || !/^\d{4}-\d{2}-\d{2}$/.test(clean)) return false;
+  const d = new Date(clean + "T12:00:00");
+  const dow = d.getDay(); // 0 = Domingo, 6 = Sábado
+  return dow === 0 || dow === 6;
+}
+
 function enforceExternalSubtaskDirectState(sub, usersList) {
   if (!sub) return sub;
   if (isSubtaskExternal(sub, usersList)) {
     sub.es_outsourcing = true;
-    sub.estado_subtarea = "terminado";
+    // v55.2 (Check-in Aliados/Externos): Los trabajos y repuestos externos nacen "pendiente"
+    // y solo pasan a "terminado" cuando Administración/Gerencia confirma el Check-in
+    // (o si ya fueron liquidados previamente). Así nunca saltan solos a Control de Calidad
+    // ni se autorizan para liquidación antes de entregar físicamente.
+    if (sub.comision_pagada) {
+      sub.estado_subtarea = "terminado";
+    } else if (sub.estado_subtarea !== "terminado") {
+      sub.estado_subtarea = "pendiente";
+    }
     sub.inicio_activo_ts = null;
     sub.minutos_acumulados = 0;
     sub.tiempo_neto_min = 0;
-    if (!sub.fecha_terminado) {
-      sub.fecha_terminado = cleanDateISO(sub.fecha_fin || new Date().toISOString(), false);
-    }
-    if (!sub.fecha_fin) {
-      sub.fecha_fin = sub.fecha_terminado;
+    if (sub.estado_subtarea === "terminado") {
+      if (!sub.fecha_terminado) {
+        sub.fecha_terminado = cleanDateISO(sub.fecha_fin || new Date().toISOString(), false);
+      }
+      if (!sub.fecha_fin) {
+        sub.fecha_fin = sub.fecha_terminado;
+      }
+    } else {
+      sub.fecha_terminado = null;
+      sub.fecha_fin = "";
     }
   }
   return sub;
@@ -1629,8 +1650,7 @@ function formatVehicleModelFirstHtml(datosMotor, mode = "card") {
     return `<span style="font-weight:900; font-size:13.5px; text-transform:uppercase;">${escapeHtml(primary)}</span>${secondary ? ` <span style="font-size:11.5px; font-weight:600; color:var(--text-muted);">${escapeHtml(secondary)}</span>` : ""}`;
   }
   if (mode === "worker") {
-    const pieza = String(dm.tipo_pieza || "Cámara / Culata").trim();
-    return `<span style="font-weight:900; text-transform:uppercase;">${escapeHtml(primary)}</span>${secondary ? ` <span style="font-size:11.5px; font-weight:700; color:var(--text-muted); text-transform:none;">${escapeHtml(secondary)}</span>` : ""}<span style="font-size:11px; font-weight:600; color:var(--text-muted); text-transform:none;"> · ${escapeHtml(pieza)}</span>`;
+    return `<span style="font-weight:900; text-transform:uppercase;">${escapeHtml(primary)}</span>${secondary ? ` <span style="font-size:11.5px; font-weight:700; color:var(--text-muted); text-transform:none;">${escapeHtml(secondary)}</span>` : ""}`;
   }
   return `<strong>${escapeHtml(primary)}</strong>${secondary ? ` <span style="font-size:0.86em; font-weight:600; opacity:0.75;">${escapeHtml(secondary)}</span>` : ""}`;
 }
@@ -2758,6 +2778,9 @@ function prepareSheetsPayload(sourceDb) {
         unidad_label: s.unidad_label || "",
         es_outsourcing: Boolean(s.es_outsourcing),
         es_repuesto_externo: Boolean(s.es_repuesto_externo),
+        checkin_externo_por: s.checkin_externo_por || "",
+        checkin_externo_fecha: s.checkin_externo_fecha || "",
+        checkin_externo_nota: s.checkin_externo_nota || "",
         fecha_asignacion: s.fecha_asignacion || "",
         inicio_activo_ts: activeStartTs,
         segundos_acumulados: savedSecs,
@@ -3319,7 +3342,7 @@ function hydrateDatabaseFromSheets(cloudData) {
     : [];
   const ordenes = validOrders.map((o) => {
     const motorObj = safeJsonParse(o.datos_motor_json || o.datos_motor, {
-      tipo_pieza: "Cámara / Culata",
+      tipo_pieza: "",
       marca: "Motor",
       modelo: "",
       serial: "S/N",
@@ -3341,7 +3364,7 @@ function hydrateDatabaseFromSheets(cloudData) {
       direccion_cliente: String(motorObj.direccion_cliente || ""),
       codigo_troquel: troquelClean,
       datos_motor: {
-        tipo_pieza: motorObj.tipo_pieza || "Cámara / Culata",
+        tipo_pieza: motorObj.tipo_pieza || "",
         marca: motorObj.marca || "",
         modelo: motorObj.modelo || "",
         serial: motorObj.serial || "S/N",
@@ -3429,6 +3452,9 @@ function hydrateDatabaseFromSheets(cloudData) {
       unidad_label: String(uMeta.unidad_label || ""),
       es_outsourcing: Boolean(uMeta.es_outsourcing),
       es_repuesto_externo: Boolean(uMeta.es_repuesto_externo),
+      checkin_externo_por: String(uMeta.checkin_externo_por || ""),
+      checkin_externo_fecha: String(uMeta.checkin_externo_fecha || ""),
+      checkin_externo_nota: String(uMeta.checkin_externo_nota || ""),
       fecha_asignacion: String(uMeta.fecha_asignacion || ""),
       estado_subtarea: estadoSub,
       inicio_activo_ts: restoredStartTs,
@@ -5121,10 +5147,13 @@ function mergeSubtaskRecordSmart(serverSub, localSub, actorIsAdmin) {
   }
 
   out.fecha_inicio = s.fecha_inicio || l.fecha_inicio || "";
-  out.fecha_fin = (winningState === "terminado" ? (l.fecha_fin || s.fecha_fin || l.fecha_terminado || s.fecha_terminado) : (s.fecha_fin || l.fecha_fin)) || "";
-  out.fecha_terminado = out.fecha_fin;
+  out.fecha_fin = (winningState === "terminado" ? (l.fecha_fin || s.fecha_fin || l.fecha_terminado || s.fecha_terminado) : "") || "";
+  out.fecha_terminado = out.fecha_fin || null;
   out.foto_terminado_url = l.foto_terminado_url || s.foto_terminado_url || l.foto_evidencia_terminado || s.foto_evidencia_terminado || "";
   out.foto_evidencia_terminado = out.foto_terminado_url;
+  out.checkin_externo_por = (winningState === "terminado" ? (lUpd >= sUpd ? (l.checkin_externo_por || s.checkin_externo_por) : (s.checkin_externo_por || l.checkin_externo_por)) : "") || "";
+  out.checkin_externo_fecha = (winningState === "terminado" ? (lUpd >= sUpd ? (l.checkin_externo_fecha || s.checkin_externo_fecha) : (s.checkin_externo_fecha || l.checkin_externo_fecha)) : "") || "";
+  out.checkin_externo_nota = (winningState === "terminado" ? (lUpd >= sUpd ? (l.checkin_externo_nota || s.checkin_externo_nota) : (s.checkin_externo_nota || l.checkin_externo_nota)) : "") || "";
   out.comision_pagada = Boolean(s.comision_pagada || l.comision_pagada);
   out.id_liquidacion = s.id_liquidacion || l.id_liquidacion || "";
   out.updated_at = Math.max(sUpd, lUpd);
@@ -7709,7 +7738,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.1 · Motor listo";
+      st.textContent = "v55.2 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -13226,7 +13255,6 @@ function renderReceptionScreen() {
               </td>
               <td>
                 <div>${formatVehicleModelFirstHtml(o.datos_motor, "list")}</div>
-                <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(o.datos_motor.tipo_pieza || "Pieza")}</div>
               </td>
               <td>
                 ${
@@ -13779,9 +13807,8 @@ function renderHomeKanbanCardHtml(order, colIdx) {
   const motor = order.datos_motor || {};
   const modeloStr = String(motor.modelo || "").trim();
   const marcaStr = String(motor.marca || "").trim();
-  const piezaStr = String(motor.tipo_pieza || "Pieza").trim();
-  const titleMain = modeloStr || marcaStr || piezaStr;
-  const titleSub = [modeloStr ? marcaStr : "", piezaStr].filter(Boolean).join(" · ");
+  const titleMain = modeloStr || marcaStr || "Motor";
+  const titleSub = modeloStr && marcaStr ? marcaStr : "";
 
   const ageInfo = getHomeKanbanAgeInfo(order);
   const elapsedTxt = formatHomeKanbanElapsedLabel(order);
@@ -14063,8 +14090,8 @@ function buildHomeKanbanBoardData() {
                 const cIdx = getHomeKanbanColumnIndex(ord.estado_actual);
                 const cMeta = HOME_KANBAN_COLUMNS[cIdx] || HOME_KANBAN_COLUMNS[0];
                 const m = ord.datos_motor || {};
-                const vehMain = String(m.modelo || m.marca || m.tipo_pieza || "Pieza").trim();
-                const vehSub = [m.modelo ? m.marca : "", m.tipo_pieza].filter(Boolean).join(" · ");
+                const vehMain = String(m.modelo || m.marca || "Motor").trim();
+                const vehSub = m.modelo && m.marca ? String(m.marca).trim() : "";
                 const subs = (db.subtareas || []).filter((s) => s.orden_id === ord.id_orden);
                 const techs = [];
                 subs.forEach((s) => {
@@ -14138,7 +14165,7 @@ function buildHomeKanbanBoardData() {
 
   const renderClosedMiniItem = (o, isCancelled) => {
     const m = o.datos_motor || {};
-    const veh = `${m.modelo || ""} ${m.marca || ""}`.trim() || (m.tipo_pieza || "Pieza");
+    const veh = `${m.modelo || ""} ${m.marca || ""}`.trim() || "Motor";
     const exitIso = getOrderExitDateIso(o);
     return `
       <div class="home-kanban-closed-item ${isCancelled ? "is-cancelled" : ""}" onclick="quickViewOrderDetails('${o.id_orden}')">
@@ -17112,7 +17139,6 @@ function renderOrdersCompactTable(orders) {
           </td>
           <td>
             <div>${formatVehicleModelFirstHtml(o.datos_motor, "list")}</div>
-            <div style="font-size:11px; color:var(--text-muted);">${o.datos_motor.tipo_pieza}</div>
           </td>
           <td>
             <div style="font-size:12px; font-weight:600; color:var(--text-secondary);">${assignedTechs}</div>
@@ -17355,9 +17381,13 @@ function renderOrderCardTelegramStyle(order) {
     const labelStr = formatSubtaskDisplayLabel(s);
     techMap[tId].servicios.push(labelStr);
     techMap[tId].items.push({
+      id_subtarea: s.id_subtarea,
       label: labelStr,
       estado: String(s.estado_subtarea || "pendiente"),
-      es_repuesto_externo: Boolean(s.es_repuesto_externo)
+      es_repuesto_externo: Boolean(s.es_repuesto_externo),
+      foto_terminado_url: String(s.foto_terminado_url || s.foto_evidencia_terminado || ""),
+      comision_pagada: Boolean(s.comision_pagada),
+      checkin_externo_por: String(s.checkin_externo_por || "")
     });
     techMap[tId].totalComm += Number(s.comision_base_tecnico || 0);
   });
@@ -17370,49 +17400,99 @@ function renderOrderCardTelegramStyle(order) {
     assignmentsHtml = assignedTechKeys
       .map((k) => {
         const t = techMap[k];
-        // Badge de estado de avance EXCLUSIVO para técnicos internos (nunca para externos)
-        let internalStatusPillHtml = "";
+        let statusPillHtml = "";
         let tasksLineHtml = "";
+        let extActionBtnHtml = "";
+        let extCostLabel = "Comisión";
+        let extCostColor = "#16a34a";
+
+        const totalItems = t.items.length;
+        const doneCount = t.items.filter((it) => it.estado === "terminado").length;
+        const activeCount = t.items.filter((it) => it.estado === "empezado").length;
+        const pausedCount = t.items.filter((it) => it.estado === "pausado").length;
 
         if (!t.isExternal) {
-          const totalItems = t.items.length;
-          const doneCount = t.items.filter((it) => it.estado === "terminado").length;
-          const activeCount = t.items.filter((it) => it.estado === "empezado").length;
-          const pausedCount = t.items.filter((it) => it.estado === "pausado").length;
-
           if (totalItems > 0 && doneCount === totalItems) {
-            internalStatusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Foto general subida y trabajo terminado"><i class="fas fa-check-circle"></i> Listo</span>`;
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Foto general subida y trabajo terminado"><i class="fas fa-check-circle"></i> Listo</span>`;
           } else if (activeCount > 0 || doneCount > 0) {
-            internalStatusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Trabajador inició el troquel en taller"><i class="fas fa-play-circle"></i> En proceso</span>`;
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Trabajador inició el troquel en taller"><i class="fas fa-play-circle"></i> En proceso</span>`;
           } else if (pausedCount > 0) {
-            internalStatusPillHtml = `<span class="assignee-status-pill assignee-status-pill--wait" title="Trabajo pausado con novedad"><i class="fas fa-pause-circle"></i> Pausado</span>`;
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--wait" title="Trabajo pausado con novedad"><i class="fas fa-pause-circle"></i> Pausado</span>`;
           } else {
-            internalStatusPillHtml = `<span class="assignee-status-pill assignee-status-pill--pend" title="Asignado · aún sin iniciar por el técnico"><i class="fas fa-clock"></i> No iniciado</span>`;
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--pend" title="Asignado · aún sin iniciar por el técnico"><i class="fas fa-clock"></i> No iniciado</span>`;
           }
 
           tasksLineHtml = `<span><i class="fas fa-tasks" style="font-size:10px; margin-right:4px; opacity:0.75;"></i>${t.items.map((it) => escapeHtml(it.label)).join(", ")}</span>`;
         } else {
+          const pendingExtCount = totalItems - doneCount;
+          const hasUnpaidDone = t.items.some((it) => it.estado === "terminado" && !it.comision_pagada);
+          const firstPhotoItem = t.items.find((it) => it.foto_terminado_url);
+
+          if (totalItems > 0 && doneCount === totalItems) {
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Entrega / servicio externo confirmado con Check-in"><i class="fas fa-check-circle"></i> Recibido / Listo</span>`;
+            extCostLabel = "Costo Tercero";
+            extCostColor = "#16a34a";
+          } else if (doneCount > 0) {
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Entrega parcial de aliado externo (${doneCount} de ${totalItems})"><i class="fas fa-clock"></i> ${doneCount}/${totalItems} Recibido</span>`;
+            extCostLabel = "Parcial Check-in";
+            extCostColor = "#38bdf8";
+          } else {
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--pend" title="Pendiente entrega / check-in del aliado externo (no entra a liquidación ni salta a Calidad hasta confirmar)"><i class="fas fa-hourglass-half"></i> Pendiente entrega</span>`;
+            extCostLabel = "Pend. Check-in";
+            extCostColor = "#f59e0b";
+          }
+
+          if (firstPhotoItem) {
+            const safePhotoUrl = escapeHtml(firstPhotoItem.foto_terminado_url).replace(/'/g, "\\'");
+            const safePhotoTitle = escapeHtml(`Check-in Externo · ${t.nombre} · Troquel #${order.codigo_troquel}`).replace(/'/g, "\\'");
+            statusPillHtml += ` <button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px; font-weight:800;" onclick="openPhotoLightbox('${safePhotoUrl}', '${safePhotoTitle}')" title="Ver foto adjunta del Check-in"><i class="fas fa-camera"></i></button>`;
+          }
+
+          if (canManage && order.estado_actual !== "anulado") {
+            if (pendingExtCount > 0) {
+              extActionBtnHtml = `
+                <button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(t.id)}')" title="Confirmar que ${escapeHtml(t.nombre)} ya terminó o entregó (foto opcional)">
+                  <i class="fas fa-check-circle"></i> Check-in
+                </button>
+              `;
+            } else if (hasUnpaidDone && !isArchivedOrLocked) {
+              extActionBtnHtml = `
+                <button type="button" class="btn-ext-checkin-edit" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(t.id)}')" title="Ver detalle, agregar foto opcional o revertir Check-in de ${escapeHtml(t.nombre)}">
+                  <i class="fas fa-clipboard-check"></i> Check-in
+                </button>
+              `;
+            }
+          }
+
           tasksLineHtml = t.items
-            .map((it) =>
-              it.es_repuesto_externo
-                ? `<span class="assignee-task-chip is-spare"><i class="fas fa-box-open" style="color:#38bdf8;"></i> Repuesto: ${escapeHtml(it.label)}</span>`
-                : `<span><i class="fas fa-tasks" style="font-size:10px; margin-right:3px; opacity:0.75;"></i>${escapeHtml(it.label)}</span>`
-            )
-            .join(`<span style="opacity:0.45; margin:0 4px;">·</span>`);
+            .map((it) => {
+              const isDoneItem = it.estado === "terminado";
+              const stateIcon = isDoneItem
+                ? `<i class="fas fa-check" style="color:#22c55e; font-size:9.5px;" title="Confirmado con Check-in"></i>`
+                : `<i class="fas fa-clock" style="color:#f59e0b; font-size:9.5px;" title="Pendiente de entrega / Check-in"></i>`;
+              if (it.es_repuesto_externo) {
+                return `<span class="assignee-task-chip is-spare ${isDoneItem ? "is-done" : "is-ext-pending"}">${stateIcon} <i class="fas fa-box-open" style="color:#38bdf8;"></i> Repuesto: ${escapeHtml(it.label)}</span>`;
+              }
+              return `<span class="assignee-task-chip ${isDoneItem ? "is-done" : "is-ext-pending"}">${stateIcon} ${escapeHtml(it.label)}</span>`;
+            })
+            .join("");
         }
 
         return `
-        <div class="order-clean-assignee-row ${t.isExternal ? "external" : ""}">
+        <div class="order-clean-assignee-row ${t.isExternal ? "external" : ""} ${t.isExternal && doneCount < totalItems ? "is-ext-awaiting" : ""}">
           <div style="flex:1; min-width:0;">
             <div class="assignee-name" style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap;">
               <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
                 ${t.isExternal ? '<span class="badge-external"><i class="fas fa-handshake"></i> EXTERNO</span>' : ""}
                 <i class="fas fa-user-circle" style="color:var(--renacer-gold);"></i> <strong>${escapeHtml(t.nombre)}</strong>
-                ${internalStatusPillHtml}
+                ${statusPillHtml}
               </span>
-              ${canManage ? `
-                <button type="button" class="btn-clean-link" style="color:var(--renacer-gold); font-size:11px; font-weight:800;" onclick="openSubtaskAssignmentModal('${order.id_orden}')" title="Reasignar en Matriz">[ Cambiar ]</button>
-              ` : ""}
+              <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                ${extActionBtnHtml}
+                ${canManage ? `
+                  <button type="button" class="btn-clean-link" style="color:var(--renacer-gold); font-size:11px; font-weight:800;" onclick="openSubtaskAssignmentModal('${order.id_orden}')" title="Reasignar en Matriz">[ Cambiar ]</button>
+                ` : ""}
+              </span>
             </div>
             <div class="assignee-tasks" style="margin-top:4px; color:var(--text-muted); font-size:11.5px; display:flex; flex-wrap:wrap; gap:4px; align-items:center;">
               ${tasksLineHtml}
@@ -17421,9 +17501,9 @@ function renderOrderCardTelegramStyle(order) {
           ${canManage ? `
           <div class="assignee-comm" style="text-align:right; margin-left:12px;">
             <div class="comm-label" style="font-size:10px; color:var(--text-muted); font-weight:800; text-transform:uppercase;">
-              ${t.isExternal ? "Costo Tercero" : "Comisión"}
+              ${extCostLabel}
             </div>
-            <div class="comm-val" style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a; font-size:13px;">
+            <div class="comm-val" style="font-family:'JetBrains Mono',monospace; font-weight:900; color:${extCostColor}; font-size:13px;">
               $${t.totalComm.toFixed(2)}
             </div>
           </div>
@@ -17847,7 +17927,7 @@ function openTechnicalNotesModal(orderId) {
   const techNotes = String(order.notas_tecnicas || "");
   const safeTroquel = escapeHtml(order.codigo_troquel || order.id_orden);
   const motorTxt = order.datos_motor
-    ? `${escapeHtml(order.datos_motor.modelo || "")} ${escapeHtml(order.datos_motor.marca || "")} (${escapeHtml(order.datos_motor.tipo_pieza || "Pieza")})`.trim()
+    ? `${escapeHtml(order.datos_motor.modelo || "")} ${escapeHtml(order.datos_motor.marca || "")}`.trim()
     : "";
 
   openModal({
@@ -18234,6 +18314,21 @@ function saveAssignSubtask(subtaskId, orderId) {
 
   sub.estado_subtarea = newStatus;
   if (sub.es_outsourcing) {
+    const nowSubTs = Math.max(Date.now(), (Number(sub.updated_at) || 0) + 1);
+    if (newStatus === "terminado") {
+      sub.estado_subtarea = "terminado";
+      sub.fecha_terminado = getLocalIsoDate();
+      sub.fecha_fin = sub.fecha_terminado;
+      sub.checkin_externo_por = currentUser ? currentUser.nombre : "Gerencia";
+      sub.checkin_externo_fecha = getLocalIsoDateTime();
+      sub.updated_at = nowSubTs;
+    } else if (!sub.comision_pagada) {
+      sub.estado_subtarea = "pendiente";
+      sub.fecha_terminado = null;
+      sub.fecha_fin = "";
+      sub.qc_reset_ts = Math.max(nowSubTs, (Number(sub.qc_reset_ts) || 0) + 1);
+      sub.updated_at = sub.qc_reset_ts;
+    }
     enforceExternalSubtaskDirectState(sub);
   } else if (newStatus === "terminado") {
     sub.inicio_activo_ts = null;
@@ -18278,6 +18373,428 @@ function saveAssignSubtask(subtaskId, orderId) {
   closeModal();
   renderApp();
   showToast(`Subtarea asignada a ${sub.nombre_tecnico}.`);
+}
+
+/* ============================================================================
+   CHECK-IN DE ALIADOS / SERVICIOS Y REPUESTOS EXTERNOS (v55.2)
+   Confirmación manual desde Gerencia/Administración con fotografía OPCIONAL.
+   Solo al confirmar Check-in el trabajo/repuesto entra a "Por Liquidar" y
+   habilita el pase automático a 5. Control de Calidad cuando toda la orden está lista.
+   ============================================================================ */
+let tempExternalCheckInPhoto = "";
+let tempExternalCheckInFallback = "";
+let tempExternalCheckInUploadPromise = null;
+let tempExternalCheckInContext = { orderId: "", extTechId: "", reopenWorkerProfile: false };
+
+function openExternalCheckInModal(orderId, extTechId, opts = {}) {
+  const canManage = Boolean(currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
+  if (!canManage) {
+    showToast("Solo Gerencia o Jefe de Taller puede confirmar Check-in de aliados externos.", "warning");
+    return;
+  }
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  if (!order) return;
+
+  const extSubs = (db.subtareas || []).filter(
+    (s) => s.orden_id === orderId && String(s.tecnico_id || "") === String(extTechId || "") && isSubtaskExternal(s)
+  );
+  if (!extSubs.length) {
+    showToast("No se encontraron trabajos o repuestos externos para este aliado en la orden.", "info");
+    return;
+  }
+
+  const extUser = (db.usuarios || []).find((u) => u.id_usuario === extTechId);
+  const extName = (extUser && extUser.nombre) || extSubs[0].nombre_tecnico || "Aliado Externo";
+  const pendingExtSubs = extSubs.filter((s) => s.estado_subtarea !== "terminado");
+  const doneExtSubs = extSubs.filter((s) => s.estado_subtarea === "terminado");
+  const focusSubId = opts && opts.focusSubtaskId ? String(opts.focusSubtaskId) : "";
+
+  tempExternalCheckInPhoto = "";
+  tempExternalCheckInFallback = "";
+  tempExternalCheckInUploadPromise = null;
+  tempExternalCheckInContext = {
+    orderId,
+    extTechId,
+    reopenWorkerProfile: Boolean(opts && opts.reopenWorkerProfile)
+  };
+
+  const pendingListHtml = pendingExtSubs.length
+    ? `
+      <div class="form-section-box" style="margin-bottom:12px; border-color:rgba(34,197,94,0.45); background:rgba(34,197,94,0.05);">
+        <div class="form-section-title" style="color:#16a34a; margin-bottom:8px;">
+          <i class="fas fa-clipboard-check"></i> Pendientes de Recibir / Confirmar (${pendingExtSubs.length})
+        </div>
+        <div style="display:flex; flex-direction:column; gap:7px;">
+          ${pendingExtSubs
+            .map((s) => {
+              const checkedAttr = !focusSubId || focusSubId === String(s.id_subtarea) ? "checked" : "";
+              const typeBadge = s.es_repuesto_externo
+                ? `<span class="ext-direct-pill ext-direct-pill--spare"><i class="fas fa-box-open"></i> Repuesto</span>`
+                : `<span class="ext-direct-pill"><i class="fas fa-handshake"></i> Servicio Externo</span>`;
+              return `
+                <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border-radius:10px; background:var(--bg-card); border:1.5px solid var(--border-subtle); cursor:pointer;">
+                  <span style="display:flex; align-items:center; gap:9px; flex:1; min-width:0;">
+                    <input type="checkbox" class="ext-checkin-sub-cb" value="${escapeHtml(s.id_subtarea)}" ${checkedAttr} style="width:18px; height:18px; accent-color:#16a34a; flex-shrink:0;" />
+                    <span style="display:flex; flex-direction:column; gap:2px; min-width:0;">
+                      <strong style="font-size:13px; color:var(--text-main);">${escapeHtml(formatSubtaskDisplayLabel(s))}</strong>
+                      <span>${typeBadge}</span>
+                    </span>
+                  </span>
+                  <strong style="font-family:'JetBrains Mono',monospace; font-size:13.5px; color:#16a34a; white-space:nowrap;">
+                    $${Number(s.comision_base_tecnico || 0).toFixed(2)}
+                  </strong>
+                </label>
+              `;
+            })
+            .join("")}
+        </div>
+        <div style="font-size:11px; color:var(--text-muted); margin-top:7px;">
+          <i class="fas fa-info-circle" style="color:#38bdf8;"></i> Al confirmar Check-in, los ítems marcados pasan a <strong>Recibido / Listo</strong> y quedan habilitados en el saldo por liquidar de <strong>${escapeHtml(extName)}</strong>. Si toda la orden queda completa, pasará automáticamente a <strong>5. Control de Calidad</strong>.
+        </div>
+      </div>
+    `
+    : "";
+
+  const doneListHtml = doneExtSubs.length
+    ? `
+      <div class="form-section-box" style="margin-bottom:12px; border-color:rgba(56,189,248,0.35);">
+        <div class="form-section-title" style="color:#38bdf8; margin-bottom:8px;">
+          <i class="fas fa-check-double"></i> Ya Confirmados con Check-in (${doneExtSubs.length})
+        </div>
+        <div style="display:flex; flex-direction:column; gap:7px;">
+          ${doneExtSubs
+            .map((s) => {
+              const photoUrl = String(s.foto_terminado_url || s.foto_evidencia_terminado || "");
+              const safePhoto = escapeHtml(photoUrl).replace(/'/g, "\\'");
+              const metaLine = [
+                s.fecha_terminado ? `Recibido: ${formatDateHuman(s.fecha_terminado, false)}` : "",
+                s.checkin_externo_por ? `por ${s.checkin_externo_por}` : "",
+                s.checkin_externo_nota ? `· "${s.checkin_externo_nota}"` : ""
+              ].filter(Boolean).join(" ");
+              return `
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 10px; border-radius:10px; background:var(--bg-input); border:1px solid var(--border-subtle);">
+                  <div style="flex:1; min-width:180px;">
+                    <div style="font-size:12.5px; font-weight:800; color:var(--text-main);">
+                      <i class="fas fa-check-circle" style="color:#22c55e;"></i> ${escapeHtml(formatSubtaskDisplayLabel(s))}
+                      <span style="font-family:'JetBrains Mono',monospace; color:#16a34a; margin-left:4px;">$${Number(s.comision_base_tecnico || 0).toFixed(2)}</span>
+                    </div>
+                    <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+                      ${escapeHtml(metaLine || "Confirmado y habilitado para liquidación")}
+                    </div>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    ${photoUrl ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#38bdf8;" onclick="openPhotoLightbox('${safePhoto}', 'Check-in ${escapeHtml(extName).replace(/'/g, "\\'")}')"><i class="fas fa-camera"></i> Ver Foto</button>` : ""}
+                    ${s.comision_pagada
+                      ? `<span class="state-badge state-badge--done" style="font-size:10px;"><i class="fas fa-lock"></i> Liquidado</span>`
+                      : `<button type="button" class="btn btn--ghost btn--xs" style="color:#f59e0b; border-color:rgba(245,158,11,0.45);" onclick="revertExternalSubtaskCheckIn('${escapeHtml(s.id_subtarea)}', '${escapeHtml(order.id_orden)}')" title="Devolver este ítem a Pendiente entrega (lo retira de Por Liquidar)">
+                           <i class="fas fa-rotate-left"></i> Revertir a Pendiente
+                         </button>`}
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  const photoAndNoteSectionHtml = pendingExtSubs.length
+    ? `
+      <div class="form-field" style="margin-bottom:12px;">
+        <label><i class="fas fa-comment-dots"></i> Nota de Recepción / Entrega (Opcional)</label>
+        <input type="text" id="ext-checkin-note" placeholder="Ej: Entregó repuesto completo / Trabajo verificado y conforme..." />
+      </div>
+
+      <div class="form-section-box" style="margin-bottom:0; border-color:rgba(56,189,248,0.4);">
+        <div class="form-section-title" style="color:#38bdf8; margin-bottom:8px;">
+          <i class="fas fa-camera"></i> Fotografía de Evidencia (Opcional)
+        </div>
+        <input type="file" id="ext-checkin-photo-cam" accept="image/*" capture="environment" style="display:none;" onchange="handleExternalCheckInPhotoUpload(this)" />
+        <input type="file" id="ext-checkin-photo-gal" accept="image/*" style="display:none;" onchange="handleExternalCheckInPhotoUpload(this)" />
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn--gold btn--sm" onclick="document.getElementById('ext-checkin-photo-cam').click()">
+            <i class="fas fa-camera"></i> Tomar Foto
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm" onclick="document.getElementById('ext-checkin-photo-gal').click()">
+            <i class="fas fa-images"></i> Subir de Galería
+          </button>
+          <span id="ext-checkin-photo-status" style="font-size:11.5px; color:var(--text-muted); font-style:italic;">Opcional — puedes confirmar el Check-in sin foto</span>
+        </div>
+        <div id="ext-checkin-photo-preview" style="margin-top:8px;"></div>
+      </div>
+    `
+    : "";
+
+  openModal({
+    title: `Check-in Aliado Externo — ${extName} (Troquel #${order.codigo_troquel})`,
+    icon: "fa-clipboard-check",
+    body: `
+      <div style="background:rgba(56,189,248,0.09); border:1.5px solid rgba(56,189,248,0.4); border-radius:12px; padding:11px 14px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div>
+          <div style="font-weight:900; font-size:14px; color:var(--text-main);">
+            <span class="badge-external" style="margin-right:5px;"><i class="fas fa-handshake"></i> EXTERNO</span> ${escapeHtml(extName)}
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+            Troquel <strong>#${escapeHtml(order.codigo_troquel)}</strong> · ${formatVehicleModelFirstHtml(order.datos_motor, "inline")} · Cliente: <strong>${escapeHtml(order.nombre_cliente || "")}</strong>
+          </div>
+        </div>
+        <span class="state-badge ${pendingExtSubs.length ? "state-badge--wait" : "state-badge--done"}">
+          ${pendingExtSubs.length ? `${pendingExtSubs.length} pendiente(s)` : "Todo recibido"}
+        </span>
+      </div>
+
+      ${pendingListHtml}
+      ${photoAndNoteSectionHtml}
+      ${doneListHtml}
+    `,
+    footer: pendingExtSubs.length
+      ? `
+        <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+        <button type="button" id="btn-confirm-ext-checkin" class="btn btn--success btn--lg" onclick="confirmExternalSubtaskCheckIn('${escapeHtml(order.id_orden)}', '${escapeHtml(extTechId)}')">
+          <i class="fas fa-check-circle"></i> Confirmar Check-in / Listo
+        </button>
+      `
+      : `<button type="button" class="btn btn--primary" onclick="closeModal()">Cerrar</button>`
+  });
+}
+
+async function handleExternalCheckInPhotoUpload(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const statusEl = document.getElementById("ext-checkin-photo-status");
+  const prevEl = document.getElementById("ext-checkin-photo-preview");
+  if (statusEl) statusEl.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando fotografía...';
+
+  let previewUrl = "";
+  let drivePayload = "";
+  try {
+    if (typeof compressImageFastLocal === "function") {
+      const local = await compressImageFastLocal(file, 1080, 220000);
+      if (local && local.driveDataUrl) {
+        previewUrl = local.getFallback();
+        drivePayload = local.driveDataUrl;
+      }
+    }
+    if (!previewUrl) {
+      previewUrl = await compressImageForSheets(file, 800, 38000);
+      drivePayload = previewUrl;
+    }
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "Error al leer la imagen. Intenta con otra foto.";
+    return;
+  }
+
+  tempExternalCheckInPhoto = previewUrl;
+  tempExternalCheckInFallback = previewUrl;
+  if (statusEl) {
+    statusEl.innerHTML = `<span style="color:#16a34a; font-style:normal; font-weight:800;"><i class="fas fa-check-circle"></i> Foto lista (${escapeHtml(file.name)})</span>`;
+  }
+  if (prevEl) {
+    prevEl.innerHTML = `
+      <div style="display:inline-flex; align-items:flex-start; gap:8px;">
+        <img src="${previewUrl}" alt="Evidencia Check-in" style="max-height:110px; border-radius:9px; border:2px solid #22c55e; object-fit:cover;" />
+        <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444;" onclick="clearExternalCheckInPhoto()" title="Quitar foto opcional">
+          <i class="fas fa-times"></i> Quitar
+        </button>
+      </div>
+    `;
+  }
+
+  const order = (db.ordenes || []).find((o) => o.id_orden === tempExternalCheckInContext.orderId);
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    const localRef = previewUrl;
+    tempExternalCheckInUploadPromise = uploadImageDataUrlToDrive(drivePayload, "checkin_externo", 15000, {
+      orderFolder: order ? buildOrderDriveFolderName(order) : "General_Pedidos",
+      category: "checkin_externo"
+    })
+      .then((driveUrl) => {
+        if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
+          if (tempExternalCheckInPhoto === localRef) tempExternalCheckInPhoto = driveUrl;
+          replacePhotoDataUrlEverywhere(localRef, driveUrl);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function clearExternalCheckInPhoto() {
+  tempExternalCheckInPhoto = "";
+  tempExternalCheckInFallback = "";
+  tempExternalCheckInUploadPromise = null;
+  const statusEl = document.getElementById("ext-checkin-photo-status");
+  const prevEl = document.getElementById("ext-checkin-photo-preview");
+  if (statusEl) statusEl.textContent = "Opcional — puedes confirmar el Check-in sin foto";
+  if (prevEl) prevEl.innerHTML = "";
+}
+
+async function confirmExternalSubtaskCheckIn(orderId, extTechId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  if (!order) return;
+
+  const checkedIds = Array.from(document.querySelectorAll(".ext-checkin-sub-cb:checked")).map((el) => String(el.value));
+  if (!checkedIds.length) {
+    showToast("Selecciona al menos un ítem externo para confirmar el Check-in.", "warning");
+    return;
+  }
+
+  const btn = document.getElementById("btn-confirm-ext-checkin");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando Check-in...';
+  }
+
+  if (tempExternalCheckInUploadPromise && tempExternalCheckInPhoto) {
+    try {
+      await Promise.race([tempExternalCheckInUploadPromise, new Promise((r) => setTimeout(r, 8000))]);
+    } catch (e) {}
+  }
+
+  const finalPhotoUrl = tempExternalCheckInPhoto || tempExternalCheckInFallback || "";
+  const noteText = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("ext-checkin-note")) || "").trim();
+  const nowTs = Date.now();
+  const todayIso = getLocalIsoDate();
+  const nowLocal = getLocalIsoDateTime();
+  const actorName = currentUser ? currentUser.nombre : "Gerencia";
+
+  const targets = (db.subtareas || []).filter(
+    (s) => s.orden_id === orderId && checkedIds.includes(String(s.id_subtarea)) && isSubtaskExternal(s)
+  );
+  if (!targets.length) return;
+
+  let confirmedAmount = 0;
+  targets.forEach((s) => {
+    s.estado_subtarea = "terminado";
+    s.inicio_activo_ts = null;
+    s.minutos_acumulados = 0;
+    s.tiempo_neto_min = 0;
+    s.fecha_terminado = todayIso;
+    s.fecha_fin = todayIso;
+    if (finalPhotoUrl) {
+      s.foto_terminado_url = finalPhotoUrl;
+      s.foto_evidencia_terminado = finalPhotoUrl;
+    }
+    s.checkin_externo_por = actorName;
+    s.checkin_externo_fecha = nowLocal;
+    s.checkin_externo_nota = noteText;
+    s.updated_at = Math.max(nowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
+    confirmedAmount += Number(s.comision_base_tecnico || 0);
+  });
+
+  const extName = targets[0].nombre_tecnico || "Aliado Externo";
+  const itemsLabel = targets.map((s) => formatSubtaskDisplayLabel(s)).join(", ");
+
+  const allOrderSubs = (db.subtareas || []).filter((s) => s.orden_id === order.id_orden);
+  const allDone = canOrderAutoAdvanceToQuality(order, allOrderSubs);
+  const remainingOpen = allOrderSubs.filter((s) => !s.tecnico_id || s.estado_subtarea !== "terminado").length;
+  const ordMonotonicTs = Math.max(nowTs, (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
+  order.updated_at = ordMonotonicTs;
+
+  const isInServiceStage = ["servicio", "asignacion_ejecucion", "terminado"].includes(order.estado_actual);
+  const isCurrentlyInQc = order.estado_actual === "calidad" || order.estado_actual === "control_calidad";
+  let autoMovedToQc = false;
+
+  if (allDone && (isInServiceStage || isCurrentlyInQc)) {
+    order.subestado_ejecucion = "terminado";
+    if (!order.fecha_fin_produccion) order.fecha_fin_produccion = nowLocal;
+    order.estado_actual = "control_calidad";
+    order.devuelto_calidad = false;
+    order.motivo_rechazo_qc = "";
+    order.stage_updated_at = ordMonotonicTs;
+    autoMovedToQc = isInServiceStage;
+  }
+
+  db.bitacora.push({
+    id_mensaje: "MSG-EXT-" + nowTs,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    autor_id: currentUser ? currentUser.id_usuario : "USR-ADMIN",
+    autor_nombre: actorName,
+    autor_rol: currentUser ? currentUser.rol_label : "Gerencia",
+    tipo_evento: "checkin_externo",
+    mensaje: `✅ CHECK-IN EXTERNO (${extName}): ${itemsLabel} ($${confirmedAmount.toFixed(2)}) confirmado como Recibido/Listo por ${actorName}.${noteText ? ` Nota: "${noteText}".` : ""}${finalPhotoUrl ? " (Con fotografía adjunta)." : ""} ${
+      autoMovedToQc
+        ? "Todos los trabajos de la orden están listos → Orden trasladada a 5. Control de Calidad."
+        : (remainingOpen > 0 ? `Saldo habilitado para liquidación. Faltan ${remainingOpen} trabajo(s) en esta orden.` : "Saldo habilitado para liquidación.")
+    }`.trim(),
+    foto_adjunta_url: finalPhotoUrl,
+    fecha_hora: nowLocal
+  });
+
+  const shouldReopenProfile = Boolean(tempExternalCheckInContext.reopenWorkerProfile);
+  tempExternalCheckInPhoto = "";
+  tempExternalCheckInFallback = "";
+  tempExternalCheckInUploadPromise = null;
+
+  saveDatabase(`Check-in externo ${extName} (#${order.codigo_troquel})`);
+  flushCloudPush(true, { reason: `Check-in externo ${extName} #${order.codigo_troquel}`, actorRole: currentUser ? currentUser.rol : null }).catch(() => {});
+  closeModal();
+  renderApp();
+  if (shouldReopenProfile && extTechId) {
+    openWorkerProfileModal(extTechId);
+  }
+  showToast(
+    autoMovedToQc
+      ? `✅ Check-in de ${extName} confirmado ($${confirmedAmount.toFixed(2)}). ¡Todos los trabajos listos! Troquel #${order.codigo_troquel} pasó a 5. Calidad.`
+      : `✅ Check-in de ${extName} confirmado ($${confirmedAmount.toFixed(2)} habilitado para liquidación).`,
+    "success"
+  );
+}
+
+function revertExternalSubtaskCheckIn(subtaskId, orderId) {
+  const sub = (db.subtareas || []).find((s) => s.id_subtarea === subtaskId && s.orden_id === orderId);
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  if (!sub || !order) return;
+  if (sub.comision_pagada) {
+    showToast("Este ítem ya fue liquidado en un voucher; no puede revertirse a Pendiente.", "warning");
+    return;
+  }
+
+  const nowTs = Date.now();
+  const resetTs = Math.max(nowTs, (Number(sub.updated_at) || 0) + 1, (Number(sub.qc_reset_ts) || 0) + 1);
+  sub.estado_subtarea = "pendiente";
+  sub.fecha_terminado = null;
+  sub.fecha_fin = "";
+  sub.checkin_externo_por = "";
+  sub.checkin_externo_fecha = "";
+  sub.checkin_externo_nota = "";
+  sub.qc_reset_ts = resetTs;
+  sub.updated_at = resetTs;
+
+  const wasInQc = order.estado_actual === "calidad" || order.estado_actual === "control_calidad";
+  const ordTs = Math.max(resetTs, (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
+  order.updated_at = ordTs;
+  if (wasInQc) {
+    order.estado_actual = "servicio";
+    order.subestado_ejecucion = "pendiente";
+    order.stage_updated_at = ordTs;
+  }
+
+  const actorName = currentUser ? currentUser.nombre : "Gerencia";
+  db.bitacora.push({
+    id_mensaje: "MSG-EXTREV-" + nowTs,
+    orden_id: order.id_orden,
+    codigo_troquel: order.codigo_troquel,
+    autor_id: currentUser ? currentUser.id_usuario : "USR-ADMIN",
+    autor_nombre: actorName,
+    autor_rol: currentUser ? currentUser.rol_label : "Gerencia",
+    tipo_evento: "checkin_externo_revertido",
+    mensaje: `↺ Check-in revertido a Pendiente entrega para ${sub.nombre_tecnico || "Aliado Externo"} ("${formatSubtaskDisplayLabel(sub)}") por ${actorName}.${wasInQc ? " La orden regresó a 4. Servicio." : ""}`,
+    foto_adjunta_url: "",
+    fecha_hora: getLocalIsoDateTime()
+  });
+
+  const extId = sub.tecnico_id;
+  const reopenProf = Boolean(tempExternalCheckInContext.reopenWorkerProfile);
+  saveDatabase(`Check-in externo revertido (#${order.codigo_troquel})`);
+  flushCloudPush(true, { reason: `Check-in revertido #${order.codigo_troquel}`, actorRole: currentUser ? currentUser.rol : null }).catch(() => {});
+  renderApp();
+  if (reopenProf && extId) {
+    openWorkerProfileModal(extId);
+  } else {
+    openExternalCheckInModal(orderId, extId, { reopenWorkerProfile: reopenProf });
+  }
+  showToast(`"${formatSubtaskDisplayLabel(sub)}" devuelto a Pendiente entrega.${wasInQc ? " La orden volvió a 4. Servicio." : ""}`, "info");
 }
 
 /* ============================================================================
@@ -18822,7 +19339,7 @@ function openDeliverAndArchiveModal(orderId) {
         <div>
           <div style="font-size:15px; font-weight:900;">${escapeHtml(order.nombre_cliente)} (${escapeHtml(order.documento_cliente)})</div>
           <div style="font-size:12.5px; color:var(--text-muted);">
-            ${escapeHtml(order.datos_motor.tipo_pieza)} · <strong>${escapeHtml(order.datos_motor.marca)} ${escapeHtml(order.datos_motor.modelo)}</strong> · Troquel #${escapeHtml(order.codigo_troquel)}
+            <strong>${escapeHtml(order.datos_motor.marca)} ${escapeHtml(order.datos_motor.modelo)}</strong> · Troquel #${escapeHtml(order.codigo_troquel)}
           </div>
           <div style="font-size:12px; margin-top:4px;">
             Total Factura: <strong>$${Number(order.monto_total || 0).toFixed(2)}</strong> ·
@@ -19983,22 +20500,34 @@ function quickViewOrderDetails(orderId) {
       <div style="font-size:11px; font-weight:800; color:#22c55e; text-transform:uppercase; margin-bottom:4px;">Trabajos de Destajo Asignados a Técnicos (${subtasks.length})</div>
       ${
         subtasks.length
-          ? subtasks.map(s => `
-              <div style="display:flex; justify-content:space-between; align-items:center; padding:7px 10px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:5px; border:1px solid var(--border-subtle);">
+          ? subtasks.map(s => {
+              const isExtSub = isSubtaskExternal(s);
+              const isDoneSub = s.estado_subtarea === "terminado";
+              const canCheckInQuick = Boolean(isExtSub && !isDoneSub && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller") && order.estado_actual !== "anulado");
+              const subPhoto = String(s.foto_terminado_url || s.foto_evidencia_terminado || "");
+              return `
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:5px; border:1px solid var(--border-subtle);">
                 <div>
-                  <strong style="font-size:12.5px;">${s.descripcion_servicio}</strong>
+                  <strong style="font-size:12.5px;">
+                    ${isExtSub ? `<span class="badge-external" style="margin-right:4px; font-size:9.5px;"><i class="fas fa-handshake"></i> EXTERNO</span>` : ""}
+                    ${escapeHtml(formatSubtaskDisplayLabel(s))}
+                  </strong>
                   <div style="font-size:11px; color:var(--text-muted);">
-                    <i class="fas fa-user-circle"></i> ${s.nombre_tecnico || "Sin asignar"} · ⏱️ ${formatMinutes(getSubtaskEffectiveElapsedMinutes(s, order))}${s.estado_subtarea !== "terminado" && s.tecnico_id && !isSubtaskExternal(s) ? " (desde asignación)" : ""}
+                    <i class="fas fa-user-circle"></i> ${escapeHtml(s.nombre_tecnico || "Sin asignar")}${isExtSub ? (isDoneSub ? (s.checkin_externo_por ? ` · Check-in por ${escapeHtml(s.checkin_externo_por)}` : " · Recibido") : " · Pendiente de entrega") : ` · ⏱️ ${formatMinutes(getSubtaskEffectiveElapsedMinutes(s, order))}${!isDoneSub && s.tecnico_id ? " (desde asignación)" : ""}`}
                   </div>
                 </div>
-                <div style="text-align:right;">
-                  <span style="font-size:11px; font-weight:800; ${s.estado_subtarea === 'terminado' ? 'color:#22c55e;' : 'color:#f59e0b;'}">
-                    ${s.estado_subtarea === 'terminado' ? 'Listo' : 'En Proceso'}
-                  </span>
-                  ${(currentUser && (currentUser.rol === 'admin' || currentUser.rol === 'jefe_taller')) ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:#16a34a;">Destajo: $${Number(s.comision_base_tecnico || 0).toFixed(2)}</div>` : ''}
+                <div style="text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span style="font-size:11px; font-weight:800; ${isDoneSub ? 'color:#22c55e;' : 'color:#f59e0b;'}">
+                      ${isDoneSub ? (isExtSub ? 'Recibido / Listo' : 'Listo') : (isExtSub ? 'Pendiente entrega' : 'En Proceso')}
+                    </span>
+                    ${subPhoto ? `<button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px;" onclick="openPhotoLightbox('${escapeHtml(subPhoto).replace(/'/g, "\\'")}', '${escapeHtml(s.descripcion_servicio || "Evidencia").replace(/'/g, "\\'")}')" title="Ver foto"><i class="fas fa-camera"></i></button>` : ""}
+                    ${canCheckInQuick ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(s.tecnico_id)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}' })"><i class="fas fa-check-circle"></i> Check-in</button>` : ""}
+                  </div>
+                  ${(currentUser && (currentUser.rol === 'admin' || currentUser.rol === 'jefe_taller')) ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:${isExtSub && !isDoneSub ? '#f59e0b' : '#16a34a'};">${isExtSub ? 'Costo' : 'Destajo'}: $${Number(s.comision_base_tecnico || 0).toFixed(2)}</div>` : ''}
                 </div>
               </div>
-            `).join("")
+            `; }).join("")
           : `<div style="font-size:11.5px; color:var(--text-muted); font-style:italic;">Aún no se han asignado trabajos de destajo a técnicos en la Matriz.</div>`
       }
     </div>
@@ -20031,7 +20560,6 @@ function quickViewOrderDetails(orderId) {
             <i class="fas fa-car"></i> Motor y Vehículo
           </div>
           <div style="font-size:15px; font-weight:900;">${formatVehicleModelFirstHtml(order.datos_motor, "card")}</div>
-          <div style="font-size:12.5px; color:var(--text-main); margin-top:2px;">Pieza: <strong>${order.datos_motor.tipo_pieza}</strong></div>
           ${order.datos_motor.serial && order.datos_motor.serial !== "S/N" ? `<div style="font-size:11.5px; color:var(--text-muted);">Serial: ${escapeHtml(order.datos_motor.serial)}</div>` : ""}
           ${(order.datos_motor && order.datos_motor.observaciones) ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:6px;"><strong>Observaciones del Cliente:</strong> ${escapeHtml(order.datos_motor.observaciones)}</div>` : ""}
         </div>
@@ -21736,7 +22264,6 @@ function openNewOrderModal() {
               placeholder="Ej: Cliente indica recalentamiento entre cilindros 2 y 3, llega sin levas..."
               style="width:100%; border-radius:10px; border:1.5px solid var(--border-color); padding:9px 12px; background:var(--bg-input); color:var(--text-main); font-family:inherit; font-size:13px;"
             ></textarea>
-            <input type="hidden" id="new-ord-pieza" value="Cámara / Culata" />
             <input type="hidden" id="new-ord-serial" value="S/N" />
           </div>
         </div>
@@ -22399,7 +22926,7 @@ function saveNewOrder(targetMode = false) {
   const isAllied = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-cli-allied")) === "true";
 
   const troquel = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-troquel")) || "").trim();
-  const pieza = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-pieza")) || "Cámara / Culata";
+  const pieza = "";
   const marcaSel = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-marca-select")) || "";
   const marcaCustom = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-ord-marca")) || "").trim();
   const marca = (marcaSel && marcaSel !== "OTRA") ? marcaSel : marcaCustom;
@@ -22818,7 +23345,7 @@ function openFinancialApprovalModal(orderId) {
       <div style="display:flex; justify-content:space-between; align-items:center; background:var(--bg-input); padding:12px 16px; border-radius:12px; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
         <div>
           <div style="font-size:12px; color:var(--text-muted); font-weight:700;">Cliente: ${escapeHtml(order.nombre_cliente)} (${escapeHtml(order.documento_cliente)})</div>
-          <div style="font-size:15px; font-weight:900;">${escapeHtml(order.datos_motor.tipo_pieza)} · ${escapeHtml(order.datos_motor.marca)} ${escapeHtml(order.datos_motor.modelo)}</div>
+          <div style="font-size:15px; font-weight:900;">${formatVehicleModelFirstHtml(order.datos_motor, "inline")}</div>
           ${Number(order.monto_abonado) > 0 ? `<div style="font-size:11.5px; color:#22c55e; font-weight:800; margin-top:2px;">Ya abonado: $${Number(order.monto_abonado).toFixed(2)} · Resto actual: $${Number(order.saldo_pendiente).toFixed(2)}</div>` : ""}
         </div>
         <div style="text-align:right;">
@@ -23281,7 +23808,7 @@ function buildAssignmentExternalOnlyOptionsHtml(selectedId) {
     return `<option value="">-- Registra un Taller Externo en Personal --</option>`;
   }
   let opts = `<option value="">-- Seleccionar Proveedor / Externo --</option>`;
-  opts += `<optgroup label="Talleres Externos / Proveedores (Adjudicación Directa)">`;
+  opts += `<optgroup label="Talleres Externos / Proveedores (Requiere Check-in)">`;
   externalWorkshops.forEach((w) => {
     opts += `<option value="${w.id_usuario}" ${w.id_usuario === selectedId ? "selected" : ""}>[Externo] ${escapeHtml(w.nombre)}</option>`;
   });
@@ -23297,10 +23824,16 @@ function renderAssignmentModalRows(orderId) {
 
   const stateBadgeLabel = (s) => {
     if (s.es_repuesto_externo) {
-      return `<span class="ext-direct-pill ext-direct-pill--spare"><i class="fas fa-box-open"></i> Repuesto Externo · Directo a Liquidación</span>`;
+      if (s.estado_subtarea === "terminado") {
+        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Repuesto Externo · Recibido / Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
+      }
+      return `<span class="ext-direct-pill ext-direct-pill--pending"><i class="fas fa-hourglass-half"></i> Repuesto Externo · Pendiente Check-in</span>`;
     }
     if (isSubtaskExternal(s)) {
-      return `<span class="ext-direct-pill"><i class="fas fa-handshake"></i> Externo · Directo a Liquidación (Sin Tiempo)</span>`;
+      if (s.estado_subtarea === "terminado") {
+        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Externo · Recibido / Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
+      }
+      return `<span class="ext-direct-pill ext-direct-pill--pending"><i class="fas fa-hourglass-half"></i> Externo · Pendiente Check-in</span>`;
     }
     const st = s.estado_subtarea;
     if (st === "terminado") return `<span class="state-badge state-badge--done"><i class="fas fa-check-circle"></i> Terminado</span>`;
@@ -23381,7 +23914,18 @@ function renderAssignmentModalRows(orderId) {
           </select>
         </td>
         <td style="text-align:center; white-space:nowrap;">
-          <div style="display:flex; gap:4px; justify-content:center;">
+          <div style="display:flex; gap:4px; justify-content:center; flex-wrap:wrap;">
+            ${isExtRow && s.tecnico_id ? (
+              s.estado_subtarea === "terminado"
+                ? (s.comision_pagada
+                    ? `<span class="state-badge state-badge--done" style="padding:3px 6px; font-size:9.5px;" title="Ítem ya liquidado"><i class="fas fa-lock"></i> Pagado</span>`
+                    : `<button type="button" class="btn btn--ghost btn--xs" style="padding:4px 7px; font-size:10px; font-weight:800; color:#f59e0b; border-color:rgba(245,158,11,0.5);" onclick="toggleExternalDraftCheckIn('${s.id_subtarea}', '${targetOrderId}')" title="Marcar nuevamente como Pendiente entrega">
+                         <i class="fas fa-rotate-left"></i> Pend.
+                       </button>`)
+                : `<button type="button" class="btn btn--success btn--xs" style="padding:4px 8px; font-size:10px; font-weight:900;" onclick="toggleExternalDraftCheckIn('${s.id_subtarea}', '${targetOrderId}')" title="Check-in: confirmar que este aliado ya entregó o terminó">
+                     <i class="fas fa-check"></i> Listo
+                   </button>`
+            ) : ""}
             ${s.tecnico_id ? `
               <button type="button" class="btn btn--danger btn--xs" style="padding:4px 7px; font-size:10px; font-weight:800;" onclick="unassignSubtaskInModalDirect('${s.id_subtarea}', '${targetOrderId}')" title="Quitar técnico/taller asignado">
                 <i class="fas fa-times"></i> Quitar
@@ -23414,6 +23958,7 @@ function syncSingleDraftSubtaskField(subtaskId, field, value) {
 function syncSingleDraftSubtaskTech(subtaskId, techId, orderId) {
   const sub = (tempAssignmentState.subtasks || []).find((s) => s.id_subtarea === subtaskId);
   if (!sub) return;
+  const prevTechId = sub.tecnico_id || null;
   const wasExt = Boolean(sub.es_outsourcing);
   if (techId) {
     const tech = (db.usuarios || []).find((u) => u.id_usuario === techId);
@@ -23422,6 +23967,11 @@ function syncSingleDraftSubtaskTech(subtaskId, techId, orderId) {
     const nowExt = Boolean(tech && isExternalUser(tech));
     sub.es_outsourcing = nowExt || Boolean(sub.es_repuesto_externo);
     if (sub.es_outsourcing) {
+      if (!sub.comision_pagada && prevTechId !== techId) {
+        sub.estado_subtarea = "pendiente";
+        sub.fecha_terminado = null;
+        sub.fecha_fin = "";
+      }
       enforceExternalSubtaskDirectState(sub);
     } else if (wasExt && !sub.foto_terminado_url && Number(sub.minutos_acumulados || 0) === 0) {
       sub.estado_subtarea = "pendiente";
@@ -23431,9 +23981,33 @@ function syncSingleDraftSubtaskTech(subtaskId, techId, orderId) {
     sub.tecnico_id = null;
     sub.nombre_tecnico = "Sin asignar";
     sub.es_outsourcing = Boolean(sub.es_repuesto_externo);
-    if (!sub.es_repuesto_externo && wasExt) {
+    if (!sub.comision_pagada) {
       sub.estado_subtarea = "pendiente";
+      sub.fecha_terminado = null;
+      sub.fecha_fin = "";
     }
+  }
+  renderAssignmentModalRows(orderId);
+}
+
+function toggleExternalDraftCheckIn(subtaskId, orderId) {
+  captureCurrentAssignmentModalEdits(orderId);
+  const sub = (tempAssignmentState.subtasks || []).find((s) => s.id_subtarea === subtaskId);
+  if (!sub) return;
+  if (sub.comision_pagada) {
+    showToast("Este ítem externo ya fue liquidado en un voucher.", "warning");
+    return;
+  }
+  if (sub.estado_subtarea === "terminado") {
+    sub.estado_subtarea = "pendiente";
+    sub.fecha_terminado = null;
+    sub.fecha_fin = "";
+    showToast(`"${sub.descripcion_servicio || "Ítem externo"}" marcado como Pendiente Check-in (pulsa Guardar Cambios para aplicar).`, "info");
+  } else {
+    sub.estado_subtarea = "terminado";
+    sub.fecha_terminado = getLocalIsoDate();
+    sub.fecha_fin = sub.fecha_terminado;
+    showToast(`✓ "${sub.descripcion_servicio || "Ítem externo"}" marcado como Recibido / Listo (pulsa Guardar Cambios para confirmar).`, "success");
   }
   renderAssignmentModalRows(orderId);
 }
@@ -23511,7 +24085,7 @@ function openSubtaskAssignmentModal(orderId, directAdvance = false) {
             <span style="font-size:13.5px; font-weight:900;">${formatVehicleModelFirstHtml(order.datos_motor, "inline")}</span>
           </div>
           <div style="font-size:12px; color:var(--text-muted); line-height:1.45;">
-            Pieza: <strong>${escapeHtml(order.datos_motor.tipo_pieza)}</strong> · Serial: <strong>${escapeHtml(order.datos_motor.serial)}</strong><br/>
+            ${order.datos_motor.serial && order.datos_motor.serial !== "S/N" ? `Serial: <strong>${escapeHtml(order.datos_motor.serial)}</strong><br/>` : ""}
             Cliente: <strong>${escapeHtml(order.nombre_cliente)}</strong> (${escapeHtml(order.documento_cliente)})<br/>
             Observaciones del Cliente: ${escapeHtml(order.datos_motor.observaciones || "Sin observaciones")}
           </div>
@@ -23558,7 +24132,7 @@ function openSubtaskAssignmentModal(orderId, directAdvance = false) {
             <button type="button" class="btn btn--gold btn--xs" onclick="addSubtaskDirectInAssignmentModal('${order.id_orden}')">
               <i class="fas fa-plus"></i> Trabajo Libre
             </button>
-            <button type="button" class="btn btn--xs" style="background:rgba(56,189,248,0.18); color:#0284c7; border:1.5px solid rgba(56,189,248,0.55); font-weight:800;" onclick="addExternalSpareInAssignmentModal('${order.id_orden}')" title="Agregar repuesto suministrado por proveedor / taller externo (se suma directo a su saldo por liquidar)">
+            <button type="button" class="btn btn--xs" style="background:rgba(56,189,248,0.18); color:#0284c7; border:1.5px solid rgba(56,189,248,0.55); font-weight:800;" onclick="addExternalSpareInAssignmentModal('${order.id_orden}')" title="Agregar repuesto suministrado por proveedor / aliado externo (queda pendiente hasta confirmar su Check-in)">
               <i class="fas fa-box-open"></i> + Repuesto (Externo)
             </button>
           </div>
@@ -23798,11 +24372,11 @@ function pickDestajoWorkForOrder(orderId, destajoId) {
     comision_base_tecnico: initialTotalComm,
     es_outsourcing: Boolean(work.es_outsourcing),
     es_repuesto_externo: false,
-    estado_subtarea: work.es_outsourcing ? "terminado" : "pendiente",
+    estado_subtarea: "pendiente",
     inicio_activo_ts: null,
     minutos_acumulados: 0,
     foto_terminado_url: "",
-    fecha_terminado: work.es_outsourcing ? new Date().toISOString().slice(0, 10) : null,
+    fecha_terminado: null,
     comision_pagada: false
   };
   enforceExternalSubtaskDirectState(newSub);
@@ -23931,12 +24505,12 @@ function addExternalSpareInAssignmentModal(orderId) {
     comision_base_tecnico: 0,
     es_outsourcing: true,
     es_repuesto_externo: true,
-    estado_subtarea: "terminado",
+    estado_subtarea: "pendiente",
     inicio_activo_ts: null,
     minutos_acumulados: 0,
     tiempo_neto_min: 0,
     foto_terminado_url: "",
-    fecha_terminado: new Date().toISOString().slice(0, 10),
+    fecha_terminado: null,
     comision_pagada: false
   });
 
@@ -23945,8 +24519,8 @@ function addExternalSpareInAssignmentModal(orderId) {
   if (descEl) descEl.focus();
   showToast(
     defaultExt
-      ? `Repuesto externo agregado (preasignado a ${defaultExt.nombre}). Se sumará directo a su saldo por liquidar.`
-      : "Repuesto externo agregado. Selecciona un proveedor o taller externo.",
+      ? `Repuesto externo agregado (preasignado a ${defaultExt.nombre}). Quedará Pendiente hasta confirmar su Check-in de entrega.`
+      : "Repuesto externo agregado. Selecciona un proveedor o aliado externo (quedará Pendiente de Check-in).",
     "info"
   );
 }
@@ -23975,11 +24549,12 @@ function updateLiveAssignmentTotals(orderId) {
       const isExt = Boolean(tech && (tech.rol === "outsourcing" || tech.es_externo));
       if (!byTech[tId]) {
         const weeklyPrev = db.subtareas
-          .filter((other) => other.tecnico_id === tId && other.orden_id !== orderId && !other.comision_pagada)
+          .filter((other) => other.tecnico_id === tId && other.orden_id !== orderId && other.estado_subtarea === "terminado" && !other.comision_pagada)
           .reduce((acc, other) => acc + (Number(other.comision_base_tecnico) || 0), 0);
-        byTech[tId] = { nombre: tName, isExt, enEstaOrden: 0, tareasCount: 0, acumuladoPrevio: weeklyPrev };
+        byTech[tId] = { nombre: tName, isExt, enEstaOrden: 0, confirmadosOrden: 0, tareasCount: 0, acumuladoPrevio: weeklyPrev };
       }
       byTech[tId].enEstaOrden += cVal;
+      if (s.estado_subtarea === "terminado") byTech[tId].confirmadosOrden += cVal;
       byTech[tId].tareasCount += 1;
     }
   });
@@ -23990,8 +24565,8 @@ function updateLiveAssignmentTotals(orderId) {
       (info) => `
       <div style="background:var(--bg-card); border:1px solid ${info.isExt ? "rgba(56,189,248,0.45)" : "rgba(22,163,74,0.4)"}; border-radius:10px; padding:8px 12px; font-size:12px;">
         <strong>[${info.isExt ? "Externo" : "Interno"}] ${escapeHtml(info.nombre)}</strong> (${info.tareasCount} ítem/s)<br/>
-        <span>${info.isExt ? "Adjudicación directa" : "Destajo en esta orden"}: <strong style="color:${info.isExt ? "#38bdf8" : "#16a34a"};">+$${info.enEstaOrden.toFixed(2)}</strong></span> ·
-        <span style="color:var(--text-muted);">Acumulado por liquidar: <strong>$${(info.acumuladoPrevio + info.enEstaOrden).toFixed(2)}</strong></span>
+        <span>${info.isExt ? (info.confirmadosOrden >= info.enEstaOrden - 0.001 && info.enEstaOrden > 0 ? "Check-in confirmado" : "Pendiente Check-in") : "Destajo en esta orden"}: <strong style="color:${info.isExt ? (info.confirmadosOrden >= info.enEstaOrden - 0.001 ? "#38bdf8" : "#f59e0b") : "#16a34a"};">+$${info.enEstaOrden.toFixed(2)}</strong></span> ·
+        <span style="color:var(--text-muted);">Listo por liquidar: <strong>$${(info.acumuladoPrevio + info.confirmadosOrden).toFixed(2)}</strong></span>
       </div>
     `
     )
@@ -24027,10 +24602,16 @@ function assignAllSubtasksInModalTo(techId, orderId) {
     tempAssignmentState.subtasks.forEach((s) => {
       // No sobreescribir filas de Repuesto Externo al pulsar "Asignar Todo a [Técnico Interno]"
       if (s.es_repuesto_externo && !targetIsExt) return;
+      const prevT = s.tecnico_id || null;
       s.tecnico_id = techId || null;
       s.nombre_tecnico = tech ? tech.nombre : "Sin asignar";
       s.es_outsourcing = targetIsExt || Boolean(s.es_repuesto_externo);
       if (s.es_outsourcing) {
+        if (!s.comision_pagada && prevT !== s.tecnico_id) {
+          s.estado_subtarea = "pendiente";
+          s.fecha_terminado = null;
+          s.fecha_fin = "";
+        }
         enforceExternalSubtaskDirectState(s);
       }
     });
@@ -24263,11 +24844,11 @@ function autoPopulateDestajoFromListaA(orderId) {
       comision_base_tecnico: totalComm,
       es_outsourcing: Boolean(work.es_outsourcing),
       es_repuesto_externo: false,
-      estado_subtarea: work.es_outsourcing ? "terminado" : "pendiente",
+      estado_subtarea: "pendiente",
       inicio_activo_ts: null,
       minutos_acumulados: 0,
       foto_terminado_url: "",
-      fecha_terminado: work.es_outsourcing ? getLocalIsoDate() : null,
+      fecha_terminado: null,
       comision_pagada: false,
       auto_desde_lista_a: true,
       origen_servicio_cat_id: sourceCatId || "",
@@ -24400,11 +24981,11 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
           comision_base_tecnico: totalComm,
           es_outsourcing: Boolean(w.es_outsourcing),
           es_repuesto_externo: false,
-          estado_subtarea: w.es_outsourcing ? "terminado" : "pendiente",
+          estado_subtarea: "pendiente",
           inicio_activo_ts: null,
           minutos_acumulados: 0,
           foto_terminado_url: "",
-          fecha_terminado: w.es_outsourcing ? getLocalIsoDate() : null,
+          fecha_terminado: null,
           comision_pagada: false
         };
         enforceExternalSubtaskDirectState(newSub);
@@ -24418,9 +24999,12 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   }
 
   let assignedCount = 0;
+  let newlyCheckedInExtCount = 0;
+  let revertedExtCount = 0;
   const assignNowTs = Date.now();
   const assignNowIso = new Date(assignNowTs).toISOString();
   const assignNowLocal = getLocalIsoDateTime();
+  const assignTodayIso = getLocalIsoDate();
   const activeTimerClaimedByWorker = new Set();
 
   // Detectar si un técnico ya tiene reloj activo en otra subtarea conservada de esta orden
@@ -24454,7 +25038,31 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
         s.fecha_asignacion = assignNowIso;
       }
       if (s.es_outsourcing) {
+        const wasDoneBefore = Boolean(prevSub && prevSub.estado_subtarea === "terminado");
+        if (isNewOrReassigned && !s.comision_pagada && s.estado_subtarea !== "terminado") {
+          s.estado_subtarea = "pendiente";
+        }
         enforceExternalSubtaskDirectState(s);
+        if (s.estado_subtarea === "terminado" && !wasDoneBefore) {
+          s.fecha_terminado = s.fecha_terminado || assignTodayIso;
+          s.fecha_fin = s.fecha_terminado;
+          s.checkin_externo_por = s.checkin_externo_por || (currentUser ? currentUser.nombre : "Gerencia");
+          s.checkin_externo_fecha = s.checkin_externo_fecha || assignNowLocal;
+          s.updated_at = Math.max(assignNowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
+          newlyCheckedInExtCount++;
+        } else if (s.estado_subtarea !== "terminado" && wasDoneBefore) {
+          const revTs = Math.max(assignNowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
+          s.fecha_terminado = null;
+          s.fecha_fin = "";
+          s.checkin_externo_por = "";
+          s.checkin_externo_fecha = "";
+          s.checkin_externo_nota = "";
+          s.qc_reset_ts = revTs;
+          s.updated_at = revTs;
+          revertedExtCount++;
+        } else {
+          s.updated_at = Math.max(assignNowTs, (Number(s.updated_at) || 0) + 1);
+        }
       } else if (s.estado_subtarea !== "terminado") {
         // v53.3: Conteo automático de tiempo desde el momento de asignación/reasignación (sin botón "Iniciar Trabajo")
         if (isNewOrReassigned) {
@@ -24526,6 +25134,7 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   const hasPendingOrUnassigned = !canOrderAutoAdvanceToQuality(order, draftSubs);
   let returnedToServiceFromLate = false;
   let explicitStageApplied = false;
+  let autoAdvancedToQcFromExtCheckIn = false;
 
   const assignTechNotesEl = document.getElementById("assign-modal-notas-tecnicas");
   if (assignTechNotesEl) {
@@ -24551,6 +25160,21 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
     order.stage_updated_at = nowTs;
     order.updated_at = nowTs;
     returnedToServiceFromLate = true;
+  } else if (
+    newlyCheckedInExtCount > 0 &&
+    !hasPendingOrUnassigned &&
+    !isQcOrDelivery &&
+    !isArchivedOrCancelled &&
+    ["servicio", "asignacion_ejecucion", "terminado"].includes(order.estado_actual)
+  ) {
+    order.estado_actual = "control_calidad";
+    order.subestado_ejecucion = "terminado";
+    order.devuelto_calidad = false;
+    order.motivo_rechazo_qc = "";
+    if (!order.fecha_fin_produccion) order.fecha_fin_produccion = assignNowLocal;
+    order.stage_updated_at = nowTs;
+    order.updated_at = nowTs;
+    autoAdvancedToQcFromExtCheckIn = true;
   } else if (
     assignedCount > 0 &&
     !isQcOrDelivery &&
@@ -24580,6 +25204,8 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
     tipo_evento: "asignacion",
     mensaje: explicitStageApplied
       ? `Matriz actualizada por ${currentUser.nombre} (${draftSubs.length} trabajo/s, ${assignedCount} asignado/s). Etapa cambiada a ${formatStageName(order.estado_actual)}.`
+      : autoAdvancedToQcFromExtCheckIn
+      ? `Check-in externo confirmado en Matriz por ${currentUser.nombre} (${newlyCheckedInExtCount} ítem/s recibido/s). Todos los trabajos de la pieza están listos → Orden pasada a 5. Control de Calidad.`
       : returnedToServiceFromLate
       ? `Matriz actualizada por ${currentUser.nombre} con ${pendingWorkCount} trabajo(s) pendiente(s) o por asignar. Orden regresada automáticamente desde ${formatStageName(prevStageBeforeMatrix)} a 4. Servicio hasta completar todos los trabajos.`
       : draftSubs.length === 0
@@ -24599,6 +25225,8 @@ async function confirmSubtaskAssignments(orderId, skipVerification = false) {
   showToast(
     explicitStageApplied
       ? `Troquel #${order.codigo_troquel} guardado en ${formatStageName(order.estado_actual)} (${assignedCount} asignado/s, ${unassignedCount} por asignar).`
+      : autoAdvancedToQcFromExtCheckIn
+      ? `✅ Check-in externo guardado y todos los trabajos listos → Troquel #${order.codigo_troquel} pasó a 5. Control de Calidad.`
       : returnedToServiceFromLate
       ? `Troquel #${order.codigo_troquel} regresó automáticamente a 4. Servicio (${pendingWorkCount} trabajo/s pendiente/s o por asignar).`
       : draftSubs.length === 0
@@ -25027,11 +25655,19 @@ function finalizeOrderAssignedSubtasksForQuality(order, baseTs, todayIso) {
       return;
     }
     if (s.estado_subtarea !== "terminado") {
-      try { accumulateSubtaskActiveTime(s); } catch (e) {}
-      if (!s.minutos_acumulados || s.minutos_acumulados === 0) {
-        s.minutos_acumulados = Math.max(1, Math.round((Number(s.segundos_acumulados) || 0) / 60));
+      const isExtSub = isSubtaskExternal(s);
+      if (isExtSub) {
+        s.minutos_acumulados = 0;
+        s.tiempo_neto_min = 0;
+        s.checkin_externo_por = s.checkin_externo_por || (currentUser ? currentUser.nombre : "Gerencia");
+        s.checkin_externo_fecha = s.checkin_externo_fecha || getLocalIsoDateTime();
+      } else {
+        try { accumulateSubtaskActiveTime(s); } catch (e) {}
+        if (!s.minutos_acumulados || s.minutos_acumulados === 0) {
+          s.minutos_acumulados = Math.max(1, Math.round((Number(s.segundos_acumulados) || 0) / 60));
+        }
+        s.tiempo_neto_min = Number(s.minutos_acumulados) || 0;
       }
-      s.tiempo_neto_min = Number(s.minutos_acumulados) || 0;
       s.estado_subtarea = "terminado";
       s.inicio_activo_ts = null;
       if (!s.fecha_terminado) s.fecha_terminado = safeDate;
@@ -25047,9 +25683,36 @@ function finalizeOrderAssignedSubtasksForQuality(order, baseTs, todayIso) {
   return result;
 }
 
-function moveOrderToQualityControl(orderId) {
+function moveOrderToQualityControl(orderId, forceConfirmPendingExt = false) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
+
+  if (!forceConfirmPendingExt) {
+    const pendingExtSubs = (db.subtareas || []).filter(
+      (s) => s.orden_id === orderId && s.tecnico_id && isSubtaskExternal(s) && s.estado_subtarea !== "terminado"
+    );
+    if (pendingExtSubs.length > 0 && typeof Swal !== "undefined" && typeof Swal.fire === "function") {
+      const extListHtml = pendingExtSubs
+        .map((s) => `<li style="margin:3px 0;"><strong>${escapeHtml(s.nombre_tecnico || "Aliado Externo")}:</strong> ${escapeHtml(formatSubtaskDisplayLabel(s))} ($${Number(s.comision_base_tecnico || 0).toFixed(2)})</li>`)
+        .join("");
+      Swal.fire({
+        icon: "warning",
+        title: `Aliados externos pendientes de Check-in (${pendingExtSubs.length})`,
+        html: `<div style="text-align:left; font-size:13px;">
+          <p style="margin:0 0 8px;">El Troquel <strong>#${escapeHtml(order.codigo_troquel)}</strong> aún tiene trabajo(s) o repuesto(s) externos sin Check-in:</p>
+          <ul style="margin:0 0 10px 18px;">${extListHtml}</ul>
+          <p style="margin:0; color:#475569;">Si pasas a <strong>5. Calidad</strong> ahora, se confirmará su Check-in automáticamente y quedarán listos para liquidación. ¿Confirmas que ya entregaron?</p>
+        </div>`,
+        showCancelButton: true,
+        confirmButtonColor: "#16a34a",
+        confirmButtonText: "Sí, confirmar Check-in y pasar a 5. Calidad",
+        cancelButtonText: "Cancelar y esperar entrega"
+      }).then((res) => {
+        if (res.isConfirmed) moveOrderToQualityControl(orderId, true);
+      });
+      return;
+    }
+  }
 
   const nowTs = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1, (Number(order.stage_updated_at) || 0) + 1);
   const nowStr = getLocalIsoDateTime();
@@ -25158,22 +25821,23 @@ function promptRejectQualityControl(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
-  const internalSubs = db.subtareas.filter((s) => s.orden_id === orderId && !isSubtaskExternal(s));
-  const techNames = [...new Set(internalSubs.map((s) => s.nombre_tecnico).filter(Boolean))].join(", ") || "Técnico asignado";
+  const assignedSubs = db.subtareas.filter((s) => s.orden_id === orderId && s.tecnico_id);
+  const techNames = [...new Set(assignedSubs.map((s) => s.nombre_tecnico).filter(Boolean))].join(", ") || "Técnico asignado";
 
-  const subtaskCheckboxesHtml = internalSubs.length
+  const subtaskCheckboxesHtml = assignedSubs.length
     ? `
       <div class="form-section-box" style="margin-bottom:14px; padding:10px 12px;">
         <div class="form-section-title" style="margin-bottom:6px; font-size:12px;">
-          <i class="fas fa-tasks"></i> ¿Qué trabajos se reabren para que el técnico corrija y suba nueva foto?
+          <i class="fas fa-tasks"></i> ¿Qué trabajos se reabren para corregir / volver a confirmar?
         </div>
         <div style="display:flex; flex-direction:column; gap:6px; max-height:170px; overflow-y:auto;">
-          ${internalSubs
+          ${assignedSubs
             .map(
               (s) => `
               <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:8px; background:var(--bg-input); border:1px solid var(--border-subtle); cursor:pointer; font-size:12.5px;">
                 <span style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <input type="checkbox" name="qc-reopen-sub" value="${escapeHtml(s.id_subtarea)}" checked style="width:16px; height:16px; accent-color:#dc2626;" />
+                  ${isSubtaskExternal(s) ? `<span class="badge-external" style="font-size:9.5px;"><i class="fas fa-handshake"></i> EXTERNO</span>` : ""}
                   <strong>${escapeHtml(formatSubtaskDisplayLabel(s))}</strong>
                   ${s.comision_pagada ? `<span style="font-size:10px; padding:2px 6px; border-radius:99px; background:rgba(34,197,94,0.16); color:#16a34a; font-weight:800;">Ya liquidado · sin doble pago</span>` : ""}
                 </span>
@@ -25243,10 +25907,10 @@ function rejectQualityControlAndReturn(orderId) {
     ? new Set(checkboxes.filter((cb) => cb.checked).map((cb) => cb.value))
     : null;
 
-  const internalSubs = db.subtareas.filter((s) => s.orden_id === orderId && !isSubtaskExternal(s));
+  const assignedSubs = db.subtareas.filter((s) => s.orden_id === orderId && s.tecnico_id);
   const subsToReopen = selectedIds
-    ? internalSubs.filter((s) => selectedIds.has(s.id_subtarea))
-    : internalSubs;
+    ? assignedSubs.filter((s) => selectedIds.has(s.id_subtarea))
+    : assignedSubs;
 
   if (checkboxes.length > 0 && subsToReopen.length === 0) {
     showToast("Marca al menos una tarea para reabrirla al técnico (o cancela si no requiere corrección).", "warning");
@@ -26607,7 +27271,7 @@ function getWaTemplateSampleOrder() {
     telefono_cliente: "0414-1234567",
     fecha_ingreso: new Date().toISOString(),
     datos_motor: {
-      tipo_pieza: "Cámara / Culata",
+      tipo_pieza: "",
       marca: "CHEVROLET",
       modelo: "AVEO",
       observaciones: "Trae válvulas y resortes en bolsa"
@@ -27231,7 +27895,7 @@ function renderAccountsReceivableScreen() {
                       ${formatVehicleModelFirstHtml(ord.datos_motor, "inline")}
                     </div>
                     <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
-                      ${ord.datos_motor.tipo_pieza} · Ingreso: <strong>${formatDateHuman(ord.fecha_ingreso, false)}</strong>
+                      Ingreso: <strong>${formatDateHuman(ord.fecha_ingreso, false)}</strong>
                     </div>
                   </div>
                 </div>
@@ -27998,9 +28662,8 @@ function confirmCollectReceivable(orderId) {
 function getArBatchOrderDescriptor(order) {
   const dm = order && order.datos_motor ? order.datos_motor : {};
   const veh = [dm.modelo, dm.marca].filter(Boolean).join(" ").trim();
-  const piece = String(dm.tipo_pieza || "").trim();
-  const label = [veh, piece].filter(Boolean).join(" · ") || "Servicio de Rectificación";
-  return { veh, piece, label };
+  const label = veh || "Servicio de Rectificación";
+  return { veh, piece: "", label };
 }
 
 function computeArBatchAllocations(selectedOrders, totalAmount) {
@@ -31272,9 +31935,9 @@ function groupSubtasksByOrderForVoucher(subtasks) {
     const key = String(s.orden_id || s.codigo_troquel || "SIN-ORDEN");
     const troquel = ord ? String(ord.codigo_troquel || s.codigo_troquel || key) : String(s.codigo_troquel || key);
     const vehiculo = ord
-      ? `${((_o1) => (_o1 != null ? _o1.marca : undefined))(ord.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.modelo : undefined))(ord.datos_motor) || ""}`.trim() || (((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(ord.datos_motor) || "Motor / Pieza")
-      : "Pieza de Taller";
-    const tipoPieza = ord ? String(((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(ord.datos_motor) || "Pieza") : "";
+      ? `${((_o1) => (_o1 != null ? _o1.marca : undefined))(ord.datos_motor) || ""} ${((_o1) => (_o1 != null ? _o1.modelo : undefined))(ord.datos_motor) || ""}`.trim() || "Motor"
+      : "Servicio de Taller";
+    const tipoPieza = "";
     if (!map.has(key)) {
       map.set(key, {
         orden_id: String(s.orden_id || ""),
@@ -31719,8 +32382,7 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
                   <span style="background:rgba(245,223,0,0.16); color:var(--renacer-gold); border:1px solid rgba(245,223,0,0.45); padding:3px 9px; border-radius:8px; font-family:'JetBrains Mono',monospace; font-weight:900; font-size:12px;">
                     <i class="fas fa-barcode"></i> ORDEN #${escapeHtml(od.codigo_troquel)}
                   </span>
-                  <strong style="font-size:13px;">${escapeHtml(od.vehiculo || "Motor / Pieza")}</strong>
-                  ${od.tipo_pieza ? `<span style="font-size:11px; color:var(--text-muted);">(${escapeHtml(od.tipo_pieza)})</span>` : ""}
+                  <strong style="font-size:13px;">${escapeHtml(od.vehiculo || "Motor")}</strong>
                 </div>
                 <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:13.5px; color:var(--renacer-gold);">
                   Subtotal Orden: $${Number(od.subtotal_orden || 0).toFixed(2)}
@@ -32857,7 +33519,7 @@ function openOrderCrmModal(orderId) {
             ${crmHeaderTitle}
           </div>
           <div style="font-size:11.5px; color:var(--text-muted); font-weight:600;">
-            ${formatVehicleModelFirstHtml(order.datos_motor, "inline")} (${order.datos_motor.tipo_pieza})
+            ${formatVehicleModelFirstHtml(order.datos_motor, "inline")}
           </div>
         </div>
         <div>
@@ -33081,12 +33743,12 @@ function computePayrollPayablesSummary() {
     if (netToPay > 0.01) pendingTechsCount += 1;
   });
 
-  // 3) Talleres Externos / Outsourcing (Solteca, etc.)
+  // 3) Talleres Externos / Outsourcing (Solteca, Javier Repuestos, etc. — solo ítems con Check-in confirmado)
   const outsourcingWorkshops = users.filter((u) => u.rol === "outsourcing" || u.tipo === "taller_externo" || u.es_externo);
   let externos = 0;
   let pendingExternalsCount = 0;
   outsourcingWorkshops.forEach((w) => {
-    const unpaidSubs = subsAll.filter((s) => s.tecnico_id === w.id_usuario && !s.comision_pagada);
+    const unpaidSubs = subsAll.filter((s) => s.tecnico_id === w.id_usuario && s.estado_subtarea === "terminado" && !s.comision_pagada);
     const totalToPay = unpaidSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
     const advInfo = getPendingUserAdvances(w.id_usuario);
     const netToPay = Math.max(0, Number((totalToPay - advInfo.total).toFixed(2)));
@@ -33231,31 +33893,24 @@ function renderCommissionsAndStaffScreen() {
     })
     .join("");
 
-  // Fila para talleres externos (Outsourcing / Rectificadora Solteca / Javier Repuestos — con Adelantos/Abonos y Descuento Automático v49)
+  // Fila para talleres externos (Outsourcing / Rectificadora Solteca / Javier Repuestos — con Check-in Admin y Adelantos v55.2)
   const outsourcingRowsHtml = outsourcingWorkshops
     .map((w) => {
       const subs = db.subtareas.filter((s) => s.tecnico_id === w.id_usuario);
-      // Todos los ítems externos se adjudican directo como por liquidar (sin estado pendiente/en proceso)
-      const unpaidSubs = subs.filter((s) => !s.comision_pagada);
+      // Solo los ítems externos con Check-in confirmado ("terminado") entran a saldo Por Liquidar
+      const unpaidSubs = subs.filter((s) => s.estado_subtarea === "terminado" && !s.comision_pagada);
+      const pendingCheckInSubs = subs.filter((s) => s.estado_subtarea !== "terminado" && !s.comision_pagada);
       const paidSubs = subs.filter((s) => s.comision_pagada);
       const sparesUnpaidCount = unpaidSubs.filter((s) => s.es_repuesto_externo).length;
-      const worksUnpaidCount = unpaidSubs.length - sparesUnpaidCount;
       const totalToPay = unpaidSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+      const totalPendingCheckIn = pendingCheckInSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
       const advInfo = getPendingUserAdvances(w.id_usuario);
       const netToPay = Math.max(0, Number((totalToPay - advInfo.total).toFixed(2)));
       const excessAdvance = Math.max(0, Number((advInfo.total - totalToPay).toFixed(2)));
 
-      const outTroquelesMap = new Map();
-      subs.forEach((s) => {
-        const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
-        if (ord && ord.codigo_troquel) outTroquelesMap.set(ord.id_orden, ord.codigo_troquel);
-      });
-      const troquelesBadges = Array.from(outTroquelesMap.entries())
-        .map(([ordId, tr]) => renderClickableTroquelBadge(ordId, "#"))
-        .join(" ");
-
       const unpaidOutTroqueles = countUniqueTroquelesFromSubtasks(unpaidSubs);
-      const totalOutTroqueles = countUniqueTroquelesFromSubtasks(subs);
+      const pendingOutTroqueles = countUniqueTroquelesFromSubtasks(pendingCheckInSubs);
+      const totalOutTroqueles = countUniqueTroquelesFromSubtasks(subs.filter((s) => s.estado_subtarea === "terminado"));
       const paidOutTroqueles = countUniqueTroquelesFromSubtasks(paidSubs);
       const detailSummaryText = unpaidOutTroqueles > 0
         ? `<strong>${unpaidOutTroqueles}</strong> troquel(es) por liquidar${sparesUnpaidCount > 0 ? ` <span style="color:#38bdf8;">(${sparesUnpaidCount} rep.)</span>` : ""}`
@@ -33277,14 +33932,19 @@ function renderCommissionsAndStaffScreen() {
             <span class="state-badge ${w.activo ? "state-badge--done" : "state-badge--wait"}">
               ${w.activo ? "ACTIVO" : "INACTIVO"}
             </span>
-            <div style="font-size:11px; color:#38bdf8; font-weight:800; margin-top:4px;">Directo (Sin tiempos)</div>
+            <div style="font-size:11px; color:#38bdf8; font-weight:800; margin-top:4px;">Check-in Admin</div>
           </td>
           <td>
             <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-start;">
-              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${unpaidOutTroqueles > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'por_liquidar')" title="Ver troqueles y repuestos pendientes por liquidar (${unpaidSubs.length} ítem/s)">
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; ${unpaidOutTroqueles > 0 ? "border-color:rgba(22,163,74,0.55); color:#22c55e; background:rgba(22,163,74,0.08);" : ""}" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'por_liquidar')" title="Ver troqueles y repuestos confirmados con Check-in pendientes por liquidar (${unpaidSubs.length} ítem/s)">
                 <i class="fas fa-hand-holding-dollar"></i> ${detailSummaryText}
               </button>
-              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'periodo')" title="Ver historial completo de troqueles enviados al aliado (${subs.length} ítem/s)">
+              ${pendingCheckInSubs.length > 0 ? `
+                <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; border-color:rgba(245,158,11,0.55); color:#f59e0b; background:rgba(245,158,11,0.08);" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'en_mesa')" title="Ver trabajos/repuestos pendientes de entrega / Check-in (${pendingCheckInSubs.length} ítem/s)">
+                  <i class="fas fa-hourglass-half"></i> <strong>${pendingOutTroqueles}</strong> pend. entrega
+                </button>
+              ` : ""}
+              <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'periodo')" title="Ver historial de troqueles confirmados (${totalOutTroqueles} troquel/es)">
                 <i class="fas fa-list-check"></i> <strong>${totalOutTroqueles}</strong> en historial${paidOutTroqueles > 0 ? ` (${paidOutTroqueles} pagado/s)` : ""}
               </button>
             </div>
@@ -33293,6 +33953,7 @@ function renderCommissionsAndStaffScreen() {
             <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:${netToPay > 0 ? "#16a34a" : "#38bdf8"};">
               $${netToPay.toFixed(2)} <span style="font-size:10px; color:var(--text-muted); font-weight:700;">(${advInfo.total > 0 ? "Neto Restante" : "Por Liquidar"})</span>
             </div>
+            ${totalPendingCheckIn > 0 ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:#d97706; margin-top:2px;">+$${totalPendingCheckIn.toFixed(2)} pend. Check-in</div>` : ""}
             ${advInfo.total > 0 ? (() => {
               const garDed = advInfo.list.filter((x) => isPayrollWarrantyDeductionMovement(x)).reduce((s, x) => s + (Number(x.monto) || 0), 0);
               const advOnly = Number((advInfo.total - garDed).toFixed(2));
@@ -33728,7 +34389,7 @@ function openRegisterStaffAdvanceModal(userId, contextType = "external") {
 
   // Calcular acumulado actual (cuánto lleva por liquidar vs adelantos ya entregados)
   const unpaidSubs = (db.subtareas || []).filter(
-    (s) => s.tecnico_id === user.id_usuario && (isExt || s.estado_subtarea === "terminado") && !s.comision_pagada
+    (s) => s.tecnico_id === user.id_usuario && s.estado_subtarea === "terminado" && !s.comision_pagada
   );
   const subsTotal = Number(unpaidSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0).toFixed(2));
   const salaryBase = isPartner && isPartnerPayrollActive(user) ? getUserWeeklySalary(user) : 0;
@@ -33932,13 +34593,13 @@ function getAllAdvanceBeneficiariesWithBalances() {
       });
     });
 
-  // 3) Talleres Externos / Aliados (Javier Repuestos, Solteca, etc.)
+  // 3) Talleres Externos / Aliados (Javier Repuestos, Solteca, etc. — solo ítems con Check-in confirmado)
   users
     .filter((u) => u && isExternalUser(u))
     .forEach((u) => {
       const subsTotal = Number(
         (db.subtareas || [])
-          .filter((s) => s.tecnico_id === u.id_usuario && !s.comision_pagada)
+          .filter((s) => s.tecnico_id === u.id_usuario && s.estado_subtarea === "terminado" && !s.comision_pagada)
           .reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0)
           .toFixed(2)
       );
@@ -34197,9 +34858,12 @@ function openLiquidateExternalWorkshopModal(workshopId, totalDue) {
   if (!ws) return;
 
   const pendingSubs = db.subtareas.filter(
-    (s) => s.tecnico_id === workshopId && !s.comision_pagada
+    (s) => s.tecnico_id === workshopId && s.estado_subtarea === "terminado" && !s.comision_pagada
   );
-  pendingSubs.forEach((s) => enforceExternalSubtaskDirectState(s));
+  const awaitingCheckInSubs = db.subtareas.filter(
+    (s) => s.tecnico_id === workshopId && s.estado_subtarea !== "terminado" && !s.comision_pagada
+  );
+  const awaitingCheckInTotal = awaitingCheckInSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
   const brutoTotal = Number(totalDue) > 0
     ? Number(totalDue)
     : pendingSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
@@ -34277,8 +34941,14 @@ function openLiquidateExternalWorkshopModal(workshopId, totalDue) {
             ${escapeHtml(ws.especialidad || "Taller Externo")} · ${escapeHtml(ws.telefono || "Sin teléfono")}
           </div>
         </div>
-        <span class="ext-direct-pill"><i class="fas fa-bolt"></i> Adjudicación Directa</span>
+        <span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Check-in Confirmado</span>
       </div>
+
+      ${awaitingCheckInSubs.length > 0 ? `
+        <div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); border-radius:10px; padding:8px 12px; margin-bottom:12px; font-size:11.5px; color:#f59e0b; font-weight:700;">
+          <i class="fas fa-hourglass-half"></i> Nota: Hay <strong>${awaitingCheckInSubs.length} ítem(s)</strong> ($${awaitingCheckInTotal.toFixed(2)}) pendientes de Check-in que <strong>NO</strong> se incluyen aquí hasta confirmar su entrega.
+        </div>
+      ` : ""}
 
       ${advancesBoxHtml}
       ${groupedOrdersPreviewHtml}
@@ -34354,9 +35024,8 @@ function confirmLiquidateExternalWorkshop(workshopId) {
   const tsBase = Date.now();
 
   const pendingSubs = db.subtareas.filter(
-    (s) => s.tecnico_id === workshopId && !s.comision_pagada
+    (s) => s.tecnico_id === workshopId && s.estado_subtarea === "terminado" && !s.comision_pagada
   );
-  pendingSubs.forEach((s) => enforceExternalSubtaskDirectState(s));
   const brutoSubs = pendingSubs.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
 
   const pagosDetalle = (payCheck.payments || []).map((pay, idx) => ({
@@ -34443,14 +35112,14 @@ function openWorkerProfileModal(techId) {
 
   const isExt = isExternalUser(tech);
   const subs = db.subtareas.filter((s) => s.tecnico_id === techId);
-  if (isExt) {
-    subs.forEach((s) => enforceExternalSubtaskDirectState(s));
-  }
 
   const totalMinutes = isExt ? 0 : subs.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
   const unpaidDone = subs
-    .filter((s) => (isExt || s.estado_subtarea === "terminado") && !s.comision_pagada)
+    .filter((s) => s.estado_subtarea === "terminado" && !s.comision_pagada)
     .reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
+  const extPendingCheckInTotal = isExt
+    ? subs.filter((s) => s.estado_subtarea !== "terminado" && !s.comision_pagada).reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0)
+    : 0;
   const paidDone = subs
     .filter((s) => s.comision_pagada)
     .reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
@@ -34465,6 +35134,9 @@ function openWorkerProfileModal(techId) {
           const ord = db.ordenes.find((o) => o.id_orden === s.orden_id);
           const descLabel = formatSubtaskDisplayLabel(s);
           if (isExt) {
+            const isExtDone = s.estado_subtarea === "terminado";
+            const subPhoto = String(s.foto_terminado_url || s.foto_evidencia_terminado || "");
+            const safeSubPhoto = escapeHtml(subPhoto).replace(/'/g, "\\'");
             return `
               <tr>
                 <td>
@@ -34476,15 +35148,27 @@ function openWorkerProfileModal(techId) {
                     ${s.es_repuesto_externo ? `<i class="fas fa-box-open" style="color:#38bdf8; margin-right:4px;"></i>` : `<i class="fas fa-handshake" style="color:#38bdf8; margin-right:4px;"></i>`}
                     ${escapeHtml(descLabel)}
                   </div>
-                  <div style="font-size:11px; color:var(--text-muted);">Fecha: ${formatDateHuman(s.fecha_terminado || (ord && ord.fecha_ingreso), false)}</div>
+                  <div style="font-size:11px; color:var(--text-muted);">
+                    ${isExtDone ? `Check-in: ${formatDateHuman(s.fecha_terminado || (ord && ord.fecha_ingreso), false)}${s.checkin_externo_por ? ` · ${escapeHtml(s.checkin_externo_por)}` : ""}` : `Ingreso orden: ${formatDateHuman(ord && ord.fecha_ingreso, false)}`}
+                  </div>
                 </td>
                 <td>
-                  <span class="state-badge ${s.es_repuesto_externo ? "state-badge--exec" : "state-badge--diag"}" style="font-size:10px;">
-                    ${s.es_repuesto_externo ? "REPUESTO EXTERNO" : "TRABAJO EXTERNO"}
-                  </span>
-                  <span class="state-badge ${s.comision_pagada ? "state-badge--done" : "state-badge--wait"}" style="margin-left:4px; font-size:10px;">
-                    ${s.comision_pagada ? "LIQUIDADO" : "POR LIQUIDAR"}
-                  </span>
+                  <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                    <span class="state-badge ${s.es_repuesto_externo ? "state-badge--exec" : "state-badge--diag"}" style="font-size:10px;">
+                      ${s.es_repuesto_externo ? "REPUESTO" : "SERVICIO"}
+                    </span>
+                    ${s.comision_pagada
+                      ? `<span class="state-badge state-badge--done" style="font-size:10px;">LIQUIDADO</span>`
+                      : (isExtDone
+                          ? `<span class="state-badge state-badge--done" style="font-size:10px;">RECIBIDO · POR LIQUIDAR</span>`
+                          : `<span class="state-badge state-badge--wait" style="font-size:10px;">PENDIENTE ENTREGA</span>`)}
+                    ${subPhoto ? `<button type="button" class="btn btn--ghost btn--xs" style="padding:2px 6px; color:#38bdf8;" onclick="openPhotoLightbox('${safeSubPhoto}', 'Check-in ${escapeHtml(tech.nombre).replace(/'/g, "\\'")}')" title="Ver foto Check-in"><i class="fas fa-camera"></i></button>` : ""}
+                    ${!s.comision_pagada && ord && ord.estado_actual !== "anulado"
+                      ? `<button type="button" class="${isExtDone ? "btn-ext-checkin-edit" : "btn-ext-checkin-quick"}" onclick="openExternalCheckInModal('${escapeHtml(ord.id_orden)}', '${escapeHtml(tech.id_usuario)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}', reopenWorkerProfile: true })" title="${isExtDone ? "Ver o revertir Check-in" : "Confirmar Check-in / Recibido"}">
+                           <i class="fas ${isExtDone ? "fa-clipboard-check" : "fa-check-circle"}"></i> ${isExtDone ? "Check-in" : "Confirmar"}
+                         </button>`
+                      : ""}
+                  </div>
                 </td>
                 <td>
                   <div style="display:flex; align-items:center; gap:4px;">
@@ -34621,7 +35305,7 @@ function openWorkerProfileModal(techId) {
         <div class="kpi-card">
           <span class="kpi-label">${advInfoProfile.total > 0 ? "Neto Por Liquidar" : (isExt ? "Saldo Por Liquidar" : "Por Liquidar (Terminados)")}</span>
           <div class="kpi-value" style="color:#16a34a;">$${netUnpaidDone.toFixed(2)}</div>
-          <span class="kpi-sub">${advInfoProfile.total > 0 ? `Bruto $${unpaidDone.toFixed(2)} − Adelantos $${advInfoProfile.total.toFixed(2)}` : (isExt ? "Adjudicación directa (sin tiempos)" : "Editable en la tabla inferior")}</span>
+          <span class="kpi-sub">${advInfoProfile.total > 0 ? `Bruto $${unpaidDone.toFixed(2)} − Adelantos $${advInfoProfile.total.toFixed(2)}` : (isExt ? (extPendingCheckInTotal > 0 ? `+$${extPendingCheckInTotal.toFixed(2)} pend. Check-in` : "Solo ítems con Check-in confirmado") : "Editable en la tabla inferior")}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">${advInfoProfile.total > 0 ? "Adelantos Pendientes" : "Histórico Ya Pagado"}</span>
@@ -34636,7 +35320,7 @@ function openWorkerProfileModal(techId) {
           ${isExt ? "Desglose de Trabajos Tercerizados y Repuestos (#Troquel) — Ajuste de Monto" : "Desglose de Proyectos (#Troquel), Tiempo Invertido y Ajuste Flexible de Comisión"}
         </div>
         <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-          ${isExt ? "Todo trabajo o repuesto asignado a este externo se suma de inmediato a su saldo por liquidar (sin control de tiempos). Puedes ajustar el monto ($) directamente en la tabla." : "Puedes editar directamente los <strong>minutos invertidos</strong> o el <strong>monto de comisión ($)</strong> de cualquier trabajo; el cambio se guarda automáticamente."}
+          ${isExt ? "Los trabajos y repuestos externos entran al saldo por liquidar únicamente cuando confirmas su <strong>Check-in (Recibido/Listo)</strong>. Puedes confirmar entregas o ajustar el monto ($) directamente aquí." : "Puedes editar directamente los <strong>minutos invertidos</strong> o el <strong>monto de comisión ($)</strong> de cualquier trabajo; el cambio se guarda automáticamente."}
         </p>
         <div class="data-table-wrapper">
           <table class="renacer-table">
@@ -35023,15 +35707,9 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
     return true;
   });
 
-  const porLiquidarSubs = isExt
-    ? subs.filter((s) => !s.comision_pagada)
-    : subs.filter((s) => s.estado_subtarea === "terminado" && !s.comision_pagada);
-  const enMesaSubs = isExt
-    ? []
-    : subs.filter((s) => s.estado_subtarea !== "terminado");
-  const completedInPeriodSubs = isExt
-    ? subsInPeriod
-    : subsInPeriod.filter((s) => s.estado_subtarea === "terminado");
+  const porLiquidarSubs = subs.filter((s) => s.estado_subtarea === "terminado" && !s.comision_pagada);
+  const enMesaSubs = subs.filter((s) => s.estado_subtarea !== "terminado");
+  const completedInPeriodSubs = subsInPeriod.filter((s) => s.estado_subtarea === "terminado");
 
   const activeList =
     mode === "por_liquidar"
@@ -35051,21 +35729,21 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
     mode === "por_liquidar"
       ? `Ficha de Trabajos Por Liquidar — ${tech.nombre}`
       : mode === "en_mesa"
-      ? `Ficha de Trabajos en Mesa — ${tech.nombre}`
+      ? (isExt ? `Pendientes de Entrega / Check-in — ${tech.nombre}` : `Ficha de Trabajos en Mesa — ${tech.nombre}`)
       : `Ficha de Trabajos Realizados — ${tech.nombre}`;
 
   const modalIcon =
     mode === "por_liquidar"
       ? "fa-hand-holding-dollar"
       : mode === "en_mesa"
-      ? "fa-hammer"
+      ? (isExt ? "fa-hourglass-half" : "fa-hammer")
       : "fa-list-check";
 
   const filterPeriodLabel =
     mode === "por_liquidar"
-      ? "Trabajos terminados pendientes de pago / liquidación"
+      ? (isExt ? "Trabajos y repuestos confirmados con Check-in pendientes por liquidar" : "Trabajos terminados pendientes de pago / liquidación")
       : mode === "en_mesa"
-      ? "Trabajos activos en mesa (pendientes, en proceso o pausados)"
+      ? (isExt ? "Trabajos y repuestos asignados pendientes de entrega / Check-in" : "Trabajos activos en mesa (pendientes, en proceso o pausados)")
       : (dateFilterFrom || dateFilterTo)
       ? `Periodo: ${dateFilterFrom || "Inicio"} al ${dateFilterTo || "Hoy"}`
       : "Histórico Completo";
@@ -35074,14 +35752,17 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
     mode === "por_liquidar"
       ? "No hay trabajos pendientes por liquidar para este perfil."
       : mode === "en_mesa"
-      ? "Este trabajador no tiene trabajos pendientes en mesa actualmente."
+      ? (isExt ? "Este aliado externo no tiene entregas pendientes de Check-in." : "Este trabajador no tiene trabajos pendientes en mesa actualmente.")
       : "No hay trabajos completados registrados en este periodo.";
 
   const renderStatusBadge = (s) => {
-    if (isExt || s.estado_subtarea === "terminado") {
+    if (s.estado_subtarea === "terminado") {
       return s.comision_pagada
         ? `<span class="state-badge state-badge--done" style="font-size:10.5px;"><i class="fas fa-check-double"></i> Liquidada</span>`
         : `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-clock"></i> Por Liquidar</span>`;
+    }
+    if (isExt) {
+      return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-hourglass-half"></i> Pendiente Check-in</span>`;
     }
     if (s.estado_subtarea === "empezado") {
       return `<span class="state-badge state-badge--exec" style="font-size:10.5px;"><i class="fas fa-wrench"></i> En Proceso</span>`;
@@ -35114,8 +35795,8 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
   });
   const groupedByTroquel = Array.from(groupedByTroquelMap.values());
 
-  const renderGroupStatusBadge = (items) => {
-    if (isExt || items.every((s) => s.estado_subtarea === "terminado")) {
+  const renderGroupStatusBadge = (items, ordenIdForCheckIn = "") => {
+    if (items.every((s) => s.estado_subtarea === "terminado")) {
       const allPaid = items.every((s) => Boolean(s.comision_pagada));
       const anyPaid = items.some((s) => Boolean(s.comision_pagada));
       if (allPaid) {
@@ -35125,6 +35806,15 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
         return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-clock"></i> Parcial</span>`;
       }
       return `<span class="state-badge state-badge--wait" style="font-size:10.5px;"><i class="fas fa-clock"></i> Por Liquidar</span>`;
+    }
+    if (isExt) {
+      const canConfirm = Boolean(ordenIdForCheckIn && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
+      return `
+        <div style="display:flex; flex-direction:column; align-items:flex-start; gap:4px;">
+          <span class="state-badge state-badge--wait" style="font-size:10px;"><i class="fas fa-hourglass-half"></i> Pendiente Check-in</span>
+          ${canConfirm ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${escapeHtml(ordenIdForCheckIn)}', '${escapeHtml(tech.id_usuario)}')"><i class="fas fa-check-circle"></i> Check-in</button>` : ""}
+        </div>
+      `;
     }
     if (items.some((s) => s.estado_subtarea === "empezado")) {
       return `<span class="state-badge state-badge--exec" style="font-size:10.5px;"><i class="fas fa-wrench"></i> En Proceso</span>`;
@@ -35140,7 +35830,7 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
         .map((g) => {
           const ord = g.ord;
           const motorInfo = ord && ord.datos_motor
-            ? `${ord.datos_motor.marca || ""} ${ord.datos_motor.modelo || ""} (${ord.datos_motor.tipo_pieza || "Pieza"})`.trim()
+            ? `${ord.datos_motor.marca || ""} ${ord.datos_motor.modelo || ""}`.trim()
             : "Motor N/A";
           const clientName = ord ? ord.nombre_cliente : "Cliente N/A";
           const firstOrderMedia = ord && ord.galeria_fotos_pieza && ord.galeria_fotos_pieza.length
@@ -35151,14 +35841,16 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
             : "";
 
           const groupCommission = g.items.reduce((acc, s) => acc + (Number(s.comision_base_tecnico) || 0), 0);
-          const allFinishedOrExt = isExt || g.items.every((s) => s.estado_subtarea === "terminado");
+          const allFinished = g.items.every((s) => s.estado_subtarea === "terminado");
           const firstTechId = g.items[0] ? g.items[0].tecnico_id : "";
-          const groupEffectiveMins = firstTechId
-            ? getWorkerTroquelElapsedMinutes(g.ordenId, firstTechId)
-            : g.items.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0);
-          const timeText = allFinishedOrExt
-            ? formatMinutes(groupEffectiveMins)
-            : `${formatMinutes(groupEffectiveMins)} (en curso)`;
+          const groupEffectiveMins = isExt
+            ? 0
+            : (firstTechId
+                ? getWorkerTroquelElapsedMinutes(g.ordenId, firstTechId)
+                : g.items.reduce((acc, s) => acc + (Number(s.minutos_acumulados) || 0), 0));
+          const timeText = isExt
+            ? (allFinished ? "Check-in ✓" : "Pendiente")
+            : (allFinished ? formatMinutes(groupEffectiveMins) : `${formatMinutes(groupEffectiveMins)} (en curso)`);
 
           const tasksListHtml = g.items
             .map((s) => `
@@ -35191,11 +35883,11 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
               <td style="font-family:'JetBrains Mono',monospace; font-weight:800; font-size:12px;">
                 <i class="fas fa-stopwatch" style="opacity:0.75;"></i> ${timeText}
               </td>
-              <td style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:13.5px; color:${allFinishedOrExt ? "#16a34a" : "#f59e0b"};">
+              <td style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:13.5px; color:${allFinished ? "#16a34a" : "#f59e0b"};">
                 $${groupCommission.toFixed(2)}
               </td>
               <td>
-                ${renderGroupStatusBadge(g.items)}
+                ${renderGroupStatusBadge(g.items, g.ordenId)}
               </td>
             </tr>
           `;
@@ -35208,13 +35900,11 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
       <button type="button" class="btn ${mode === "por_liquidar" ? "btn--success" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'por_liquidar')">
         <i class="fas fa-hand-holding-dollar"></i> Por Liquidar (${porLiquidarTroqueles})
       </button>
-      ${!isExt ? `
-        <button type="button" class="btn ${mode === "en_mesa" ? "btn--warning" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'en_mesa')">
-          <i class="fas fa-hammer"></i> En Mesa (${enMesaTroqueles})
-        </button>
-      ` : ""}
+      <button type="button" class="btn ${mode === "en_mesa" ? "btn--warning" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'en_mesa')">
+        <i class="fas ${isExt ? "fa-hourglass-half" : "fa-hammer"}"></i> ${isExt ? "Pendientes Check-in" : "En Mesa"} (${enMesaTroqueles})
+      </button>
       <button type="button" class="btn ${mode === "periodo" ? "btn--primary" : "btn--ghost"} btn--sm" onclick="openWorkerCompletedJobsModal('${tech.id_usuario}', 'periodo')">
-        <i class="fas fa-list-check"></i> ${isExt ? "Historial Completo" : "En Período"} (${periodTroqueles})
+        <i class="fas fa-list-check"></i> ${isExt ? "Historial Confirmado" : "En Período"} (${periodTroqueles})
       </button>
     </div>
   `;
@@ -35242,9 +35932,9 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
             <span style="font-size:11px; color:var(--text-muted); font-weight:700;">POR LIQUIDAR</span>
             <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:16px; color:#16a34a;">$${unpaidTotal.toFixed(2)}</div>
           </div>
-          ${!isExt && (inMesaTotal > 0 || mode === "en_mesa") ? `
+          ${(inMesaTotal > 0 || mode === "en_mesa") ? `
             <div>
-              <span style="font-size:11px; color:#f59e0b; font-weight:700;">EN MESA</span>
+              <span style="font-size:11px; color:#f59e0b; font-weight:700;">${isExt ? "PEND. CHECK-IN" : "EN MESA"}</span>
               <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:15px; color:#f59e0b;">$${inMesaTotal.toFixed(2)}</div>
             </div>
           ` : ""}
@@ -35747,7 +36437,8 @@ function renderTechnicianAttendanceMobileView(todayIso) {
   const weekStripHtml = weekDays
     .map((d) => {
       const rec = findBestAttendanceRecordForUserDay(currentUser, d.iso);
-      const code = rec ? getAttendanceSicsCode(rec) : "";
+      const isAutoWeekendFree = !rec && isIsoDateWeekend(d.iso);
+      const code = rec ? getAttendanceSicsCode(rec) : (isAutoWeekendFree ? "L" : "");
       if (code === "P") { wkActive++; wkPuntual++; }
       else if (code === "T") { wkActive++; wkTardFaltas++; }
       else if (code === "D") { wkActive++; }
@@ -35755,7 +36446,7 @@ function renderTechnicianAttendanceMobileView(todayIso) {
       const pillCls = code ? `worker-att-daypill--${code}` : "worker-att-daypill--empty";
       const timeHint = rec && isRealAttendanceEntryTime(rec.hora_entrada, rec.estado)
         ? cleanTimeHuman(rec.hora_entrada).replace(/\s*(AM|PM)/i, "$1").slice(0, 5)
-        : "";
+        : (isAutoWeekendFree ? "Libre" : "");
       return `
         <div class="worker-att-week-cell ${d.isToday ? "is-today" : ""}">
           <span class="worker-att-week-dow">${d.shortName}</span>
@@ -35966,6 +36657,8 @@ function renderAttendanceMonitorWidget(options = {}) {
 
   const activeWorkers = (db.usuarios || []).filter((u) => u.activo && u.rol === "tecnico");
 
+  const isTodayWeekend = isIsoDateWeekend(todayIso);
+
   // Tarjetas de Presencia Hoy
   const presenceCardsHtml = activeWorkers
     .map((w) => {
@@ -35974,6 +36667,7 @@ function renderAttendanceMonitorWidget(options = {}) {
       let dotIcon = "fa-circle";
       let badgeBg = "rgba(148, 163, 184, 0.15)";
       let badgeTxtClr = "#94a3b8";
+      let displayLabel = pres.label;
 
       if (pres.status === "en_taller") {
         borderClr = "#22c55e";
@@ -35990,6 +36684,9 @@ function renderAttendanceMonitorWidget(options = {}) {
         badgeBg = "rgba(100, 116, 139, 0.15)";
         badgeTxtClr = "#cbd5e1";
         dotIcon = "fa-flag-checkered";
+      } else if (isTodayWeekend) {
+        dotIcon = "fa-umbrella-beach";
+        displayLabel = "Libre (Fin de semana)";
       }
 
       return `
@@ -36000,7 +36697,7 @@ function renderAttendanceMonitorWidget(options = {}) {
               <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(w.rol_label || w.rol)}</div>
             </div>
             <span style="font-size:11px; font-weight:800; background:${badgeBg}; color:${badgeTxtClr}; padding:3px 8px; border-radius:6px; display:inline-flex; align-items:center; gap:4px;">
-              <i class="fas ${dotIcon}"></i> ${pres.label}
+              <i class="fas ${dotIcon}"></i> ${displayLabel}
             </span>
           </div>
           <div style="font-size:11px; color:var(--text-muted); border-top:1px solid var(--border-subtle); padding-top:6px; display:flex; justify-content:space-between; align-items:center;">
@@ -36132,7 +36829,7 @@ function renderAttendanceMonitorWidget(options = {}) {
   const now = new Date();
   const isPastGraceLimit = now.getHours() > 9 || (now.getHours() === 9 && now.getMinutes() >= 15);
   let lateAlertBannerHtml = "";
-  if (isPastGraceLimit && !isTechnician) {
+  if (isPastGraceLimit && !isTechnician && !isTodayWeekend) {
     const unCheckedTechnicians = (db.usuarios || [])
       .filter((u) => u.activo && u.rol === "tecnico")
       .filter((t) => !(db.asistencias || []).some((a) => a.fecha === todayIso && a.usuario_id === t.id_usuario));
@@ -36261,7 +36958,8 @@ function getSicsWeekDays(weekOffset = 0) {
       iso,
       shortName: dayNames[i],
       dayNum: String(d.getDate()).padStart(2, "0") + "/" + String(d.getMonth() + 1).padStart(2, "0"),
-      isToday: iso === getLocalIsoDate()
+      isToday: iso === getLocalIsoDate(),
+      isWeekend: i >= 5
     });
   }
   return days;
@@ -36302,16 +37000,30 @@ function renderSicsWeeklyAttendanceMatrix() {
     L: { label: "L", title: "Libre / Descanso", cls: "sics-cell--L" }
   };
 
-  let totP = 0, totT = 0, totF = 0, totJ = 0, totD = 0;
+  let totP = 0, totT = 0, totF = 0, totJ = 0, totD = 0, totL = 0;
 
   const rowsHtml = staff.length
     ? staff.map((u) => {
         let uP = 0, uT = 0, uF = 0, uJ = 0, uD = 0;
         const cellsHtml = days.map((d) => {
           const rec = findBestAttendanceRecordForUserDay(u, d.iso);
+          const cellBgStyle = d.isToday
+            ? "background:rgba(245,223,0,0.06);"
+            : (d.isWeekend ? "background:rgba(148,163,184,0.04);" : "");
           if (!rec) {
+            if (d.isWeekend || isIsoDateWeekend(d.iso)) {
+              totL++;
+              return `
+                <td style="${cellBgStyle}">
+                  <button type="button" class="sics-cell-btn sics-cell--L sics-cell--L-auto" onclick="openWeeklyAttendanceCellModal('${u.id_usuario}', '${d.iso}')" title="Libre / Descanso (automático fin de semana) · Clic para codificar si ${escapeHtml(u.nombre)} asistió el ${d.shortName} ${d.dayNum}">
+                    <span>L</span>
+                    <small>Libre</small>
+                  </button>
+                </td>
+              `;
+            }
             return `
-              <td style="${d.isToday ? "background:rgba(245,223,0,0.06);" : ""}">
+              <td style="${cellBgStyle}">
                 <button type="button" class="sics-cell-btn" onclick="openWeeklyAttendanceCellModal('${u.id_usuario}', '${d.iso}')" title="Clic para marcar asistencia de ${escapeHtml(u.nombre)} el ${d.shortName} ${d.dayNum}">
                   <span style="opacity:0.45;">—</span>
                 </button>
@@ -36325,13 +37037,14 @@ function renderSicsWeeklyAttendanceMatrix() {
           else if (code === "F") { uF++; totF++; }
           else if (code === "J") { uJ++; totJ++; }
           else if (code === "D") { uD++; totD++; }
+          else if (code === "L") { totL++; }
           const subTxt = code === "P" || code === "T"
             ? formatAttendanceSicsSubtext(rec, meta.title)
             : (rec.motivo_ausencia ? String(rec.motivo_ausencia).slice(0, 9) : meta.title.slice(0, 9));
           const methodTag = String(rec.metodo_registro || rec.metodo || "").trim();
 
           return `
-            <td style="${d.isToday ? "background:rgba(245,223,0,0.06);" : ""}">
+            <td style="${cellBgStyle}">
               <button type="button" class="sics-cell-btn ${meta.cls}" onclick="openWeeklyAttendanceCellModal('${u.id_usuario}', '${d.iso}')" title="${escapeHtml(meta.title)}${methodTag ? ` · ${escapeHtml(methodTag)}` : ""} · ${escapeHtml(rec.motivo_ausencia || rec.observacion || "")}">
                 <span>${meta.label}</span>
                 <small>${escapeHtml(subTxt)}</small>
@@ -36367,7 +37080,7 @@ function renderSicsWeeklyAttendanceMatrix() {
           </span>
           <h2 style="font-size:20px; font-weight:900; margin-top:2px;">Control Semanal de Puntualidad, Tardanzas e Inasistencias</h2>
           <p style="font-size:12px; color:var(--text-muted); margin-top:2px;">
-            Toca cualquier casilla de día para registrar o corregir estatus (<strong>P</strong> Puntual, <strong>T</strong> Tardanza, <strong>F</strong> Falta, <strong>J</strong> Permiso, <strong>D</strong> Diligencia, <strong>L</strong> Libre). Se sincroniza con el Kiosco QR y el Informe de Nómina.
+            Toca cualquier casilla de día para registrar o corregir estatus (<strong>P</strong> Puntual, <strong>T</strong> Tardanza, <strong>F</strong> Falta, <strong>J</strong> Permiso, <strong>D</strong> Diligencia, <strong>L</strong> Libre). Los <strong>sábados y domingos</strong> aparecen automáticamente como <strong>L (Libre)</strong>; si alguien asiste, toca su casilla para codificarlo.
           </p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -36428,7 +37141,7 @@ function renderSicsWeeklyAttendanceMatrix() {
         <span class="sics-cell-btn sics-cell--F" style="min-width:auto; padding:3px 9px; cursor:default;">F · Falta / Inasistencia (${totF})</span>
         <span class="sics-cell-btn sics-cell--J" style="min-width:auto; padding:3px 9px; cursor:default;">J · Permiso Justificado (${totJ})</span>
         <span class="sics-cell-btn sics-cell--D" style="min-width:auto; padding:3px 9px; cursor:default;">D · Diligencia / Act. Especial (${totD})</span>
-        <span class="sics-cell-btn sics-cell--L" style="min-width:auto; padding:3px 9px; cursor:default;">L · Libre / Descanso</span>
+        <span class="sics-cell-btn sics-cell--L" style="min-width:auto; padding:3px 9px; cursor:default;">L · Libre / Descanso (${totL})</span>
       </div>
     </div>
 
@@ -36438,7 +37151,7 @@ function renderSicsWeeklyAttendanceMatrix() {
           <tr>
             <th>Trabajador / Área</th>
             ${days.map((d) => `
-              <th style="${d.isToday ? "background:rgba(245,223,0,0.18); color:var(--gold-readable);" : ""}">
+              <th style="${d.isToday ? "background:rgba(245,223,0,0.18); color:var(--gold-readable);" : (d.isWeekend ? "background:rgba(148,163,184,0.12);" : "")}">
                 <div>${d.shortName}</div>
                 <div style="font-size:10px; opacity:0.8;">${d.dayNum}</div>
               </th>
@@ -36531,6 +37244,7 @@ function openWeeklyAttendanceCellModal(userId, dateIso) {
   const u = (db.usuarios || []).find((x) => x.id_usuario === userId);
   if (!u) return;
   const existing = findBestAttendanceRecordForUserDay(u, dateIso);
+  const isWeekendDay = isIsoDateWeekend(dateIso);
   const curCode = existing ? getAttendanceSicsCode(existing) : "P";
   const curInRaw = existing ? existing.hora_entrada : "";
   const curIn = isRealAttendanceEntryTime(curInRaw, existing && existing.estado) ? formatAttendanceTime12h(curInRaw) : "09:00 AM";
@@ -36540,11 +37254,21 @@ function openWeeklyAttendanceCellModal(userId, dateIso) {
   const curOut24 = curOut ? parseAttendanceTimeTo24h(curOut) : "";
   const curReason = existing ? (existing.motivo_ausencia || existing.observacion || "") : "";
 
+  const weekendAutoHintHtml = (!existing && isWeekendDay)
+    ? `
+      <div style="background:rgba(100,116,139,0.14); border:1px solid rgba(148,163,184,0.45); border-radius:10px; padding:9px 12px; font-size:12px; color:var(--text-main); line-height:1.4;">
+        <i class="fas fa-umbrella-beach" style="color:var(--renacer-gold); margin-right:5px;"></i>
+        <strong>Fin de semana (Libre automático):</strong> Por defecto este día figura como <strong>L (Libre)</strong>. Si <strong>${escapeHtml(u.nombre)}</strong> vino a trabajar, selecciona <strong>P</strong>, <strong>T</strong> o <strong>D</strong>, ajusta la hora y pulsa <em>Guardar Asistencia</em>.
+      </div>
+    `
+    : "";
+
   openModal({
     title: `Asistencia — ${u.nombre} (${formatDateHuman(dateIso, false)})`,
     icon: "fa-calendar-check",
     body: `
       <div style="display:flex; flex-direction:column; gap:12px;">
+        ${weekendAutoHintHtml}
         <div class="form-field">
           <label>Estatus del Día (Código SICS) *</label>
           <select id="sics-cell-code" style="font-weight:800;">
@@ -36607,7 +37331,7 @@ function openWeeklyAttendanceCellModal(userId, dateIso) {
       </div>
     `,
     footer: `
-      ${existing ? `<button type="button" class="btn btn--danger" onclick="clearWeeklyAttendanceCell('${u.id_usuario}', '${dateIso}')"><i class="fas fa-trash"></i> Borrar Marca</button>` : ""}
+      ${existing ? `<button type="button" class="btn btn--danger" onclick="clearWeeklyAttendanceCell('${u.id_usuario}', '${dateIso}')"><i class="fas fa-${isWeekendDay ? "umbrella-beach" : "trash"}"></i> ${isWeekendDay ? "Volver a Libre" : "Borrar Marca"}</button>` : ""}
       <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
       <button type="button" class="btn btn--gold" onclick="saveWeeklyAttendanceCell('${u.id_usuario}', '${dateIso}')">
         <i class="fas fa-save"></i> Guardar Asistencia
@@ -36687,7 +37411,7 @@ function clearWeeklyAttendanceCell(userId, dateIso) {
   saveDatabase(`Marca de asistencia eliminada (${dateIso})`);
   closeModal();
   renderApp();
-  showToast("Marca de asistencia limpiada.");
+  showToast(isIsoDateWeekend(dateIso) ? "Marca limpiada · El fin de semana vuelve a Libre (L)." : "Marca de asistencia limpiada.");
 }
 
 function renderAttendanceScreen() {
@@ -39705,7 +40429,7 @@ function openClientHistoryModal(clientId) {
           (o) => `
           <tr>
             <td><strong>TROQUEL #${o.codigo_troquel}</strong></td>
-            <td>${o.datos_motor.tipo_pieza} · ${o.datos_motor.marca} ${o.datos_motor.modelo}</td>
+            <td>${escapeHtml(o.datos_motor.marca || "")} ${escapeHtml(o.datos_motor.modelo || "")}</td>
             <td>${formatDateHuman(o.fecha_ingreso, false)}</td>
             <td style="font-family:'JetBrains Mono',monospace; font-weight:800;">$${Number(o.monto_total).toFixed(2)}</td>
             <td style="font-family:'JetBrains Mono',monospace; font-weight:800; color:#16a34a;">$${Number(o.monto_abonado).toFixed(2)}</td>
@@ -40561,7 +41285,6 @@ function openEditCompleteOrderModal(orderId) {
           <div class="form-section-title">
             <i class="fas fa-car-side"></i> 2. Datos del Vehículo / Motor
           </div>
-          <input type="hidden" id="edit-ord-pieza" value="${order.datos_motor.tipo_pieza || 'Cámara / Culata'}" />
           <input type="hidden" id="edit-ord-serial" value="${order.datos_motor.serial || 'S/N'}" />
           <div class="form-grid-2">
             <div class="form-field">
@@ -41074,7 +41797,7 @@ function saveEditedCompleteOrder(orderId) {
   const cliAddr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-address")) || "").trim();
   const cliType = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-cli-type")) || "particular";
 
-  const pieza = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-pieza")) || order.datos_motor.tipo_pieza;
+  const pieza = "";
   const marca = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-marca")) || "").trim();
   const modelo = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-modelo")) || "").trim();
   const serial = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-ord-serial")) || "").trim();
@@ -42514,10 +43237,9 @@ function buildOrderPrintableBodySection(order, pdfMode) {
           <div><strong>Tipo de Cliente:</strong> ${escapeHtml(order.tipo_cliente || "Particular")}</div>
         </div>
         <div class="info-card">
-          <h4>Datos Técnicos de la Pieza / Motor</h4>
-          <div><strong>Pieza:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.tipo_pieza : undefined))(order.datos_motor) || "Cámara")}</div>
+          <h4>Datos Técnicos del Motor / Vehículo</h4>
           <div><strong>Vehículo / Marca:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.marca : undefined))(order.datos_motor) || "")} ${escapeHtml(((_o1) => (_o1 != null ? _o1.modelo : undefined))(order.datos_motor) || "")}</div>
-          <div><strong>Serial Fundición:</strong> ${escapeHtml(((_o1) => (_o1 != null ? _o1.serial : undefined))(order.datos_motor) || "S/N")}</div>
+          ${((_o1) => (_o1 != null ? _o1.serial : undefined))(order.datos_motor) && String(order.datos_motor.serial).trim() !== "S/N" ? `<div><strong>Serial Fundición:</strong> ${escapeHtml(order.datos_motor.serial)}</div>` : ""}
         </div>
       </div>
 
@@ -44634,7 +45356,7 @@ function buildExecutiveReportsModel() {
       const refDate = s.fecha_terminado || s.fecha_fin || (ord ? ord.fecha_ingreso : "");
       return isDateInReportRange(refDate);
     });
-    const doneInPeriod = subsInPeriod.filter((s) => isExt || s.estado_subtarea === "terminado");
+    const doneInPeriod = subsInPeriod.filter((s) => s.estado_subtarea === "terminado");
     const devengadoSubs = doneInPeriod.reduce((a, s) => a + (Number(s.comision_base_tecnico) || 0), 0);
     const minutosPeriodo = isExt ? 0 : subsInPeriod.reduce((a, s) => a + (Number(s.minutos_acumulados) || 0), 0);
     const uniqueOrdersCount = new Set(doneInPeriod.map((s) => s.orden_id)).size;
@@ -44658,7 +45380,7 @@ function buildExecutiveReportsModel() {
     });
     const adelantosPeriodo = advsPeriod.reduce((a, m) => a + (Number(m.monto) || 0), 0);
 
-    const unpaidAll = userSubs.filter((s) => (isExt || s.estado_subtarea === "terminado") && !s.comision_pagada);
+    const unpaidAll = userSubs.filter((s) => s.estado_subtarea === "terminado" && !s.comision_pagada);
     const brutoPendiente = unpaidAll.reduce((a, s) => a + (Number(s.comision_base_tecnico) || 0), 0) + (isPartner && isPartnerPayrollActive(u) ? getUserWeeklySalary(u) : 0);
     const advPendiente = getPendingUserAdvancesForIds(scopeIds).total;
     const netoPendiente = Math.max(0, brutoPendiente - advPendiente);
