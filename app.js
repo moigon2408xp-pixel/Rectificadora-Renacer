@@ -471,7 +471,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.19.v55.2";
+const CURRENT_APP_VERSION = "2026.12.21.v55.3";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -7738,7 +7738,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.2 · Motor listo";
+      st.textContent = "v55.3 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -17429,36 +17429,36 @@ function renderOrderCardTelegramStyle(order) {
           const firstPhotoItem = t.items.find((it) => it.foto_terminado_url);
 
           if (totalItems > 0 && doneCount === totalItems) {
-            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Entrega / servicio externo confirmado con Check-in"><i class="fas fa-check-circle"></i> Recibido / Listo</span>`;
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Trabajo / entrega externa terminada"><i class="fas fa-check-circle"></i> Listo</span>`;
             extCostLabel = "Costo Tercero";
             extCostColor = "#16a34a";
           } else if (doneCount > 0) {
-            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Entrega parcial de aliado externo (${doneCount} de ${totalItems})"><i class="fas fa-clock"></i> ${doneCount}/${totalItems} Recibido</span>`;
-            extCostLabel = "Parcial Check-in";
-            extCostColor = "#38bdf8";
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Entrega parcial en proceso (${doneCount} de ${totalItems} listo)"><i class="fas fa-play-circle"></i> En proceso (${doneCount}/${totalItems})</span>`;
+            extCostLabel = "En proceso";
+            extCostColor = "#0284c7";
           } else {
-            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--pend" title="Pendiente entrega / check-in del aliado externo (no entra a liquidación ni salta a Calidad hasta confirmar)"><i class="fas fa-hourglass-half"></i> Pendiente entrega</span>`;
-            extCostLabel = "Pend. Check-in";
-            extCostColor = "#f59e0b";
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Trabajo / entrega externa en proceso · Pulsa Terminar cuando esté listo"><i class="fas fa-play-circle"></i> En proceso</span>`;
+            extCostLabel = "En proceso";
+            extCostColor = "#0284c7";
           }
 
           if (firstPhotoItem) {
             const safePhotoUrl = escapeHtml(firstPhotoItem.foto_terminado_url).replace(/'/g, "\\'");
-            const safePhotoTitle = escapeHtml(`Check-in Externo · ${t.nombre} · Troquel #${order.codigo_troquel}`).replace(/'/g, "\\'");
-            statusPillHtml += ` <button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px; font-weight:800;" onclick="openPhotoLightbox('${safePhotoUrl}', '${safePhotoTitle}')" title="Ver foto adjunta del Check-in"><i class="fas fa-camera"></i></button>`;
+            const safePhotoTitle = escapeHtml(`Evidencia Externa · ${t.nombre} · Troquel #${order.codigo_troquel}`).replace(/'/g, "\\'");
+            statusPillHtml += ` <button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px; font-weight:800;" onclick="openPhotoLightbox('${safePhotoUrl}', '${safePhotoTitle}')" title="Ver foto adjunta"><i class="fas fa-camera"></i></button>`;
           }
 
           if (canManage && order.estado_actual !== "anulado") {
             if (pendingExtCount > 0) {
               extActionBtnHtml = `
-                <button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(t.id)}')" title="Confirmar que ${escapeHtml(t.nombre)} ya terminó o entregó (foto opcional)">
-                  <i class="fas fa-check-circle"></i> Check-in
+                <button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(t.id)}')" title="Marcar como terminado cuando ${escapeHtml(t.nombre)} entregue (foto opcional)">
+                  <i class="fas fa-flag-checkered"></i> Terminar
                 </button>
               `;
             } else if (hasUnpaidDone && !isArchivedOrLocked) {
               extActionBtnHtml = `
-                <button type="button" class="btn-ext-checkin-edit" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(t.id)}')" title="Ver detalle, agregar foto opcional o revertir Check-in de ${escapeHtml(t.nombre)}">
-                  <i class="fas fa-clipboard-check"></i> Check-in
+                <button type="button" class="btn-ext-checkin-edit" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(t.id)}')" title="Ver detalle, agregar foto opcional o devolver a En proceso">
+                  <i class="fas fa-sliders"></i> Detalle
                 </button>
               `;
             }
@@ -17468,8 +17468,8 @@ function renderOrderCardTelegramStyle(order) {
             .map((it) => {
               const isDoneItem = it.estado === "terminado";
               const stateIcon = isDoneItem
-                ? `<i class="fas fa-check" style="color:#22c55e; font-size:9.5px;" title="Confirmado con Check-in"></i>`
-                : `<i class="fas fa-clock" style="color:#f59e0b; font-size:9.5px;" title="Pendiente de entrega / Check-in"></i>`;
+                ? `<i class="fas fa-check" style="color:#22c55e; font-size:9.5px;" title="Listo"></i>`
+                : `<i class="fas fa-clock" style="color:#38bdf8; font-size:9.5px;" title="En proceso"></i>`;
               if (it.es_repuesto_externo) {
                 return `<span class="assignee-task-chip is-spare ${isDoneItem ? "is-done" : "is-ext-pending"}">${stateIcon} <i class="fas fa-box-open" style="color:#38bdf8;"></i> Repuesto: ${escapeHtml(it.label)}</span>`;
               }
@@ -18420,9 +18420,9 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
 
   const pendingListHtml = pendingExtSubs.length
     ? `
-      <div class="form-section-box" style="margin-bottom:12px; border-color:rgba(34,197,94,0.45); background:rgba(34,197,94,0.05);">
-        <div class="form-section-title" style="color:#16a34a; margin-bottom:8px;">
-          <i class="fas fa-clipboard-check"></i> Pendientes de Recibir / Confirmar (${pendingExtSubs.length})
+      <div class="form-section-box" style="margin-bottom:12px; border-color:rgba(245,158,11,0.5); background:rgba(245,158,11,0.06);">
+        <div class="form-section-title" style="color:#d97706; margin-bottom:8px;">
+          <i class="fas fa-play-circle" style="color:#0284c7;"></i> Trabajos / Repuestos En Proceso (${pendingExtSubs.length})
         </div>
         <div style="display:flex; flex-direction:column; gap:7px;">
           ${pendingExtSubs
@@ -18434,7 +18434,7 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
               return `
                 <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; border-radius:10px; background:var(--bg-card); border:1.5px solid var(--border-subtle); cursor:pointer;">
                   <span style="display:flex; align-items:center; gap:9px; flex:1; min-width:0;">
-                    <input type="checkbox" class="ext-checkin-sub-cb" value="${escapeHtml(s.id_subtarea)}" ${checkedAttr} style="width:18px; height:18px; accent-color:#16a34a; flex-shrink:0;" />
+                    <input type="checkbox" class="ext-checkin-sub-cb" value="${escapeHtml(s.id_subtarea)}" ${checkedAttr} style="width:18px; height:18px; accent-color:#d97706; flex-shrink:0;" />
                     <span style="display:flex; flex-direction:column; gap:2px; min-width:0;">
                       <strong style="font-size:13px; color:var(--text-main);">${escapeHtml(formatSubtaskDisplayLabel(s))}</strong>
                       <span>${typeBadge}</span>
@@ -18449,7 +18449,7 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
             .join("")}
         </div>
         <div style="font-size:11px; color:var(--text-muted); margin-top:7px;">
-          <i class="fas fa-info-circle" style="color:#38bdf8;"></i> Al confirmar Check-in, los ítems marcados pasan a <strong>Recibido / Listo</strong> y quedan habilitados en el saldo por liquidar de <strong>${escapeHtml(extName)}</strong>. Si toda la orden queda completa, pasará automáticamente a <strong>5. Control de Calidad</strong>.
+          <i class="fas fa-info-circle" style="color:#38bdf8;"></i> Al pulsar <strong>Terminar</strong>, los ítems marcados cambiarán a <strong>Listo</strong> y quedarán habilitados en el saldo por liquidar de <strong>${escapeHtml(extName)}</strong>. Si toda la orden queda completa, pasará automáticamente a <strong>5. Control de Calidad</strong>.
         </div>
       </div>
     `
@@ -18457,9 +18457,9 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
 
   const doneListHtml = doneExtSubs.length
     ? `
-      <div class="form-section-box" style="margin-bottom:12px; border-color:rgba(56,189,248,0.35);">
-        <div class="form-section-title" style="color:#38bdf8; margin-bottom:8px;">
-          <i class="fas fa-check-double"></i> Ya Confirmados con Check-in (${doneExtSubs.length})
+      <div class="form-section-box" style="margin-bottom:12px; border-color:rgba(34,197,94,0.35);">
+        <div class="form-section-title" style="color:#16a34a; margin-bottom:8px;">
+          <i class="fas fa-check-circle"></i> Ya Marcados como Listo (${doneExtSubs.length})
         </div>
         <div style="display:flex; flex-direction:column; gap:7px;">
           ${doneExtSubs
@@ -18467,7 +18467,7 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
               const photoUrl = String(s.foto_terminado_url || s.foto_evidencia_terminado || "");
               const safePhoto = escapeHtml(photoUrl).replace(/'/g, "\\'");
               const metaLine = [
-                s.fecha_terminado ? `Recibido: ${formatDateHuman(s.fecha_terminado, false)}` : "",
+                s.fecha_terminado ? `Terminado: ${formatDateHuman(s.fecha_terminado, false)}` : "",
                 s.checkin_externo_por ? `por ${s.checkin_externo_por}` : "",
                 s.checkin_externo_nota ? `· "${s.checkin_externo_nota}"` : ""
               ].filter(Boolean).join(" ");
@@ -18479,15 +18479,15 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
                       <span style="font-family:'JetBrains Mono',monospace; color:#16a34a; margin-left:4px;">$${Number(s.comision_base_tecnico || 0).toFixed(2)}</span>
                     </div>
                     <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
-                      ${escapeHtml(metaLine || "Confirmado y habilitado para liquidación")}
+                      ${escapeHtml(metaLine || "Terminado y habilitado para liquidación")}
                     </div>
                   </div>
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                    ${photoUrl ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#38bdf8;" onclick="openPhotoLightbox('${safePhoto}', 'Check-in ${escapeHtml(extName).replace(/'/g, "\\'")}')"><i class="fas fa-camera"></i> Ver Foto</button>` : ""}
+                    ${photoUrl ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#38bdf8;" onclick="openPhotoLightbox('${safePhoto}', '${escapeHtml(extName).replace(/'/g, "\\'")}')"><i class="fas fa-camera"></i> Ver Foto</button>` : ""}
                     ${s.comision_pagada
                       ? `<span class="state-badge state-badge--done" style="font-size:10px;"><i class="fas fa-lock"></i> Liquidado</span>`
-                      : `<button type="button" class="btn btn--ghost btn--xs" style="color:#f59e0b; border-color:rgba(245,158,11,0.45);" onclick="revertExternalSubtaskCheckIn('${escapeHtml(s.id_subtarea)}', '${escapeHtml(order.id_orden)}')" title="Devolver este ítem a Pendiente entrega (lo retira de Por Liquidar)">
-                           <i class="fas fa-rotate-left"></i> Revertir a Pendiente
+                      : `<button type="button" class="btn btn--ghost btn--xs" style="color:#0284c7; border-color:rgba(56,189,248,0.45);" onclick="revertExternalSubtaskCheckIn('${escapeHtml(s.id_subtarea)}', '${escapeHtml(order.id_orden)}')" title="Devolver este ítem a En proceso (lo retira de Por Liquidar)">
+                           <i class="fas fa-rotate-left"></i> Volver a En proceso
                          </button>`}
                   </div>
                 </div>
@@ -18527,8 +18527,8 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
     : "";
 
   openModal({
-    title: `Check-in Aliado Externo — ${extName} (Troquel #${order.codigo_troquel})`,
-    icon: "fa-clipboard-check",
+    title: `Terminar Trabajo Externo — ${extName} (Troquel #${order.codigo_troquel})`,
+    icon: "fa-flag-checkered",
     body: `
       <div style="background:rgba(56,189,248,0.09); border:1.5px solid rgba(56,189,248,0.4); border-radius:12px; padding:11px 14px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
         <div>
@@ -18539,8 +18539,8 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
             Troquel <strong>#${escapeHtml(order.codigo_troquel)}</strong> · ${formatVehicleModelFirstHtml(order.datos_motor, "inline")} · Cliente: <strong>${escapeHtml(order.nombre_cliente || "")}</strong>
           </div>
         </div>
-        <span class="state-badge ${pendingExtSubs.length ? "state-badge--wait" : "state-badge--done"}">
-          ${pendingExtSubs.length ? `${pendingExtSubs.length} pendiente(s)` : "Todo recibido"}
+        <span class="state-badge ${pendingExtSubs.length ? "state-badge--exec" : "state-badge--done"}">
+          ${pendingExtSubs.length ? `${pendingExtSubs.length} en proceso` : "Listo"}
         </span>
       </div>
 
@@ -18551,8 +18551,8 @@ function openExternalCheckInModal(orderId, extTechId, opts = {}) {
     footer: pendingExtSubs.length
       ? `
         <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
-        <button type="button" id="btn-confirm-ext-checkin" class="btn btn--success btn--lg" onclick="confirmExternalSubtaskCheckIn('${escapeHtml(order.id_orden)}', '${escapeHtml(extTechId)}')">
-          <i class="fas fa-check-circle"></i> Confirmar Check-in / Listo
+        <button type="button" id="btn-confirm-ext-checkin" class="btn btn--gold btn--lg" onclick="confirmExternalSubtaskCheckIn('${escapeHtml(order.id_orden)}', '${escapeHtml(extTechId)}')">
+          <i class="fas fa-flag-checkered"></i> Terminar y Marcar Listo
         </button>
       `
       : `<button type="button" class="btn btn--primary" onclick="closeModal()">Cerrar</button>`
@@ -20513,18 +20513,18 @@ function quickViewOrderDetails(orderId) {
                     ${escapeHtml(formatSubtaskDisplayLabel(s))}
                   </strong>
                   <div style="font-size:11px; color:var(--text-muted);">
-                    <i class="fas fa-user-circle"></i> ${escapeHtml(s.nombre_tecnico || "Sin asignar")}${isExtSub ? (isDoneSub ? (s.checkin_externo_por ? ` · Check-in por ${escapeHtml(s.checkin_externo_por)}` : " · Recibido") : " · Pendiente de entrega") : ` · ⏱️ ${formatMinutes(getSubtaskEffectiveElapsedMinutes(s, order))}${!isDoneSub && s.tecnico_id ? " (desde asignación)" : ""}`}
+                    <i class="fas fa-user-circle"></i> ${escapeHtml(s.nombre_tecnico || "Sin asignar")}${isExtSub ? (isDoneSub ? (s.checkin_externo_por ? ` · Listo (${escapeHtml(s.checkin_externo_por)})` : " · Listo") : " · En proceso") : ` · ⏱️ ${formatMinutes(getSubtaskEffectiveElapsedMinutes(s, order))}${!isDoneSub && s.tecnico_id ? " (desde asignación)" : ""}`}
                   </div>
                 </div>
                 <div style="text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
                   <div style="display:flex; align-items:center; gap:6px;">
-                    <span style="font-size:11px; font-weight:800; ${isDoneSub ? 'color:#22c55e;' : 'color:#f59e0b;'}">
-                      ${isDoneSub ? (isExtSub ? 'Recibido / Listo' : 'Listo') : (isExtSub ? 'Pendiente entrega' : 'En Proceso')}
+                    <span style="font-size:11px; font-weight:800; ${isDoneSub ? 'color:#22c55e;' : 'color:#38bdf8;'}">
+                      ${isDoneSub ? 'Listo' : 'En proceso'}
                     </span>
                     ${subPhoto ? `<button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px;" onclick="openPhotoLightbox('${escapeHtml(subPhoto).replace(/'/g, "\\'")}', '${escapeHtml(s.descripcion_servicio || "Evidencia").replace(/'/g, "\\'")}')" title="Ver foto"><i class="fas fa-camera"></i></button>` : ""}
-                    ${canCheckInQuick ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(s.tecnico_id)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}' })"><i class="fas fa-check-circle"></i> Check-in</button>` : ""}
+                    ${canCheckInQuick ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(s.tecnico_id)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}' })"><i class="fas fa-flag-checkered"></i> Terminar</button>` : ""}
                   </div>
-                  ${(currentUser && (currentUser.rol === 'admin' || currentUser.rol === 'jefe_taller')) ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:${isExtSub && !isDoneSub ? '#f59e0b' : '#16a34a'};">${isExtSub ? 'Costo' : 'Destajo'}: $${Number(s.comision_base_tecnico || 0).toFixed(2)}</div>` : ''}
+                  ${(currentUser && (currentUser.rol === 'admin' || currentUser.rol === 'jefe_taller')) ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:${isExtSub && !isDoneSub ? '#0284c7' : '#16a34a'};">${isExtSub ? 'Costo' : 'Destajo'}: $${Number(s.comision_base_tecnico || 0).toFixed(2)}</div>` : ''}
                 </div>
               </div>
             `; }).join("")
@@ -23825,15 +23825,15 @@ function renderAssignmentModalRows(orderId) {
   const stateBadgeLabel = (s) => {
     if (s.es_repuesto_externo) {
       if (s.estado_subtarea === "terminado") {
-        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Repuesto Externo · Recibido / Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
+        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Repuesto Externo · Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
       }
-      return `<span class="ext-direct-pill ext-direct-pill--pending"><i class="fas fa-hourglass-half"></i> Repuesto Externo · Pendiente Check-in</span>`;
+      return `<span class="ext-direct-pill ext-direct-pill--exec"><i class="fas fa-play-circle"></i> Repuesto Externo · En proceso</span>`;
     }
     if (isSubtaskExternal(s)) {
       if (s.estado_subtarea === "terminado") {
-        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Externo · Recibido / Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
+        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Externo · Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
       }
-      return `<span class="ext-direct-pill ext-direct-pill--pending"><i class="fas fa-hourglass-half"></i> Externo · Pendiente Check-in</span>`;
+      return `<span class="ext-direct-pill ext-direct-pill--exec"><i class="fas fa-play-circle"></i> Externo · En proceso</span>`;
     }
     const st = s.estado_subtarea;
     if (st === "terminado") return `<span class="state-badge state-badge--done"><i class="fas fa-check-circle"></i> Terminado</span>`;
@@ -23919,11 +23919,11 @@ function renderAssignmentModalRows(orderId) {
               s.estado_subtarea === "terminado"
                 ? (s.comision_pagada
                     ? `<span class="state-badge state-badge--done" style="padding:3px 6px; font-size:9.5px;" title="Ítem ya liquidado"><i class="fas fa-lock"></i> Pagado</span>`
-                    : `<button type="button" class="btn btn--ghost btn--xs" style="padding:4px 7px; font-size:10px; font-weight:800; color:#f59e0b; border-color:rgba(245,158,11,0.5);" onclick="toggleExternalDraftCheckIn('${s.id_subtarea}', '${targetOrderId}')" title="Marcar nuevamente como Pendiente entrega">
-                         <i class="fas fa-rotate-left"></i> Pend.
+                    : `<button type="button" class="btn btn--ghost btn--xs" style="padding:4px 7px; font-size:10px; font-weight:800; color:#0284c7; border-color:rgba(56,189,248,0.5);" onclick="toggleExternalDraftCheckIn('${s.id_subtarea}', '${targetOrderId}')" title="Volver a En proceso">
+                         <i class="fas fa-rotate-left"></i> En proc.
                        </button>`)
-                : `<button type="button" class="btn btn--success btn--xs" style="padding:4px 8px; font-size:10px; font-weight:900;" onclick="toggleExternalDraftCheckIn('${s.id_subtarea}', '${targetOrderId}')" title="Check-in: confirmar que este aliado ya entregó o terminó">
-                     <i class="fas fa-check"></i> Listo
+                : `<button type="button" class="btn btn--gold btn--xs" style="padding:4px 8px; font-size:10px; font-weight:900;" onclick="toggleExternalDraftCheckIn('${s.id_subtarea}', '${targetOrderId}')" title="Marcar este ítem externo como Terminado (Listo)">
+                     <i class="fas fa-flag-checkered"></i> Terminar
                    </button>`
             ) : ""}
             ${s.tecnico_id ? `
@@ -33940,8 +33940,8 @@ function renderCommissionsAndStaffScreen() {
                 <i class="fas fa-hand-holding-dollar"></i> ${detailSummaryText}
               </button>
               ${pendingCheckInSubs.length > 0 ? `
-                <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; border-color:rgba(245,158,11,0.55); color:#f59e0b; background:rgba(245,158,11,0.08);" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'en_mesa')" title="Ver trabajos/repuestos pendientes de entrega / Check-in (${pendingCheckInSubs.length} ítem/s)">
-                  <i class="fas fa-hourglass-half"></i> <strong>${pendingOutTroqueles}</strong> pend. entrega
+                <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800; border-color:rgba(56,189,248,0.55); color:#38bdf8; background:rgba(56,189,248,0.08);" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'en_mesa')" title="Ver trabajos/repuestos externos en proceso (${pendingCheckInSubs.length} ítem/s)">
+                  <i class="fas fa-play-circle"></i> <strong>${pendingOutTroqueles}</strong> en proceso
                 </button>
               ` : ""}
               <button type="button" class="btn btn--ghost" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openWorkerCompletedJobsModal('${w.id_usuario}', 'periodo')" title="Ver historial de troqueles confirmados (${totalOutTroqueles} troquel/es)">
@@ -33953,7 +33953,7 @@ function renderCommissionsAndStaffScreen() {
             <div style="font-family:'JetBrains Mono',monospace; font-size:16px; font-weight:900; color:${netToPay > 0 ? "#16a34a" : "#38bdf8"};">
               $${netToPay.toFixed(2)} <span style="font-size:10px; color:var(--text-muted); font-weight:700;">(${advInfo.total > 0 ? "Neto Restante" : "Por Liquidar"})</span>
             </div>
-            ${totalPendingCheckIn > 0 ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:#d97706; margin-top:2px;">+$${totalPendingCheckIn.toFixed(2)} pend. Check-in</div>` : ""}
+            ${totalPendingCheckIn > 0 ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:#0284c7; margin-top:2px;">+$${totalPendingCheckIn.toFixed(2)} en proceso</div>` : ""}
             ${advInfo.total > 0 ? (() => {
               const garDed = advInfo.list.filter((x) => isPayrollWarrantyDeductionMovement(x)).reduce((s, x) => s + (Number(x.monto) || 0), 0);
               const advOnly = Number((advInfo.total - garDed).toFixed(2));
@@ -35160,12 +35160,12 @@ function openWorkerProfileModal(techId) {
                     ${s.comision_pagada
                       ? `<span class="state-badge state-badge--done" style="font-size:10px;">LIQUIDADO</span>`
                       : (isExtDone
-                          ? `<span class="state-badge state-badge--done" style="font-size:10px;">RECIBIDO · POR LIQUIDAR</span>`
-                          : `<span class="state-badge state-badge--wait" style="font-size:10px;">PENDIENTE ENTREGA</span>`)}
-                    ${subPhoto ? `<button type="button" class="btn btn--ghost btn--xs" style="padding:2px 6px; color:#38bdf8;" onclick="openPhotoLightbox('${safeSubPhoto}', 'Check-in ${escapeHtml(tech.nombre).replace(/'/g, "\\'")}')" title="Ver foto Check-in"><i class="fas fa-camera"></i></button>` : ""}
+                          ? `<span class="state-badge state-badge--done" style="font-size:10px;">LISTO · POR LIQUIDAR</span>`
+                          : `<span class="state-badge state-badge--exec" style="font-size:10px;">EN PROCESO</span>`)}
+                    ${subPhoto ? `<button type="button" class="btn btn--ghost btn--xs" style="padding:2px 6px; color:#38bdf8;" onclick="openPhotoLightbox('${safeSubPhoto}', '${escapeHtml(tech.nombre).replace(/'/g, "\\'")}')" title="Ver foto"><i class="fas fa-camera"></i></button>` : ""}
                     ${!s.comision_pagada && ord && ord.estado_actual !== "anulado"
-                      ? `<button type="button" class="${isExtDone ? "btn-ext-checkin-edit" : "btn-ext-checkin-quick"}" onclick="openExternalCheckInModal('${escapeHtml(ord.id_orden)}', '${escapeHtml(tech.id_usuario)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}', reopenWorkerProfile: true })" title="${isExtDone ? "Ver o revertir Check-in" : "Confirmar Check-in / Recibido"}">
-                           <i class="fas ${isExtDone ? "fa-clipboard-check" : "fa-check-circle"}"></i> ${isExtDone ? "Check-in" : "Confirmar"}
+                      ? `<button type="button" class="${isExtDone ? "btn-ext-checkin-edit" : "btn-ext-checkin-quick"}" onclick="openExternalCheckInModal('${escapeHtml(ord.id_orden)}', '${escapeHtml(tech.id_usuario)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}', reopenWorkerProfile: true })" title="${isExtDone ? "Ver detalle o volver a En proceso" : "Marcar como terminado (Listo)"}">
+                           <i class="fas ${isExtDone ? "fa-sliders" : "fa-flag-checkered"}"></i> ${isExtDone ? "Detalle" : "Terminar"}
                          </button>`
                       : ""}
                   </div>
@@ -35811,8 +35811,8 @@ function openWorkerCompletedJobsModal(techId, filterMode = "periodo") {
       const canConfirm = Boolean(ordenIdForCheckIn && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
       return `
         <div style="display:flex; flex-direction:column; align-items:flex-start; gap:4px;">
-          <span class="state-badge state-badge--wait" style="font-size:10px;"><i class="fas fa-hourglass-half"></i> Pendiente Check-in</span>
-          ${canConfirm ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${escapeHtml(ordenIdForCheckIn)}', '${escapeHtml(tech.id_usuario)}')"><i class="fas fa-check-circle"></i> Check-in</button>` : ""}
+          <span class="state-badge state-badge--exec" style="font-size:10px;"><i class="fas fa-play-circle"></i> En proceso</span>
+          ${canConfirm ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${escapeHtml(ordenIdForCheckIn)}', '${escapeHtml(tech.id_usuario)}')"><i class="fas fa-flag-checkered"></i> Terminar</button>` : ""}
         </div>
       `;
     }
