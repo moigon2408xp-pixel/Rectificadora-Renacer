@@ -471,7 +471,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.21.v55.3";
+const CURRENT_APP_VERSION = "2026.12.21.v55.4";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -7738,7 +7738,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.3 · Motor listo";
+      st.textContent = "v55.4 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -21827,6 +21827,8 @@ function readFileAsCompressedDataUrl(file, driveMeta = null) {
    ============================================================================ */
 let tempNewOrderState = {
   clienteEncontradoId: null,
+  clientAutofillSource: null,
+  docEnteredManually: false,
   galeriaPieza: [],
   galeriaRepuestos: [],
   itemsPresupuesto: []
@@ -21935,75 +21937,233 @@ function clearFastAlliedSearch() {
   filterFastAlliedDropdown("");
 }
 
+function isRealClientDocument(docRaw) {
+  const clean = String(docRaw || "").trim().toUpperCase();
+  if (!clean) return false;
+  if (["V-", "J-", "E-", "G-", "S/D", "SIN-CEDULA", "MIGRACION"].includes(clean)) return false;
+  if (clean.startsWith("S/D-")) return false;
+  return true;
+}
+
+function normalizeClientDocKey(docRaw) {
+  return String(docRaw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s.]+/g, "");
+}
+
+function splitClientDocForForm(docRaw) {
+  const clean = String(docRaw || "").trim().toUpperCase();
+  if (!clean) return { prefix: "V-", num: "", full: "" };
+  if (clean === "S/D" || clean === "SIN-CEDULA" || clean === "MIGRACION" || clean.startsWith("S/D-")) {
+    return { prefix: "S/D", num: "", full: clean };
+  }
+  const m = clean.match(/^([VJEG])-(.*)$/);
+  if (m) {
+    return { prefix: m[1] + "-", num: m[2].trim(), full: clean };
+  }
+  return { prefix: "V-", num: clean, full: clean };
+}
+
+function getDefaultClientLookupStatusHtml() {
+  return `Si migras una orden vieja sin cédula, deja el número vacío o pulsa <strong>Orden Vieja / Migración</strong> (no necesitas usar tu cédula).`;
+}
+
+function applyMatchedClientToNewOrder(clientId, source = "manual_pick", options = {}) {
+  const match = (db.clientes || []).find((c) => c && c.id_cliente === clientId);
+  if (!match) return;
+  const docTypeEl = document.getElementById("new-cli-doc-type");
+  const docNumEl = document.getElementById("new-cli-doc-num");
+  const docFullEl = document.getElementById("new-cli-doc");
+  const nameEl = document.getElementById("new-cli-name");
+  const phoneEl = document.getElementById("new-cli-phone");
+  const addrEl = document.getElementById("new-cli-address");
+  const alliedEl = document.getElementById("new-cli-allied");
+
+  const split = splitClientDocForForm(match.documento_identidad || "");
+  if (docTypeEl) docTypeEl.value = split.prefix;
+  if (docNumEl && docNumEl.value !== split.num) docNumEl.value = split.num;
+  if (docFullEl) docFullEl.value = match.documento_identidad || "";
+  if (nameEl) nameEl.value = match.nombre_completo || match.nombre_cliente || "";
+  if (phoneEl) phoneEl.value = match.telefono || "";
+  if (addrEl) addrEl.value = match.direccion || "";
+  if (alliedEl) {
+    const isAllied = Boolean(
+      options.forceAllied ||
+      match.es_taller_aliado ||
+      String(match.tipo_cliente || "").toLowerCase().includes("aliado")
+    );
+    alliedEl.value = isAllied ? "true" : "false";
+  }
+
+  tempNewOrderState.clienteEncontradoId = match.id_cliente;
+  tempNewOrderState.clientAutofillSource = source;
+  tempNewOrderState.docEnteredManually = source === "doc";
+
+  const statusEl = document.getElementById("cli-lookup-status");
+  if (statusEl) {
+    const displayName = escapeHtml(match.nombre_completo || match.nombre_cliente || "");
+    const displayDoc = escapeHtml(match.documento_identidad || "S/D");
+    statusEl.style.color = "";
+    statusEl.innerHTML = `<span style="color:#16a34a;"><i class="fas fa-check-circle"></i> Cliente encontrado: <strong>${displayName}</strong> (${displayDoc})</span> <button type="button" class="btn btn--ghost btn--xs" style="margin-left:6px; padding:1px 7px; font-size:10.5px; line-height:1.4;" onclick="clearNewOrderClientAutofill()">Limpiar</button>`;
+  }
+}
+
+function clearNewOrderClientAutofill() {
+  const docTypeEl = document.getElementById("new-cli-doc-type");
+  const docNumEl = document.getElementById("new-cli-doc-num");
+  const docFullEl = document.getElementById("new-cli-doc");
+  const nameEl = document.getElementById("new-cli-name");
+  const phoneEl = document.getElementById("new-cli-phone");
+  const addrEl = document.getElementById("new-cli-address");
+  const alliedEl = document.getElementById("new-cli-allied");
+  const alliedSearchEl = document.getElementById("search-fast-allied-workshop");
+
+  if (docTypeEl) docTypeEl.value = "V-";
+  if (docNumEl) docNumEl.value = "";
+  if (docFullEl) docFullEl.value = "";
+  if (nameEl) nameEl.value = "";
+  if (phoneEl) phoneEl.value = "";
+  if (addrEl) addrEl.value = "";
+  if (alliedEl) alliedEl.value = "false";
+  if (alliedSearchEl) alliedSearchEl.value = "";
+
+  tempNewOrderState.clienteEncontradoId = null;
+  tempNewOrderState.clientAutofillSource = null;
+  tempNewOrderState.docEnteredManually = false;
+
+  const statusEl = document.getElementById("cli-lookup-status");
+  if (statusEl) {
+    statusEl.style.color = "var(--text-muted)";
+    statusEl.innerHTML = getDefaultClientLookupStatusHtml();
+  }
+}
+
 function handleFastAlliedSelect(val) {
   if (!val) return;
   if (val.startsWith("CLI_")) {
     const id = val.replace("CLI_", "");
     const c = (db.clientes || []).find((x) => x.id_cliente === id);
     if (!c) return;
-    const docTypeEl = document.getElementById("new-cli-doc-type");
-    const docNumEl = document.getElementById("new-cli-doc-num");
-    const nameEl = document.getElementById("new-cli-name");
-    const phoneEl = document.getElementById("new-cli-phone");
-    const addrEl = document.getElementById("new-cli-address");
-    const alliedEl = document.getElementById("new-cli-allied");
-    
-    const parts = (c.documento_identidad || "").split("-");
-    if (docTypeEl && parts.length > 1) docTypeEl.value = parts[0] + "-";
-    if (docNumEl) docNumEl.value = parts.slice(1).join("-") || c.documento_identidad || "";
-    if (nameEl) nameEl.value = c.nombre_completo || "";
-    if (phoneEl) phoneEl.value = c.telefono || "";
-    if (addrEl) addrEl.value = c.direccion || "";
-    if (alliedEl) alliedEl.value = "true";
-    tempNewOrderState.clienteEncontradoId = c.id_cliente;
-    showToast(`Taller Aliado "${c.nombre_completo}" cargado.`);
+    applyMatchedClientToNewOrder(c.id_cliente, "allied", { forceAllied: true });
+    showToast(`Taller Aliado "${c.nombre_completo || c.nombre_cliente || ""}" cargado.`);
   } else if (val.startsWith("USR_")) {
     const id = val.replace("USR_", "");
     const u = (db.usuarios || []).find((x) => x.id_usuario === id);
     if (!u) return;
+    const docTypeEl = document.getElementById("new-cli-doc-type");
+    const docNumEl = document.getElementById("new-cli-doc-num");
+    const docFullEl = document.getElementById("new-cli-doc");
     const nameEl = document.getElementById("new-cli-name");
     const phoneEl = document.getElementById("new-cli-phone");
+    const addrEl = document.getElementById("new-cli-address");
     const alliedEl = document.getElementById("new-cli-allied");
+    if (tempNewOrderState.clientAutofillSource && tempNewOrderState.clientAutofillSource !== "doc") {
+      if (docTypeEl) docTypeEl.value = "V-";
+      if (docNumEl) docNumEl.value = "";
+      if (docFullEl) docFullEl.value = "";
+      if (addrEl) addrEl.value = "";
+    }
     if (nameEl) nameEl.value = u.nombre || "";
     if (phoneEl) phoneEl.value = u.telefono || "";
     if (alliedEl) alliedEl.value = "true";
+    tempNewOrderState.clienteEncontradoId = null;
+    tempNewOrderState.clientAutofillSource = "allied";
     showToast(`Taller Aliado "${u.nombre}" cargado.`);
   }
 }
 
 function handleClientNameAutocomplete(nameVal) {
-  if (!nameVal || !nameVal.trim()) return;
-  const search = nameVal.trim().toLowerCase();
-  const match = (db.clientes || []).find((c) => {
-    const full = (c.nombre_completo || c.nombre_cliente || "").toLowerCase().trim();
-    return full === search || (search.length >= 3 && full.includes(search));
-  });
-  if (match) {
-    const docTypeEl = document.getElementById("new-cli-doc-type");
-    const docNumEl = document.getElementById("new-cli-doc-num");
-    const docFullEl = document.getElementById("new-cli-doc");
-    const phoneEl = document.getElementById("new-cli-phone");
-    const addrEl = document.getElementById("new-cli-address");
-    const alliedEl = document.getElementById("new-cli-allied");
+  const search = normalizeTextPlain(nameVal || "");
+  const statusEl = document.getElementById("cli-lookup-status");
 
-    const parts = (match.documento_identidad || "").split("-");
-    if (docTypeEl && parts.length > 1) docTypeEl.value = parts[0] + "-";
-    if (docNumEl) docNumEl.value = parts.slice(1).join("-") || match.documento_identidad || "";
-    if (docFullEl) docFullEl.value = match.documento_identidad || "";
-    if (phoneEl && match.telefono) phoneEl.value = match.telefono;
-    if (addrEl && match.direccion) addrEl.value = match.direccion;
-    if (alliedEl) {
-      const isAllied = String(match.tipo_cliente || "").toLowerCase().includes("aliado");
-      alliedEl.value = isAllied ? "true" : "false";
+  if (!search) {
+    if (tempNewOrderState.clientAutofillSource === "name") {
+      clearNewOrderClientAutofill();
     }
-    if (typeof tempNewOrderState !== "undefined") {
-      tempNewOrderState.clienteEncontradoId = match.id_cliente;
-    }
-    const statusEl = document.getElementById("cli-lookup-status");
-    if (statusEl) {
-      statusEl.innerHTML = `<span style="color:#22c55e;"><i class="fas fa-check-circle"></i> Cliente encontrado: ${match.nombre_completo || match.nombre_cliente} (${match.documento_identidad})</span>`;
-    }
+    return;
   }
+
+  // SOLO coincidencia exacta del nombre completo (jamás subcadenas parciales como "ale" -> "Gonzales")
+  const exactMatches = (db.clientes || []).filter((c) => {
+    if (!c || isMigrationHiddenClient(c)) return false;
+    const full = normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "");
+    return Boolean(full) && full === search;
+  });
+
+  if (exactMatches.length === 0) {
+    if (tempNewOrderState.clientAutofillSource === "name" && tempNewOrderState.clienteEncontradoId) {
+      tempNewOrderState.clienteEncontradoId = null;
+      tempNewOrderState.clientAutofillSource = null;
+      if (statusEl) {
+        const curDocType = ((document.getElementById("new-cli-doc-type") || {}).value) || "V-";
+        const curDocNum = String((document.getElementById("new-cli-doc-num") || {}).value || "").replace(/[^0-9A-Za-z-]/g, "").trim();
+        const curDoc = curDocType !== "S/D" && curDocNum ? (curDocType + curDocNum).toUpperCase() : "";
+        if (curDoc) {
+          statusEl.style.color = "#d97706";
+          statusEl.innerHTML = `<i class="fas fa-info-circle"></i> Nombre modificado manualmente. Si es un cliente distinto, pulsa <button type="button" class="btn btn--ghost btn--xs" style="margin-left:4px; padding:1px 7px; font-size:10.5px;" onclick="clearNewOrderClientAutofill()">Limpiar datos</button>`;
+        } else {
+          statusEl.style.color = "var(--text-muted)";
+          statusEl.innerHTML = getDefaultClientLookupStatusHtml();
+        }
+      }
+    }
+    return;
+  }
+
+  // Si ya está vinculado a una de estas coincidencias exactas (ej. disparo onchange tras oninput o tras búsqueda por cédula), no sobrescribir ediciones manuales
+  if (
+    tempNewOrderState.clienteEncontradoId &&
+    exactMatches.some((c) => c.id_cliente === tempNewOrderState.clienteEncontradoId)
+  ) {
+    return;
+  }
+
+  // Proteger siempre una cédula real ingresada manualmente por el usuario
+  const docTypeEl = document.getElementById("new-cli-doc-type");
+  const docNumEl = document.getElementById("new-cli-doc-num");
+  const curPrefix = docTypeEl ? docTypeEl.value : "V-";
+  const curNum = docNumEl ? docNumEl.value.replace(/[^0-9A-Za-z-]/g, "").trim() : "";
+  const curDoc = curPrefix !== "S/D" && curNum ? normalizeClientDocKey(curPrefix + curNum) : "";
+  const hasManualRealDoc = Boolean(tempNewOrderState.docEnteredManually && isRealClientDocument(curDoc));
+
+  if (hasManualRealDoc) {
+    const docMatch = exactMatches.find(
+      (c) => isRealClientDocument(c.documento_identidad) && normalizeClientDocKey(c.documento_identidad) === curDoc
+    );
+    if (docMatch) {
+      applyMatchedClientToNewOrder(docMatch.id_cliente, "doc");
+      return;
+    }
+    // Ya existe otro cliente con ese mismo nombre pero otra cédula: NO sobrescribir la cédula nueva
+    const firstMatch = exactMatches[0];
+    if (statusEl && firstMatch) {
+      const mName = escapeHtml(firstMatch.nombre_completo || firstMatch.nombre_cliente || "");
+      const mDoc = escapeHtml(firstMatch.documento_identidad || "S/D");
+      const safeId = String(firstMatch.id_cliente).replace(/'/g, "\\'");
+      statusEl.style.color = "#d97706";
+      statusEl.innerHTML = `<i class="fas fa-user-plus"></i> Cliente nuevo (<strong>${escapeHtml(curDoc)}</strong>). Ya existe "${mName}" (${mDoc}) en el directorio. <button type="button" class="btn btn--ghost btn--xs" style="margin-left:4px; padding:1px 7px; font-size:10.5px;" onclick="applyMatchedClientToNewOrder('${safeId}', 'manual_pick')">Cargar ese cliente</button>`;
+    }
+    return;
+  }
+
+  // Si hay varios clientes registrados con exactamente el mismo nombre, mostrar opciones en vez de adivinar uno al azar
+  if (exactMatches.length > 1) {
+    if (statusEl) {
+      const btns = exactMatches
+        .slice(0, 4)
+        .map((c) => {
+          const safeId = String(c.id_cliente).replace(/'/g, "\\'");
+          return `<button type="button" class="btn btn--ghost btn--xs" style="margin:2px 4px 0 0; padding:1px 7px; font-size:10.5px;" onclick="applyMatchedClientToNewOrder('${safeId}', 'manual_pick')">${escapeHtml(c.documento_identidad || "S/D")}</button>`;
+        })
+        .join("");
+      statusEl.style.color = "#0284c7";
+      statusEl.innerHTML = `<i class="fas fa-users"></i> Hay ${exactMatches.length} clientes con ese nombre. Elige cédula si es uno existente: ${btns}`;
+    }
+    return;
+  }
+
+  applyMatchedClientToNewOrder(exactMatches[0].id_cliente, "name");
 }
 
 function toggleSellSparesSection(checked) {
@@ -22065,6 +22225,8 @@ function addInventorySpareToTempOrder() {
 function openNewOrderModal() {
   tempNewOrderState = {
     clienteEncontradoId: null,
+    clientAutofillSource: null,
+    docEnteredManually: false,
     galeriaPieza: [],
     galeriaRepuestos: [],
     itemsPresupuesto: []
@@ -22154,10 +22316,14 @@ function openNewOrderModal() {
                 placeholder="Nombre del cliente, taller o 'Migración Sistema Anterior'"
                 list="renacer-clientes-autocomplete"
                 oninput="handleClientNameAutocomplete(this.value)"
+                onchange="handleClientNameAutocomplete(this.value)"
                 required
               />
               <datalist id="renacer-clientes-autocomplete">
-                ${(db.clientes || []).map((c) => `<option value="${c.nombre_completo || c.nombre_cliente}">${c.documento_identidad} - ${c.telefono}</option>`).join("")}
+                ${(db.clientes || [])
+                  .filter((c) => c && !isMigrationHiddenClient(c) && String(c.nombre_completo || c.nombre_cliente || "").trim())
+                  .map((c) => `<option value="${escapeHtml(c.nombre_completo || c.nombre_cliente)}">${escapeHtml(c.documento_identidad || "S/D")} - ${escapeHtml(c.telefono || "")}</option>`)
+                  .join("")}
               </datalist>
             </div>
             <div class="form-field">
@@ -22445,32 +22611,33 @@ function openNewOrderModal() {
 }
 
 function lookupClientByDoc(docRaw) {
-  const clean = (docRaw || "").trim().toUpperCase();
+  const clean = normalizeClientDocKey(docRaw);
   const statusEl = document.getElementById("cli-lookup-status");
-  if (!clean) return;
+  if (!clean || !isRealClientDocument(clean)) return;
 
-  const found = db.clientes.find((c) => c.documento_identidad.toUpperCase() === clean);
+  const found = (db.clientes || []).find(
+    (c) => c && !isMigrationHiddenClient(c) && isRealClientDocument(c.documento_identidad) && normalizeClientDocKey(c.documento_identidad) === clean
+  );
   if (found) {
-    tempNewOrderState.clienteEncontradoId = found.id_cliente;
-    document.getElementById("new-cli-name").value = found.nombre_completo;
-    document.getElementById("new-cli-phone").value = found.telefono;
-    document.getElementById("new-cli-address").value = found.direccion || "";
-    document.getElementById("new-cli-allied").value = found.es_taller_aliado ? "true" : "false";
-
-    const parts = found.documento_identidad.split("-");
-    if (parts.length >= 2) {
-      const typeSelect = document.getElementById("new-cli-doc-type");
-      const numInput = document.getElementById("new-cli-doc-num");
-      if (typeSelect) typeSelect.value = parts[0] + "-";
-      if (numInput && !numInput.value) numInput.value = parts.slice(1).join("-");
-    }
-
-    if (statusEl) {
-      statusEl.style.color = "#16a34a";
-      statusEl.innerHTML = `<i class="fas fa-check-circle"></i> Cliente encontrado: <strong>${found.nombre_completo}</strong> (Datos autocompletados).`;
-    }
+    applyMatchedClientToNewOrder(found.id_cliente, "doc");
   } else {
+    // Si antes se autocompletó un cliente únicamente por búsqueda de cédula (ej. al escribir 7 dígitos de una cédula de 8), limpiar esos campos sin tocar entradas manuales
+    if (tempNewOrderState.clientAutofillSource === "doc" && tempNewOrderState.clienteEncontradoId) {
+      const prevCli = (db.clientes || []).find((c) => c && c.id_cliente === tempNewOrderState.clienteEncontradoId);
+      const nameEl = document.getElementById("new-cli-name");
+      const prevName = prevCli ? normalizeTextPlain(prevCli.nombre_completo || prevCli.nombre_cliente || "") : "";
+      if (!prevName || (nameEl && normalizeTextPlain(nameEl.value) === prevName)) {
+        if (nameEl) nameEl.value = "";
+        const phoneEl = document.getElementById("new-cli-phone");
+        const addrEl = document.getElementById("new-cli-address");
+        const alliedEl = document.getElementById("new-cli-allied");
+        if (phoneEl) phoneEl.value = "";
+        if (addrEl) addrEl.value = "";
+        if (alliedEl) alliedEl.value = "false";
+      }
+    }
     tempNewOrderState.clienteEncontradoId = null;
+    tempNewOrderState.clientAutofillSource = null;
     if (statusEl) {
       statusEl.style.color = "#d97706";
       statusEl.innerHTML = `<i class="fas fa-user-plus"></i> Cliente nuevo: Completa el nombre y teléfono para registrarlo sin duplicados.`;
@@ -22498,12 +22665,27 @@ function handleNewOrderDocInput() {
   const numInput = document.getElementById("new-cli-doc-num");
   const rawNum = numInput ? numInput.value : "";
   const cleanNum = rawNum.replace(/[^0-9A-Za-z-]/g, "").trim();
-  const fullDoc = cleanNum ? (prefix + cleanNum).toUpperCase() : "";
+  const fullDoc = prefix !== "S/D" && cleanNum ? (prefix + cleanNum).toUpperCase() : "";
   const hiddenDoc = document.getElementById("new-cli-doc");
   if (hiddenDoc) hiddenDoc.value = fullDoc;
-  if (fullDoc) {
-    lookupClientByDoc(fullDoc);
+
+  if (!fullDoc) {
+    tempNewOrderState.docEnteredManually = false;
+    if (tempNewOrderState.clientAutofillSource === "doc") {
+      tempNewOrderState.clienteEncontradoId = null;
+      tempNewOrderState.clientAutofillSource = null;
+    }
+    const statusEl = document.getElementById("cli-lookup-status");
+    const isMig = Boolean((document.getElementById("new-ord-is-migration") || {}).checked);
+    if (statusEl && !isMig && !tempNewOrderState.clienteEncontradoId) {
+      statusEl.style.color = "var(--text-muted)";
+      statusEl.innerHTML = getDefaultClientLookupStatusHtml();
+    }
+    return;
   }
+
+  tempNewOrderState.docEnteredManually = true;
+  lookupClientByDoc(fullDoc);
 }
 
 function addDemoPhotoToTempOrder(galleryType) {
@@ -22906,6 +23088,11 @@ function applyMigrationClientPreset(mode = "new") {
   }
   if (migBanner) migBanner.classList.remove("hidden");
   if (migChk) migChk.checked = true;
+  if (typeof tempNewOrderState !== "undefined") {
+    tempNewOrderState.clienteEncontradoId = null;
+    tempNewOrderState.clientAutofillSource = null;
+    tempNewOrderState.docEnteredManually = false;
+  }
   if (statusEl) {
     statusEl.innerHTML = `<span style="color:#0284c7;"><i class="fas fa-clock-rotate-left"></i> <strong>Entidad de Migración activa:</strong> NO crea cliente ficticio en el Directorio y NO suma como venta nueva. Puedes indicar abajo si ya estaba pagada.</span>`;
   }
@@ -22971,12 +23158,35 @@ function saveNewOrder(targetMode = false) {
       doc = `S/D-${cleanTroquel || Date.now().toString().slice(-4)}`;
     }
 
-    if (!isNoDocMode) {
-      clientObj = db.clientes.find((c) => String(c.documento_identidad || "").toUpperCase() === doc);
-    }
-    if (!clientObj) {
-      const normName = normalizeTextPlain(name);
-      clientObj = db.clientes.find((c) => normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "") === normName);
+    const normDoc = normalizeClientDocKey(doc);
+    const hasRealDoc = !isNoDocMode && isRealClientDocument(doc);
+    const normName = normalizeTextPlain(name);
+
+    if (hasRealDoc) {
+      clientObj = (db.clientes || []).find(
+        (c) => c && !isMigrationHiddenClient(c) && isRealClientDocument(c.documento_identidad) && normalizeClientDocKey(c.documento_identidad) === normDoc
+      );
+      // Solo vincular por nombre exacto si ese cliente existente NO tenía cédula real (nunca mezclar dos cédulas distintas con el mismo nombre)
+      if (!clientObj) {
+        clientObj = (db.clientes || []).find(
+          (c) => c && !isMigrationHiddenClient(c) && !isRealClientDocument(c.documento_identidad) && normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "") === normName
+        );
+        if (clientObj) {
+          clientObj.documento_identidad = doc;
+        }
+      }
+    } else {
+      if (tempNewOrderState.clienteEncontradoId) {
+        const picked = (db.clientes || []).find((c) => c && !isMigrationHiddenClient(c) && c.id_cliente === tempNewOrderState.clienteEncontradoId);
+        if (picked && normalizeTextPlain(picked.nombre_completo || picked.nombre_cliente || "") === normName) {
+          clientObj = picked;
+        }
+      }
+      if (!clientObj) {
+        clientObj = (db.clientes || []).find(
+          (c) => c && !isMigrationHiddenClient(c) && normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "") === normName
+        );
+      }
     }
 
     if (!clientObj) {
@@ -41157,7 +41367,9 @@ function openEditCompleteOrderModal(orderId) {
     initialServiceCount: mappedInitialServices.length,
     services: mappedInitialServices,
     repuestos: Array.isArray(order.items_repuestos) ? JSON.parse(JSON.stringify(order.items_repuestos)) : [],
-    comproRepuestosTaller: Boolean(order.repuestos_comprados_taller)
+    comproRepuestosTaller: Boolean(order.repuestos_comprados_taller),
+    docEditedManually: false,
+    matchedClientId: order.cliente_id || null
   };
 
   const catalogOptions = (db.catalogo_servicios || [])
@@ -41245,14 +41457,17 @@ function openEditCompleteOrderModal(orderId) {
           <div class="form-grid-3">
             <div class="form-field">
               <label>Nombre Completo o Taller * (Autocompleta)</label>
-              <input type="text" id="edit-cli-name" value="${order.nombre_cliente || ''}" list="renacer-edit-clientes-list" oninput="handleEditClientAutocomplete(this.value)" required />
+              <input type="text" id="edit-cli-name" value="${escapeHtml(order.nombre_cliente || '')}" list="renacer-edit-clientes-list" oninput="handleEditClientAutocomplete(this.value)" onchange="handleEditClientAutocomplete(this.value)" required />
               <datalist id="renacer-edit-clientes-list">
-                ${(db.clientes || []).map((c) => `<option value="${c.nombre_completo || c.nombre_cliente}">${c.documento_identidad} - ${c.telefono}</option>`).join("")}
+                ${(db.clientes || [])
+                  .filter((c) => c && !isMigrationHiddenClient(c) && String(c.nombre_completo || c.nombre_cliente || "").trim())
+                  .map((c) => `<option value="${escapeHtml(c.nombre_completo || c.nombre_cliente)}">${escapeHtml(c.documento_identidad || "S/D")} - ${escapeHtml(c.telefono || "")}</option>`)
+                  .join("")}
               </datalist>
             </div>
             <div class="form-field">
               <label>Cédula o RIF <span style="font-size:10px; font-weight:700; color:var(--text-muted);">(Opcional en Migración)</span></label>
-              <input type="text" id="edit-cli-doc" value="${order.documento_cliente || ''}" placeholder="Opcional (ej: SIN-CEDULA)" />
+              <input type="text" id="edit-cli-doc" value="${escapeHtml(order.documento_cliente || '')}" oninput="if (typeof tempEditOrderState !== 'undefined') tempEditOrderState.docEditedManually = true;" placeholder="Opcional (ej: SIN-CEDULA)" />
             </div>
             <div class="form-field">
               <label>Teléfono / WhatsApp <span style="font-size:10px; font-weight:700; color:var(--text-muted);">(Opcional)</span></label>
@@ -41408,23 +41623,53 @@ function openEditCompleteOrderModal(orderId) {
 }
 
 function handleEditClientAutocomplete(nameVal) {
-  if (!nameVal || !nameVal.trim()) return;
-  const search = nameVal.trim().toLowerCase();
-  const match = (db.clientes || []).find((c) => {
-    const full = (c.nombre_completo || c.nombre_cliente || "").toLowerCase().trim();
-    return full === search || (search.length >= 3 && full.includes(search));
+  const search = normalizeTextPlain(nameVal || "");
+  if (!search) return;
+
+  // SOLO coincidencia exacta del nombre completo (nunca subcadenas parciales)
+  const exactMatches = (db.clientes || []).filter((c) => {
+    if (!c || isMigrationHiddenClient(c)) return false;
+    const full = normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "");
+    return Boolean(full) && full === search;
   });
-  if (match) {
-    const docEl = document.getElementById("edit-cli-doc");
-    const phoneEl = document.getElementById("edit-cli-phone");
-    const addrEl = document.getElementById("edit-cli-address");
-    const typeEl = document.getElementById("edit-cli-type");
-    if (docEl && match.documento_identidad) docEl.value = match.documento_identidad;
-    if (phoneEl && match.telefono) phoneEl.value = match.telefono;
-    if (addrEl && match.direccion) addrEl.value = match.direccion;
-    if (typeEl && match.tipo_cliente) {
-      typeEl.value = String(match.tipo_cliente).toLowerCase().includes("aliado") ? "taller_aliado" : "particular";
+  if (exactMatches.length === 0) return;
+
+  const docEl = document.getElementById("edit-cli-doc");
+  const curDocRaw = docEl ? docEl.value : "";
+  const curDocKey = normalizeClientDocKey(curDocRaw);
+  const hasCurRealDoc = isRealClientDocument(curDocRaw);
+
+  let match = hasCurRealDoc
+    ? exactMatches.find((c) => isRealClientDocument(c.documento_identidad) && normalizeClientDocKey(c.documento_identidad) === curDocKey)
+    : null;
+
+  if (!match) {
+    // Si el usuario editó manualmente una cédula real distinta, no sobrescribirla automáticamente
+    if (typeof tempEditOrderState !== "undefined" && tempEditOrderState.docEditedManually && hasCurRealDoc) {
+      return;
     }
+    // Si hay múltiples homónimos con distintas cédulas, evitar adivinar uno al azar
+    if (exactMatches.length > 1) return;
+    match = exactMatches[0];
+  }
+
+  if (typeof tempEditOrderState !== "undefined" && tempEditOrderState.matchedClientId === match.id_cliente) {
+    return;
+  }
+
+  const phoneEl = document.getElementById("edit-cli-phone");
+  const addrEl = document.getElementById("edit-cli-address");
+  const typeEl = document.getElementById("edit-cli-type");
+  if (docEl && match.documento_identidad) docEl.value = match.documento_identidad;
+  if (phoneEl) phoneEl.value = match.telefono || "";
+  if (addrEl) addrEl.value = match.direccion || "";
+  if (typeEl) {
+    const isAllied = Boolean(match.es_taller_aliado || String(match.tipo_cliente || "").toLowerCase().includes("aliado"));
+    typeEl.value = isAllied ? "taller_aliado" : "particular";
+  }
+  if (typeof tempEditOrderState !== "undefined") {
+    tempEditOrderState.matchedClientId = match.id_cliente;
+    tempEditOrderState.docEditedManually = false;
   }
 }
 
@@ -41893,11 +42138,26 @@ function saveEditedCompleteOrder(orderId) {
     String(order.documento_cliente || "").toUpperCase() !== cliDoc ||
     order.cliente_id === MIGRATION_ENTITY_CLIENT_ID
   ) {
-    let targetCli = (db.clientes || []).find((c) => {
-      if (isMigrationHiddenClient(c)) return false;
-      if (cliDoc !== "SIN-CEDULA" && cliDoc !== "MIGRACION" && !cliDoc.startsWith("S/D-") && String(c.documento_identidad || "").toUpperCase() === cliDoc) return true;
-      return normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "") === normalizeTextPlain(cliName);
-    });
+    const hasRealEditDoc = isRealClientDocument(cliDoc);
+    const normEditDoc = normalizeClientDocKey(cliDoc);
+    const normEditName = normalizeTextPlain(cliName);
+    let targetCli = hasRealEditDoc
+      ? (db.clientes || []).find((c) => c && !isMigrationHiddenClient(c) && isRealClientDocument(c.documento_identidad) && normalizeClientDocKey(c.documento_identidad) === normEditDoc)
+      : null;
+    if (!targetCli) {
+      if (hasRealEditDoc) {
+        targetCli = (db.clientes || []).find(
+          (c) => c && !isMigrationHiddenClient(c) && !isRealClientDocument(c.documento_identidad) && normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "") === normEditName
+        );
+        if (targetCli) {
+          targetCli.documento_identidad = cliDoc;
+        }
+      } else {
+        targetCli = (db.clientes || []).find(
+          (c) => c && !isMigrationHiddenClient(c) && normalizeTextPlain(c.nombre_completo || c.nombre_cliente || "") === normEditName
+        );
+      }
+    }
     if (!targetCli) {
       targetCli = {
         id_cliente: "CLI-" + Date.now().toString().slice(-6),
