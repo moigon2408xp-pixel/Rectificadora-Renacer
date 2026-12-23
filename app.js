@@ -471,7 +471,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.21.v55.4";
+const CURRENT_APP_VERSION = "2026.12.22.v55.5";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -2695,6 +2695,7 @@ function prepareSheetsPayload(sourceDb) {
       garantia_gastos_taller_usd: Math.max(0, Number(o.garantia_gastos_taller_usd) || 0),
       garantia_movimientos: Array.isArray(o.garantia_movimientos) ? o.garantia_movimientos.slice(-40) : [],
       garantia_fotos: Array.isArray(o.garantia_fotos) ? o.garantia_fotos.map((u) => safeSecondaryMediaRef(u, 16000)).filter(Boolean).slice(-12) : [],
+      galeria_fotos_entrega: Array.isArray(o.galeria_fotos_entrega) ? o.galeria_fotos_entrega.map((u) => safeSecondaryMediaRef(u, 16000)).filter(Boolean).slice(-16) : [],
       galeria_comprobantes_pago: Array.isArray(o.galeria_comprobantes_pago)
         ? o.galeria_comprobantes_pago
             .map((it) => {
@@ -3406,6 +3407,7 @@ function hydrateDatabaseFromSheets(cloudData) {
       garantia_gastos_taller_usd: Math.max(0, Number(motorObj.garantia_gastos_taller_usd) || 0),
       garantia_movimientos: Array.isArray(motorObj.garantia_movimientos) ? motorObj.garantia_movimientos : [],
       garantia_fotos: Array.isArray(motorObj.garantia_fotos) ? motorObj.garantia_fotos : [],
+      galeria_fotos_entrega: Array.isArray(motorObj.galeria_fotos_entrega) ? motorObj.galeria_fotos_entrega : [],
       galeria_comprobantes_pago: Array.isArray(motorObj.galeria_comprobantes_pago) ? motorObj.galeria_comprobantes_pago : [],
       foto_entrega_final: String(o.foto_entrega_final || ""),
       pdf_drive_url: String(o.pdf_drive_url || motorObj.pdf_drive_url || ""),
@@ -3976,6 +3978,7 @@ function countInlineBase64PhotosInDb(sourceDb) {
     (Array.isArray(o.galeria_fotos_repuestos) ? o.galeria_fotos_repuestos : []).forEach(check);
     (Array.isArray(o.galeria_comprobantes_pago) ? o.galeria_comprobantes_pago : []).forEach((it) => check(typeof it === "string" ? it : (it && it.foto)));
     (Array.isArray(o.garantia_fotos) ? o.garantia_fotos : []).forEach(check);
+    (Array.isArray(o.galeria_fotos_entrega) ? o.galeria_fotos_entrega : []).forEach(check);
     check(o.comprobante_pago_foto);
     check(o.foto_entrega_final);
   });
@@ -4074,6 +4077,28 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
   if (typeof tempCrmPhotoUrl !== "undefined" && tempCrmPhotoUrl === oldDataUrl) {
     tempCrmPhotoUrl = newDriveUrl;
   }
+  if (typeof tempCrmAttachments !== "undefined" && Array.isArray(tempCrmAttachments)) {
+    tempCrmAttachments.forEach((att) => {
+      if (!att) return;
+      if (att.url === oldDataUrl) { att.url = newDriveUrl; att.status = "uploaded"; }
+      if (att.previewUrl === oldDataUrl && !att.isVideo) att.remoteUrl = newDriveUrl;
+    });
+  }
+  if (typeof tempWaPhotoState !== "undefined" && tempWaPhotoState && tempWaPhotoState.scopes) {
+    Object.keys(tempWaPhotoState.scopes).forEach((scKey) => {
+      const sc = tempWaPhotoState.scopes[scKey];
+      if (sc && Array.isArray(sc.selectedUrls)) {
+        sc.selectedUrls = sc.selectedUrls.map((u) => (u === oldDataUrl ? newDriveUrl : u));
+      }
+      if (sc && sc.activePreviewUrl === oldDataUrl) {
+        sc.activePreviewUrl = newDriveUrl;
+      }
+    });
+    if (typeof tempWaMediaCache !== "undefined" && tempWaMediaCache && tempWaMediaCache.has(oldDataUrl) && !tempWaMediaCache.has(newDriveUrl)) {
+      const prevEntry = tempWaMediaCache.get(oldDataUrl);
+      if (prevEntry) tempWaMediaCache.set(newDriveUrl, Object.assign({}, prevEntry, { url: newDriveUrl }));
+    }
+  }
   if (typeof tempFinishSubtaskPhoto !== "undefined" && tempFinishSubtaskPhoto === oldDataUrl) {
     tempFinishSubtaskPhoto = newDriveUrl;
   }
@@ -4133,6 +4158,11 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
     if (Array.isArray(o.garantia_fotos)) {
       o.garantia_fotos.forEach((u, idx) => {
         if (u === oldDataUrl) { o.garantia_fotos[idx] = newDriveUrl; changedDb = true; }
+      });
+    }
+    if (Array.isArray(o.galeria_fotos_entrega)) {
+      o.galeria_fotos_entrega.forEach((u, idx) => {
+        if (u === oldDataUrl) { o.galeria_fotos_entrega[idx] = newDriveUrl; changedDb = true; }
       });
     }
     if (o.foto_entrega_final === oldDataUrl) { o.foto_entrega_final = newDriveUrl; changedDb = true; }
@@ -5070,6 +5100,7 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     fecha_archivado: stageWinner.fecha_archivado || s.fecha_archivado || l.fecha_archivado || "",
     fecha_garantia_hasta: stageWinner.fecha_garantia_hasta || s.fecha_garantia_hasta || l.fecha_garantia_hasta || "",
     foto_entrega_final: stageWinner.foto_entrega_final || s.foto_entrega_final || l.foto_entrega_final || "",
+    galeria_fotos_entrega: mergePhotoArraysUnion(s.galeria_fotos_entrega, l.galeria_fotos_entrega),
     pdf_drive_url: metaWinner.pdf_drive_url || stageWinner.pdf_drive_url || s.pdf_drive_url || l.pdf_drive_url || "",
     factura_bloqueada: Boolean(stageWinner.factura_bloqueada || stageWinner.estado_actual === "archivado"),
     stage_updated_at: Math.max(sStageTs, lStageTs),
@@ -5645,6 +5676,7 @@ function saveLocalSafetyBackup(reason = "Respaldo automático local") {
       if (Array.isArray(o.galeria_fotos_repuestos)) o.galeria_fotos_repuestos = [];
       o.comprobante_pago_foto = stripInline(o.comprobante_pago_foto);
       o.foto_entrega_final = stripInline(o.foto_entrega_final);
+      if (Array.isArray(o.galeria_fotos_entrega)) o.galeria_fotos_entrega = o.galeria_fotos_entrega.map(stripInline).filter(Boolean);
     });
     (lightDb.subtareas || []).forEach((s) => {
       if (!s) return;
@@ -7738,7 +7770,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.4 · Motor listo";
+      st.textContent = "v55.5 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -26752,8 +26784,301 @@ function getOrderReceptionPhotos(order) {
   return items;
 }
 
+/* ============================================================================
+   v55.5: MOTOR DE FOTOS EN MODAL WHATSAPP (ENTRADA + ENTREGA — ESTILO BAUHAUS)
+   - Recolector de Entrada (Galería Pieza + Repuestos) con todo pre-seleccionado
+   - Recolector de Entrega / Trabajo Listo (Subtareas/Troqueles + Aliados Externos
+     + Galería Entrega + Foto Entrega Final) con etiqueta corta por tarea/técnico
+   - Prefetch CORS en segundo plano -> Envío nativo multi-foto (Android/iOS) +
+     Copiar Foto al portapapeles (PC Ctrl+V) + Solo Texto WA + Enlace HD opcional
+   ============================================================================ */
+const tempWaMediaCache = new Map();
+let tempWaPhotoState = {
+  orderId: "",
+  modalType: "budget",
+  textareaId: "wa-budget-textarea",
+  activeScope: "entry",
+  scopes: {
+    entry: { sendPhoto: false, selectedUrls: [], includeLink: false, uploading: false, activePreviewUrl: "", copyCycleIdx: 0, touched: false },
+    delivery: { sendPhoto: false, selectedUrls: [], includeLink: false, uploading: false, activePreviewUrl: "", copyCycleIdx: 0, touched: false },
+    reference: { sendPhoto: false, selectedUrls: [], includeLink: false, uploading: false, activePreviewUrl: "", copyCycleIdx: 0, touched: false }
+  }
+};
+
+function isRealWaShareImageUrl(url) {
+  const s = String(url || "").trim();
+  if (!s) return false;
+  if (s.startsWith("data:image/svg+xml")) return false;
+  if (isVideoMediaUrl(s)) return false;
+  return true;
+}
+
+function shortenWaPhotoChipText(raw, maxLen = 22) {
+  const clean = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  if (clean.length <= maxLen) return clean;
+  return clean.slice(0, Math.max(4, maxLen - 1)).trim() + "…";
+}
+
+function getShortWorkerFirstName(rawName) {
+  const parts = String(rawName || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "";
+  if (parts.length >= 2 && /^(sr\.?|sra\.?|taller|ing\.?)$/i.test(parts[0])) {
+    return `${parts[0]} ${parts[1]}`;
+  }
+  return parts[0];
+}
+
+function getOrderEntrySharePhotos(order) {
+  const all = getOrderReceptionPhotos(order);
+  const seen = new Set();
+  const images = [];
+  const videos = [];
+  all.forEach((item) => {
+    if (!item || !item.url) return;
+    if (item.isVideo) {
+      videos.push(item);
+      return;
+    }
+    if (!isRealWaShareImageUrl(item.url) || seen.has(item.url)) return;
+    seen.add(item.url);
+    images.push({
+      url: item.url,
+      label: item.label,
+      shortLabel: item.label,
+      tooltip: `Recepción · ${item.label}`,
+      category: item.category || "pieza",
+      source: "entry",
+      isVideo: false
+    });
+  });
+  return { images, videos };
+}
+
+function getOrderFinishedPhotos(order, overrideSubtasks, overrideBitacora) {
+  if (!order) return [];
+  const subsSource = Array.isArray(overrideSubtasks)
+    ? overrideSubtasks
+    : (typeof db !== "undefined" && db && Array.isArray(db.subtareas) ? db.subtareas : []);
+  const bitSource = Array.isArray(overrideBitacora)
+    ? overrideBitacora
+    : (typeof db !== "undefined" && db && Array.isArray(db.bitacora) ? db.bitacora : []);
+
+  const orderSubs = subsSource
+    .filter((s) => s && s.orden_id === order.id_orden)
+    .slice()
+    .sort((a, b) => {
+      const ta = Number(a.updated_at) || Date.parse(String(a.fecha_terminado || a.fecha_fin || a.checkin_externo_fecha || "").replace(" ", "T")) || 0;
+      const tb = Number(b.updated_at) || Date.parse(String(b.fecha_terminado || b.fecha_fin || b.checkin_externo_fecha || "").replace(" ", "T")) || 0;
+      return ta - tb;
+    });
+
+  // Agrupar fotos idénticas compartidas por un mismo lote de troquel (ej. 3 tareas finalizadas con 1 foto)
+  const groupedByUrl = new Map();
+  const orderedUrls = [];
+
+  orderSubs.forEach((s) => {
+    const url = String(s.foto_terminado_url || s.foto_evidencia_terminado || "").trim();
+    if (!isRealWaShareImageUrl(url)) return;
+    const taskName = String(s.descripcion_servicio || "Trabajo").trim();
+    const techFull = String(s.nombre_tecnico || "").trim();
+    const isExt = Boolean(s.es_outsourcing || s.es_repuesto_externo || s.checkin_externo_por);
+    const dateStr = String(s.fecha_terminado || s.fecha_fin || s.checkin_externo_fecha || "").trim();
+
+    if (!groupedByUrl.has(url)) {
+      groupedByUrl.set(url, {
+        url,
+        tasks: [],
+        techs: [],
+        isExt,
+        dateStr,
+        source: isExt ? "checkin_externo" : "subtarea"
+      });
+      orderedUrls.push(url);
+    }
+    const g = groupedByUrl.get(url);
+    if (taskName && !g.tasks.includes(taskName)) g.tasks.push(taskName);
+    if (techFull && !g.techs.includes(techFull)) g.techs.push(techFull);
+    if (isExt) g.isExt = true;
+    if (dateStr && !g.dateStr) g.dateStr = dateStr;
+  });
+
+  const items = [];
+  const seen = new Set();
+
+  orderedUrls.forEach((url) => {
+    const g = groupedByUrl.get(url);
+    if (!g || seen.has(url)) return;
+    seen.add(url);
+    const firstTask = g.tasks[0] || (g.isExt ? "Aliado externo" : "Trabajo terminado");
+    const extraCount = g.tasks.length > 1 ? ` +${g.tasks.length - 1}` : "";
+    const techShort = getShortWorkerFirstName(g.techs[0] || "");
+    const taskCompact = shortenWaPhotoChipText(firstTask, techShort ? 15 : 22) + extraCount;
+    const shortLabel = techShort ? `${taskCompact} · ${techShort}` : taskCompact;
+    const fullTasksText = g.tasks.join(", ") || firstTask;
+    const fullTechsText = g.techs.join(" / ");
+    const tooltipParts = [fullTasksText];
+    if (fullTechsText) tooltipParts.push(fullTechsText);
+    if (g.dateStr) tooltipParts.push(g.dateStr.slice(0, 16));
+    items.push({
+      url,
+      label: fullTechsText ? `${firstTask}${extraCount} · ${techShort || fullTechsText}` : `${firstTask}${extraCount}`,
+      shortLabel,
+      tooltip: tooltipParts.join(" · "),
+      source: g.source,
+      isVideo: false
+    });
+  });
+
+  // Fotos de finalización o check-in en Bitácora que no estuvieran ya en subtareas
+  bitSource
+    .filter((b) => b && b.orden_id === order.id_orden && (b.tipo_evento === "terminado" || b.tipo_evento === "checkin_externo"))
+    .forEach((b) => {
+      const url = String(b.foto_adjunta_url || "").trim();
+      if (!isRealWaShareImageUrl(url) || seen.has(url)) return;
+      seen.add(url);
+      const authorShort = getShortWorkerFirstName(b.autor_nombre || "Taller");
+      const baseTag = b.tipo_evento === "checkin_externo" ? "Aliado" : "Terminado";
+      const label = authorShort ? `${baseTag} · ${authorShort}` : baseTag;
+      items.push({
+        url,
+        label,
+        shortLabel: label,
+        tooltip: `${label}${b.fecha_hora ? ` · ${String(b.fecha_hora).slice(0, 16)}` : ""}`,
+        source: "bitacora_fin",
+        isVideo: false
+      });
+    });
+
+  // Galería adicional de trabajo listo / salida (fotos agregadas desde modal WhatsApp Entrega)
+  const extraDeliveryArr = Array.isArray(order.galeria_fotos_entrega) ? order.galeria_fotos_entrega : [];
+  let extraIdx = 0;
+  extraDeliveryArr.forEach((rawUrl) => {
+    const url = String(rawUrl || "").trim();
+    if (!isRealWaShareImageUrl(url) || seen.has(url)) return;
+    seen.add(url);
+    extraIdx++;
+    const lbl = extraDeliveryArr.length > 1 ? `Trabajo listo #${extraIdx}` : "Trabajo listo";
+    items.push({
+      url,
+      label: lbl,
+      shortLabel: lbl,
+      tooltip: `Foto de entrega / trabajo listo #${extraIdx} · Orden #${order.codigo_troquel || ""}`,
+      source: "galeria_entrega",
+      isVideo: false
+    });
+  });
+
+  // Foto oficial de entrega final
+  const finalDelUrl = String(order.foto_entrega_final || "").trim();
+  if (isRealWaShareImageUrl(finalDelUrl) && !seen.has(finalDelUrl)) {
+    seen.add(finalDelUrl);
+    items.push({
+      url: finalDelUrl,
+      label: "Entrega final",
+      shortLabel: "Entrega final",
+      tooltip: `Foto oficial de producto final entregado · Orden #${order.codigo_troquel || ""}`,
+      source: "entrega_final",
+      isVideo: false
+    });
+  }
+
+  return items;
+}
+
+function getOrderReferenceSharePhotos(order) {
+  const entry = getOrderEntrySharePhotos(order);
+  const finished = getOrderFinishedPhotos(order);
+  const seen = new Set();
+  const merged = [];
+  [...entry.images, ...finished].forEach((p) => {
+    if (!p || !p.url || seen.has(p.url)) return;
+    seen.add(p.url);
+    merged.push(p);
+  });
+  return { images: merged, videos: entry.videos };
+}
+
+function getWaScopeForBudgetMode(mode) {
+  if (mode === "delivery_ready") return "delivery";
+  if (mode === "terms_only") return "entry";
+  return "reference";
+}
+
+function getWaScopePhotosBundle(order, scopeKey) {
+  if (!order) return { images: [], videos: [] };
+  if (scopeKey === "delivery") {
+    return { images: getOrderFinishedPhotos(order), videos: [] };
+  }
+  if (scopeKey === "reference") {
+    return getOrderReferenceSharePhotos(order);
+  }
+  return getOrderEntrySharePhotos(order);
+}
+
+function inferWaImageMimeFromUrl(url, fallback = "image/jpeg") {
+  const s = String(url || "").toLowerCase().split("?")[0].split("#")[0];
+  if (s.endsWith(".png")) return "image/png";
+  if (s.endsWith(".webp")) return "image/webp";
+  if (s.endsWith(".gif")) return "image/gif";
+  return fallback;
+}
+
+function dataUrlToBlob(dataUrl) {
+  const parts = String(dataUrl || "").split(",");
+  const mimeMatch = (parts[0] || "").match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+  const binary = atob(parts[1] || "");
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+function getClientShareableMediaUrl(url) {
+  const s = String(url || "").trim();
+  if (!s || s.startsWith("data:")) return "";
+  const driveId = extractDriveFileIdFromUrl(s);
+  if (driveId) return `https://drive.google.com/file/d/${driveId}/view`;
+  return s.replace(/#renacer-video$/i, "");
+}
+
+function buildWaShareFileName(order, scopeKey, idx = 0, total = 1) {
+  const troq = String((order && order.codigo_troquel) || "Orden").replace(/[^A-Za-z0-9_-]/g, "");
+  const prefix = scopeKey === "delivery" ? "Trabajo_Listo" : scopeKey === "entry" ? "Recepcion" : "Foto";
+  const suffix = total > 1 ? `_${idx + 1}` : "";
+  return `Renacer_${prefix}_Orden_${troq}${suffix}.jpg`;
+}
+
+function buildWaPhotoLinksBlock(urls, scopeKey = "delivery") {
+  const shareUrls = (Array.isArray(urls) ? urls : [urls])
+    .map((u) => getClientShareableMediaUrl(u))
+    .filter(Boolean);
+  if (!shareUrls.length) return "";
+  const titleSingle = scopeKey === "entry"
+    ? "Ver foto de recepción"
+    : scopeKey === "delivery"
+      ? "Ver foto de tu trabajo terminado"
+      : "Ver foto de referencia";
+  const titlePlural = scopeKey === "entry"
+    ? "Ver fotos de recepción"
+    : scopeKey === "delivery"
+      ? "Ver fotos de tu trabajo terminado"
+      : "Ver fotos de referencia";
+  if (shareUrls.length === 1) return `📸 *${titleSingle}:* ${shareUrls[0]}`;
+  return `📸 *${titlePlural}:*\n${shareUrls.map((u, idx) => `• Foto ${idx + 1}: ${u}`).join("\n")}`;
+}
+
+function stripWaPhotoLinksBlock(text) {
+  return String(text || "")
+    .replace(/\n{0,2}📸 \*Ver fotos? (?:de recepción|de tu trabajo terminado|de referencia):\*[\s\S]*$/m, "")
+    .trimEnd();
+}
+
 async function resolveImageUrlToBlob(url) {
-  const res = await fetch(url, { mode: "cors" });
+  const s = String(url || "").trim();
+  if (s.startsWith("data:")) return dataUrlToBlob(s);
+  const res = await fetch(s, { mode: "cors" });
   if (!res.ok) throw new Error("No se pudo descargar la imagen");
   return await res.blob();
 }
@@ -26787,6 +27112,722 @@ async function convertBlobToPngBlob(blob) {
     };
     img.src = objUrl;
   });
+}
+
+function prefetchWaImageAsset(rawUrl, fileNameHint = "Foto_Renacer.jpg") {
+  const key = String(rawUrl || "").trim();
+  if (!key) return Promise.resolve(null);
+  const existing = tempWaMediaCache.get(key);
+  if (existing) {
+    if (fileNameHint && !existing.fileName) existing.fileName = fileNameHint;
+    if (existing.ready) return Promise.resolve(existing);
+    if (existing.promise) return existing.promise;
+  }
+
+  if (key.startsWith("data:")) {
+    try {
+      const blob = dataUrlToBlob(key);
+      const entry = { url: key, blob, pngBlob: null, fileName: fileNameHint, ready: true, corsOk: true, promise: null };
+      tempWaMediaCache.set(key, entry);
+      convertBlobToPngBlob(blob).then((png) => { entry.pngBlob = png; }).catch(() => {});
+      return Promise.resolve(entry);
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
+
+  const entry = { url: key, blob: null, pngBlob: null, fileName: fileNameHint, ready: false, corsOk: false, promise: null };
+  entry.promise = (async () => {
+    try {
+      const res = await fetch(key, { mode: "cors" });
+      if (!res.ok) throw new Error("http_" + res.status);
+      const rawBlob = await res.blob();
+      const mime = rawBlob.type && rawBlob.type.startsWith("image/") ? rawBlob.type : inferWaImageMimeFromUrl(key);
+      const blob = rawBlob.type === mime ? rawBlob : new Blob([rawBlob], { type: mime });
+      entry.blob = blob;
+      entry.corsOk = true;
+      entry.ready = true;
+      try { entry.pngBlob = await convertBlobToPngBlob(blob); } catch (e) {}
+    } catch (err) {
+      entry.ready = true;
+      entry.corsOk = false;
+    }
+    return entry;
+  })();
+  tempWaMediaCache.set(key, entry);
+  return entry.promise;
+}
+
+function buildShareFileFromWaEntry(entry, fallbackName = "Foto_Renacer.jpg") {
+  if (!entry || !entry.blob) return null;
+  const mime = entry.blob.type && entry.blob.type.startsWith("image/") ? entry.blob.type : "image/jpeg";
+  const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
+  const rawName = entry.fileName || fallbackName;
+  const safeName = /\.(jpe?g|png|webp|gif)$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
+  return new File([entry.blob], safeName, { type: mime });
+}
+
+function initWaPhotoPickerState(order, modalType = "budget", initialMode = "terms_only") {
+  const entryBundle = getOrderEntrySharePhotos(order);
+  const finishedList = getOrderFinishedPhotos(order);
+  const entryUrls = entryBundle.images.map((p) => p.url);
+  const finishedUrls = finishedList.map((p) => p.url);
+  const lastFinished = finishedUrls.length ? [finishedUrls[finishedUrls.length - 1]] : [];
+
+  const activeScope = modalType === "terms_only" ? "entry" : getWaScopeForBudgetMode(initialMode);
+
+  tempWaPhotoState = {
+    orderId: order ? order.id_orden : "",
+    modalType,
+    textareaId: modalType === "terms_only" ? "wa-terms-textarea" : "wa-budget-textarea",
+    activeScope,
+    scopes: {
+      entry: {
+        // Entrada / Recepción: pre-selecciona TODAS las fotos de entrada por defecto
+        sendPhoto: entryUrls.length > 0,
+        selectedUrls: entryUrls.slice(),
+        includeLink: false,
+        uploading: false,
+        activePreviewUrl: entryUrls[0] || "",
+        copyCycleIdx: 0,
+        touched: false
+      },
+      delivery: {
+        // Entrega / Trabajo Listo: pre-selecciona la foto más reciente/final por defecto; Jesús puede elegir varias y omitir intermedias
+        sendPhoto: finishedUrls.length > 0,
+        selectedUrls: lastFinished.slice(),
+        includeLink: false,
+        uploading: false,
+        activePreviewUrl: lastFinished[0] || "",
+        copyCycleIdx: 0,
+        touched: false
+      },
+      reference: {
+        // Presupuesto PDF / Detallado / Novedades: opcional desmarcado por defecto
+        sendPhoto: false,
+        selectedUrls: [],
+        includeLink: false,
+        uploading: false,
+        activePreviewUrl: "",
+        copyCycleIdx: 0,
+        touched: false
+      }
+    }
+  };
+  return tempWaPhotoState;
+}
+
+function getActiveWaPhotoScopeState() {
+  if (!tempWaPhotoState || !tempWaPhotoState.scopes) return null;
+  const key = tempWaPhotoState.activeScope || "entry";
+  return tempWaPhotoState.scopes[key] || tempWaPhotoState.scopes.entry;
+}
+
+function prefetchActiveWaSelectedPhotos(orderId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const sc = getActiveWaPhotoScopeState();
+  if (!order || !sc || !sc.sendPhoto || !sc.selectedUrls.length) return;
+  const scopeKey = tempWaPhotoState.activeScope;
+  const targets = sc.selectedUrls.filter(Boolean);
+  Promise.all(
+    targets.map((u, idx) => prefetchWaImageAsset(u, buildWaShareFileName(order, scopeKey, idx, targets.length)))
+  ).then(() => {
+    if (tempWaPhotoState.orderId === orderId && document.getElementById("wa-photo-picker-panel")) {
+      renderWaPhotoPickerPanel(orderId);
+    }
+  }).catch(() => {});
+}
+
+function updateWaTextareaLinksPreservingEdits(orderId) {
+  const ta = document.getElementById(tempWaPhotoState.textareaId || "wa-budget-textarea");
+  const sc = getActiveWaPhotoScopeState();
+  if (!ta || !sc) return;
+  const baseText = stripWaPhotoLinksBlock(ta.value);
+  if (sc.sendPhoto && sc.includeLink && sc.selectedUrls.length > 0) {
+    const block = buildWaPhotoLinksBlock(sc.selectedUrls, tempWaPhotoState.activeScope);
+    ta.value = block ? `${baseText}\n\n${block}` : baseText;
+  } else {
+    ta.value = baseText;
+  }
+  syncWaModalSendLinks(orderId);
+}
+
+function syncWaModalSendLinks(orderId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const ta = document.getElementById(tempWaPhotoState.textareaId || "wa-budget-textarea");
+  const textVal = ta ? ta.value : "";
+  const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
+  const waUrl = intlPhone ? buildWhatsAppSendUrl(order.telefono_cliente, textVal) : "#";
+  ["wa-modal-text-send-link", "wa-budget-send-link", "wa-terms-send-link"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.href = waUrl;
+  });
+}
+
+function renderWaModalFooterInnerHtml(order) {
+  if (!order) return "";
+  const sc = getActiveWaPhotoScopeState();
+  const hasActivePhotos = Boolean(sc && sc.sendPhoto && sc.selectedUrls.length > 0);
+  const taId = tempWaPhotoState.textareaId || "wa-budget-textarea";
+  const isBudgetModal = tempWaPhotoState.modalType !== "terms_only";
+  const safePhoneAttr = escapeHtml(order.telefono_cliente || "").replace(/'/g, "");
+  const cleanBefore = isBudgetModal ? `cleanEmptyBulletsBeforeWaSend('${safePhoneAttr}'); ` : "";
+  const taEl = document.getElementById(taId);
+  const curText = taEl ? taEl.value : "";
+  const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
+  const waUrl = intlPhone ? buildWhatsAppSendUrl(order.telefono_cliente, curText) : "#";
+  const countSuffix = hasActivePhotos && sc.selectedUrls.length > 1 ? ` (${sc.selectedUrls.length})` : "";
+  const pdfLabel = isBudgetModal ? "Nota de Entrega PDF" : "Nota de Entrega";
+
+  if (hasActivePhotos) {
+    return `
+      <div class="wa-modal-footer-group">
+        <button type="button" class="btn btn--ghost btn--sm" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+          <i class="fas fa-file-pdf" style="color:#38bdf8;"></i> ${pdfLabel}
+        </button>
+        <button type="button" class="btn btn--ghost btn--sm" onclick="${cleanBefore}copyTextToClipboard(document.getElementById('${taId}').value)">
+          <i class="fas fa-copy"></i> Texto
+        </button>
+        <button type="button" class="btn btn--ghost btn--sm" onclick="copyWaSelectedPhotoToClipboard('${order.id_orden}')" title="Copiar foto al portapapeles para pegar directo con Ctrl+V en WhatsApp">
+          <i class="fas fa-image" style="color:#38bdf8;"></i> Copiar Foto${sc.selectedUrls.length > 1 ? ` (${(sc.copyCycleIdx % sc.selectedUrls.length) + 1}/${sc.selectedUrls.length})` : ""}
+        </button>
+      </div>
+      <div class="wa-modal-footer-group">
+        <a id="wa-modal-text-send-link" href="${waUrl}" onclick="${cleanBefore}syncWaModalSendLinks('${order.id_orden}')" target="_blank" rel="noopener" class="btn btn--ghost btn--sm" style="text-decoration:none; border-color:rgba(34,197,94,0.45);" title="Abre el chat del cliente solo con el mensaje de texto">
+          <i class="fab fa-whatsapp" style="color:#22c55e;"></i> Solo Texto WA
+        </a>
+        <button type="button" class="btn btn--success btn--lg" onclick="sendWhatsAppModalWithPhotos('${order.id_orden}')">
+          <i class="fab fa-whatsapp"></i> Enviar con Foto${countSuffix}
+        </button>
+      </div>
+    `;
+  }
+
+  const soloBtnLabel = isBudgetModal ? "Enviar por WhatsApp" : "Enviar Términos por WhatsApp";
+  return `
+    <div class="wa-modal-footer-group">
+      <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
+        <i class="fas fa-file-pdf" style="color:#38bdf8;"></i> ${pdfLabel}
+      </button>
+      <button type="button" class="btn btn--ghost" onclick="${cleanBefore}copyTextToClipboard(document.getElementById('${taId}').value)">
+        <i class="fas fa-copy"></i> Copiar Texto
+      </button>
+    </div>
+    <div class="wa-modal-footer-group">
+      <a id="wa-modal-text-send-link" href="${waUrl}" onclick="${cleanBefore}syncWaModalSendLinks('${order.id_orden}')" target="_blank" rel="noopener" class="btn btn--success btn--lg" style="text-decoration:none;">
+        <i class="fab fa-whatsapp"></i> ${soloBtnLabel}
+      </a>
+    </div>
+  `;
+}
+
+function updateWaModalFooter(orderId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const footerInner = document.getElementById("wa-modal-footer-inner");
+  if (!order || !footerInner) return;
+  footerInner.innerHTML = renderWaModalFooterInnerHtml(order);
+  syncWaModalSendLinks(orderId);
+}
+
+function renderWaPhotoPickerPanel(orderId) {
+  const panel = document.getElementById("wa-photo-picker-panel");
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const sc = getActiveWaPhotoScopeState();
+  if (!panel || !order || !sc) return;
+
+  const scopeKey = tempWaPhotoState.activeScope || "entry";
+  const bundle = getWaScopePhotosBundle(order, scopeKey);
+  const photos = bundle.images || [];
+  const videos = bundle.videos || [];
+  const photoUrls = photos.map((p) => p.url);
+
+  // Mantener seleccionadas solo URLs aún vigentes
+  sc.selectedUrls = sc.selectedUrls.filter((u) => photoUrls.includes(u));
+  if (photos.length === 0) {
+    sc.sendPhoto = false;
+  } else if (sc.sendPhoto && sc.selectedUrls.length === 0) {
+    sc.selectedUrls = scopeKey === "entry" ? photoUrls.slice() : [photoUrls[photoUrls.length - 1]];
+  }
+  if (sc.copyCycleIdx >= sc.selectedUrls.length) sc.copyCycleIdx = 0;
+
+  // Actualizar contadores en pestañas si estamos en modal multi-pestaña
+  const delTabDot = document.getElementById("wa-tab-delivery-dot");
+  if (delTabDot) {
+    const finCnt = getOrderFinishedPhotos(order).length;
+    delTabDot.innerHTML = finCnt > 0 ? `<span class="wa-tab-photo-dot" title="${finCnt} foto(s) del trabajo terminado"><i class="fas fa-camera"></i> ${finCnt}</span>` : "";
+  }
+  const entTabDot = document.getElementById("wa-tab-entry-dot");
+  if (entTabDot) {
+    const entCnt = getOrderEntrySharePhotos(order).images.length;
+    entTabDot.innerHTML = entCnt > 0 ? `<span class="wa-tab-photo-dot" title="${entCnt} foto(s) de recepción"><i class="fas fa-camera"></i> ${entCnt}</span>` : "";
+  }
+
+  const isEntryScope = scopeKey === "entry";
+  const isDeliveryScope = scopeKey === "delivery";
+  const panelTitle = isDeliveryScope
+    ? "Fotos del Trabajo Terminado (Entrega)"
+    : isEntryScope
+      ? "Fotos de Entrada / Recepción"
+      : "Adjuntar Foto de la Orden (Opcional)";
+  const panelIconColor = isEntryScope ? "#38bdf8" : "#10b981";
+  const emptyDesc = isDeliveryScope
+    ? "Esta orden aún no tiene fotos de trabajos terminados ni entrega. Puedes enviar solo el texto o adjuntar una foto aquí mismo (+ Foto / Cámara)."
+    : "Esta orden todavía no tiene fotos de recepción cargadas. Puedes enviar solo el comprobante o subir fotos aquí mismo (+ Foto / Cámara).";
+
+  const primaryUrl = (sc.activePreviewUrl && sc.selectedUrls.includes(sc.activePreviewUrl))
+    ? sc.activePreviewUrl
+    : (sc.selectedUrls[0] || photoUrls[photoUrls.length - 1] || "");
+  const primaryObj = photos.find((p) => p.url === primaryUrl) || photos[photos.length - 1] || null;
+  const primaryIdx = primaryObj ? Math.max(0, photos.indexOf(primaryObj)) : 0;
+  const allReadyCount = sc.selectedUrls.filter((u) => {
+    const c = tempWaMediaCache.get(u);
+    return Boolean(c && c.blob);
+  }).length;
+  const anyCorsFail = sc.selectedUrls.some((u) => {
+    const c = tempWaMediaCache.get(u);
+    return Boolean(c && c.ready && !c.corsOk);
+  });
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test((typeof navigator !== "undefined" && navigator.userAgent) || "");
+  const allSelected = photos.length > 1 && sc.sendPhoto && sc.selectedUrls.length === photos.length;
+
+  let statusBadgeHtml = "";
+  if (sc.uploading) {
+    statusBadgeHtml = `<span class="wa-photo-status-pill is-info"><i class="fas fa-spinner fa-spin"></i> Subiendo foto a la nube...</span>`;
+  } else if (!sc.sendPhoto) {
+    statusBadgeHtml = `<span class="wa-photo-status-pill is-muted"><i class="fas fa-comment-dots"></i> Solo texto · No se enviará foto</span>`;
+  } else if (sc.selectedUrls.length > 0 && allReadyCount === sc.selectedUrls.length) {
+    statusBadgeHtml = `<span class="wa-photo-status-pill is-ok"><i class="fas fa-check-circle"></i> Foto lista para enviar${sc.selectedUrls.length > 1 ? ` (${sc.selectedUrls.length} seleccionadas)` : ""}</span>`;
+  } else if (anyCorsFail && allReadyCount === 0) {
+    statusBadgeHtml = `<span class="wa-photo-status-pill is-warn"><i class="fas fa-link"></i> Se enviará con enlace HD en el mensaje</span>`;
+  } else {
+    statusBadgeHtml = `<span class="wa-photo-status-pill is-info"><i class="fas fa-spinner fa-spin"></i> Preparando imagen${sc.selectedUrls.length > 1 ? ` (${allReadyCount}/${sc.selectedUrls.length})` : ""}...</span>`;
+  }
+
+  const galleryAttr = JSON.stringify(photoUrls).replace(/"/g, "&quot;");
+  const safePrimaryUrlJs = primaryUrl ? String(primaryUrl).replace(/\\/g, "\\\\").replace(/'/g, "\\'") : "";
+  const primaryTitle = sc.selectedUrls.length > 1
+    ? `${sc.selectedUrls.length} fotos seleccionadas${primaryObj ? ` · Vista: ${primaryObj.label}` : ""}`
+    : (primaryObj ? primaryObj.label : "Foto seleccionada");
+
+  const videosRowHtml = videos.length > 0
+    ? `
+      <div class="wa-photo-videos-note">
+        <i class="fas fa-video" style="color:#f87171;"></i>
+        <strong>Videos (${videos.length}):</strong>
+        ${videos.map((v) => {
+          const viewUrl = getVideoExternalViewUrl(v.url);
+          const safeViewJs = String(viewUrl).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+          return `
+            <button type="button" class="btn btn--ghost btn--xs" style="padding:2px 7px; font-size:10px;" onclick="copyTextToClipboard('${safeViewJs}', 'Enlace de ${escapeHtml(v.label)} copiado para WhatsApp.')" title="Copiar enlace del video para pegar en WhatsApp">
+              <i class="fas fa-link"></i> ${escapeHtml(v.label)}
+            </button>
+          `;
+        }).join("")}
+      </div>
+    `
+    : "";
+
+  panel.className = `wa-photo-picker-box ${isEntryScope ? "is-entry-scope" : ""}`;
+  panel.innerHTML = `
+    <div class="wa-photo-picker-head">
+      <label class="wa-photo-toggle-label">
+        <input type="checkbox" id="wa-photo-send-toggle" ${sc.sendPhoto && photos.length > 0 ? "checked" : ""} ${photos.length === 0 ? "disabled" : ""} onchange="toggleWaPhotoSendEnabled('${order.id_orden}', this.checked)" />
+        <span><i class="fas fa-camera" style="color:${panelIconColor};"></i> ${panelTitle}</span>
+        <span class="wa-photo-status-pill ${sc.sendPhoto && photos.length > 0 ? "is-ok" : "is-muted"}">
+          ${photos.length === 0 ? "Sin foto" : (sc.sendPhoto ? `Opcional · Se enviará (${sc.selectedUrls.length})` : "Opcional · Solo texto")}
+        </span>
+      </label>
+      <div style="display:flex; gap:5px; flex-wrap:wrap;">
+        <label class="btn btn--ghost btn--xs" style="cursor:pointer;" title="Adjuntar 1 o varias fotos desde tu galería">
+          <i class="fas fa-plus"></i> ${photos.length > 0 ? "Foto" : "Subir Foto"}
+          <input type="file" accept="image/*" multiple style="display:none;" onchange="handleWaExtraPhotoUpload('${order.id_orden}', this)" />
+        </label>
+        <label class="btn btn--ghost btn--xs" style="cursor:pointer;" title="Tomar foto directa con la cámara">
+          <i class="fas fa-camera"></i>
+          <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleWaExtraPhotoUpload('${order.id_orden}', this)" />
+        </label>
+      </div>
+    </div>
+
+    ${photos.length === 0 ? `
+      <div class="wa-photo-empty-box">
+        <i class="fas fa-image" style="font-size:18px; color:${panelIconColor}; opacity:0.75;"></i>
+        <span>${emptyDesc}</span>
+      </div>
+    ` : `
+      <div class="wa-photo-preview-card ${sc.sendPhoto ? "" : "is-skipped"}">
+        <img src="${escapeHtml(primaryUrl)}" alt="${escapeHtml(primaryTitle)}" onclick="openPhotoLightbox('${safePrimaryUrlJs}', 'Orden #${escapeHtml(order.codigo_troquel)} · ${escapeHtml(primaryObj ? primaryObj.tooltip : "")}', ${galleryAttr}, ${primaryIdx})" title="Toca para ampliar en pantalla completa" />
+        <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:5px;">
+          <div style="font-weight:800; font-size:12.5px; color:var(--text-main); word-break:break-word;">
+            ${escapeHtml(primaryTitle)}
+          </div>
+          <div>${statusBadgeHtml}</div>
+          <div style="font-size:11px; color:var(--text-muted); line-height:1.38;">
+            ${sc.sendPhoto
+              ? (isMobile
+                  ? "Al pulsar <strong>Enviar con Foto</strong> se adjuntará(n) la(s) foto(s) elegida(s) con el mensaje. Desmarca arriba si prefieres solo texto."
+                  : "En PC usa <strong>Copiar Foto</strong> o <strong>Enviar con Foto</strong> (copia la foto y abre el chat del cliente para pegar con Ctrl+V). Desmarca arriba si prefieres solo texto.")
+              : "Envío de fotos desactivado. Marca la casilla de arriba o toca una miniatura para incluirla."}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="wa-photo-thumbs-bar">
+          <span style="font-size:11px; color:var(--text-muted); font-weight:700;">
+            ${isDeliveryScope
+              ? `Fotos de tareas terminadas / entrega (${photos.length}) — toca para elegir solo las finales:`
+              : `Fotos disponibles (${photos.length}) — toca para elegir:`}
+          </span>
+          ${photos.length > 1 ? `
+            <button type="button" class="btn btn--ghost btn--xs" style="padding:2px 8px; font-size:10.5px;" onclick="toggleWaPhotoSelectAll('${order.id_orden}')">
+              ${allSelected ? "Dejar solo 1" : `Seleccionar todas (${photos.length})`}
+            </button>
+          ` : ""}
+        </div>
+        <div class="wa-photo-thumbs-grid">
+          ${photos.map((p, idx) => {
+            const isSel = sc.sendPhoto && sc.selectedUrls.includes(p.url);
+            return `
+              <button type="button" class="wa-photo-chip-btn ${isSel ? "is-selected" : ""}" onclick="toggleWaPhotoChipSelection('${order.id_orden}', ${idx})" title="${escapeHtml(p.tooltip || p.label)}${isSel ? " — Toca para quitar" : " — Toca para seleccionar"}">
+                <img src="${escapeHtml(p.url)}" alt="${escapeHtml(p.label)}" />
+                <span class="wa-photo-chip-check"><i class="fas ${isSel ? "fa-check" : "fa-plus"}"></i></span>
+                <span class="wa-photo-chip-label">${escapeHtml(p.shortLabel || p.label)}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+      </div>
+
+      ${sc.sendPhoto ? `
+        <label class="wa-photo-hd-link-toggle">
+          <input type="checkbox" id="wa-photo-include-link" ${sc.includeLink ? "checked" : ""} onchange="toggleWaPhotoIncludeLink('${order.id_orden}', this.checked)" />
+          <span>Incluir también enlace HD de la foto dentro del texto del mensaje</span>
+        </label>
+      ` : ""}
+    `}
+    ${videosRowHtml}
+  `;
+
+  updateWaModalFooter(orderId);
+}
+
+function toggleWaPhotoSendEnabled(orderId, checked) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const sc = getActiveWaPhotoScopeState();
+  if (!order || !sc) return;
+  const scopeKey = tempWaPhotoState.activeScope;
+  const photos = getWaScopePhotosBundle(order, scopeKey).images;
+  sc.touched = true;
+  sc.sendPhoto = Boolean(checked) && photos.length > 0;
+  if (sc.sendPhoto && sc.selectedUrls.length === 0 && photos.length > 0) {
+    sc.selectedUrls = scopeKey === "entry" ? photos.map((p) => p.url) : [photos[photos.length - 1].url];
+    sc.activePreviewUrl = sc.selectedUrls[0];
+  }
+  sc.copyCycleIdx = 0;
+  renderWaPhotoPickerPanel(orderId);
+  updateWaTextareaLinksPreservingEdits(orderId);
+  if (sc.sendPhoto) prefetchActiveWaSelectedPhotos(orderId);
+}
+
+function toggleWaPhotoChipSelection(orderId, idx) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const sc = getActiveWaPhotoScopeState();
+  if (!order || !sc) return;
+  const scopeKey = tempWaPhotoState.activeScope;
+  const photos = getWaScopePhotosBundle(order, scopeKey).images;
+  const target = photos[idx];
+  if (!target || !target.url) return;
+  sc.touched = true;
+
+  if (!sc.sendPhoto) {
+    sc.sendPhoto = true;
+    sc.selectedUrls = [target.url];
+    sc.activePreviewUrl = target.url;
+  } else if (sc.selectedUrls.includes(target.url)) {
+    sc.selectedUrls = sc.selectedUrls.filter((u) => u !== target.url);
+    if (sc.selectedUrls.length === 0) {
+      sc.sendPhoto = false;
+      sc.activePreviewUrl = "";
+    } else if (sc.activePreviewUrl === target.url) {
+      sc.activePreviewUrl = sc.selectedUrls[sc.selectedUrls.length - 1];
+    }
+  } else {
+    sc.selectedUrls = [...sc.selectedUrls, target.url];
+    sc.activePreviewUrl = target.url;
+  }
+  sc.copyCycleIdx = Math.max(0, sc.selectedUrls.indexOf(sc.activePreviewUrl));
+  renderWaPhotoPickerPanel(orderId);
+  updateWaTextareaLinksPreservingEdits(orderId);
+  if (sc.sendPhoto) prefetchActiveWaSelectedPhotos(orderId);
+}
+
+function toggleWaPhotoSelectAll(orderId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const sc = getActiveWaPhotoScopeState();
+  if (!order || !sc) return;
+  const scopeKey = tempWaPhotoState.activeScope;
+  const photos = getWaScopePhotosBundle(order, scopeKey).images;
+  if (!photos.length) return;
+  sc.touched = true;
+  if (sc.sendPhoto && sc.selectedUrls.length === photos.length) {
+    const keepUrl = scopeKey === "entry" ? photos[0].url : photos[photos.length - 1].url;
+    sc.selectedUrls = [keepUrl];
+    sc.activePreviewUrl = keepUrl;
+  } else {
+    sc.sendPhoto = true;
+    sc.selectedUrls = photos.map((p) => p.url);
+    sc.activePreviewUrl = scopeKey === "entry" ? photos[0].url : photos[photos.length - 1].url;
+  }
+  sc.copyCycleIdx = 0;
+  renderWaPhotoPickerPanel(orderId);
+  updateWaTextareaLinksPreservingEdits(orderId);
+  if (sc.sendPhoto) prefetchActiveWaSelectedPhotos(orderId);
+}
+
+function toggleWaPhotoIncludeLink(orderId, checked) {
+  const sc = getActiveWaPhotoScopeState();
+  if (!sc) return;
+  sc.includeLink = Boolean(checked);
+  updateWaTextareaLinksPreservingEdits(orderId);
+}
+
+async function handleWaExtraPhotoUpload(orderId, inputEl) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const sc = getActiveWaPhotoScopeState();
+  const files = Array.from((inputEl && inputEl.files) ? inputEl.files : []).filter((f) => f && !isVideoFile(f));
+  if (!order || !sc || !files.length) return;
+
+  const scopeKey = tempWaPhotoState.activeScope || "entry";
+  const orderFolder = buildOrderDriveFolderName(order);
+  const category = scopeKey === "delivery" ? "entrega_final" : "recepcion_pieza";
+  const targetArr = scopeKey === "delivery"
+    ? (Array.isArray(order.galeria_fotos_entrega) ? order.galeria_fotos_entrega : (order.galeria_fotos_entrega = []))
+    : (Array.isArray(order.galeria_fotos_pieza) ? order.galeria_fotos_pieza : (order.galeria_fotos_pieza = []));
+
+  sc.uploading = true;
+  sc.touched = true;
+  renderWaPhotoPickerPanel(orderId);
+
+  let uploadedCount = 0;
+  try {
+    // Procesamiento secuencial seguro para teléfonos Android con poca RAM
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const compressed = await compressImageFastLocal(f, 1200, 195000);
+      if (!compressed || !compressed.driveDataUrl) continue;
+      const localBlob = dataUrlToBlob(compressed.driveDataUrl);
+      const fallbackPreview = compressed.getFallback();
+      let finalUrl = fallbackPreview;
+      try {
+        const remoteUrl = await uploadImageDataUrlToDrive(compressed.driveDataUrl, category, 24000, {
+          orderFolder,
+          codigoTroquel: order.codigo_troquel,
+          clienteNombre: order.nombre_cliente,
+          category,
+          fallbackDataUrl: fallbackPreview
+        });
+        if (remoteUrl && remoteUrl.startsWith("http")) finalUrl = remoteUrl;
+      } catch (eUp) {}
+
+      if (!targetArr.includes(finalUrl)) targetArr.push(finalUrl);
+      const entry = {
+        url: finalUrl,
+        blob: localBlob,
+        pngBlob: null,
+        fileName: buildWaShareFileName(order, scopeKey, i, files.length),
+        ready: true,
+        corsOk: true,
+        promise: null
+      };
+      tempWaMediaCache.set(finalUrl, entry);
+      convertBlobToPngBlob(localBlob).then((png) => { entry.pngBlob = png; }).catch(() => {});
+
+      sc.sendPhoto = true;
+      if (!sc.selectedUrls.includes(finalUrl)) sc.selectedUrls.push(finalUrl);
+      sc.activePreviewUrl = finalUrl;
+      uploadedCount++;
+    }
+
+    if (uploadedCount > 0) {
+      const nowTs = Date.now();
+      order.photos_updated_at = Math.max(nowTs, (Number(order.photos_updated_at) || 0) + 1);
+      order.updated_at = Math.max(nowTs, (Number(order.updated_at) || 0) + 1);
+      saveDatabase(`Foto WhatsApp (${scopeKey === "delivery" ? "Entrega" : "Recepción"}) #${order.codigo_troquel}`);
+      renderScreen();
+      showToast(
+        uploadedCount > 1
+          ? `📸 ${uploadedCount} fotos guardadas en la orden y listas para enviar.`
+          : "📸 Foto guardada en la orden y lista para enviar.",
+        "success"
+      );
+    }
+  } catch (err) {
+    showToast("No se pudo procesar alguna foto seleccionada.", "error");
+  } finally {
+    sc.uploading = false;
+    if (inputEl) {
+      try { inputEl.value = ""; } catch (e0) {}
+    }
+    renderWaPhotoPickerPanel(orderId);
+    updateWaTextareaLinksPreservingEdits(orderId);
+  }
+}
+
+async function copyWaSelectedPhotoToClipboard(orderId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  const sc = getActiveWaPhotoScopeState();
+  if (!order || !sc || !sc.selectedUrls.length) {
+    showToast("Selecciona primero al menos una foto.", "warning");
+    return false;
+  }
+  const total = sc.selectedUrls.length;
+  const idx = total > 1 ? (sc.copyCycleIdx % total) : 0;
+  const url = sc.selectedUrls[idx];
+  const scopeKey = tempWaPhotoState.activeScope;
+  const bundle = getWaScopePhotosBundle(order, scopeKey);
+  const metaObj = (bundle.images || []).find((p) => p.url === url);
+  const labelTxt = metaObj ? metaObj.label : `Foto ${idx + 1}`;
+
+  try {
+    if (!navigator.clipboard || typeof window.ClipboardItem === "undefined") {
+      throw new Error("Clipboard de imágenes no soportado");
+    }
+    const cached = tempWaMediaCache.get(url);
+    const entry = (cached && cached.ready)
+      ? cached
+      : await prefetchWaImageAsset(url, buildWaShareFileName(order, scopeKey, idx, total));
+    if (entry && entry.blob) {
+      const pngBlob = entry.pngBlob || await convertBlobToPngBlob(entry.blob);
+      entry.pngBlob = pngBlob;
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+      sc.activePreviewUrl = url;
+      if (total > 1) {
+        sc.copyCycleIdx = (idx + 1) % total;
+        renderWaPhotoPickerPanel(orderId);
+        showToast(`📋 Foto ${idx + 1}/${total} copiada (${labelTxt}). Pégala con Ctrl+V en WhatsApp · Pulsa de nuevo para la siguiente.`, "success");
+      } else {
+        showToast(`📋 ¡Foto copiada (${labelTxt})! Pégala directo en WhatsApp con Ctrl+V.`, "success");
+      }
+      return true;
+    }
+  } catch (e) {}
+
+  await downloadOrderPhotoFile(url, buildWaShareFileName(order, scopeKey, idx, total));
+  showToast("Tu navegador no permitió copiar al portapapeles; descargamos la foto para que la adjuntes directo.", "info");
+  return false;
+}
+
+async function sendWhatsAppModalWithPhotos(orderId) {
+  const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
+  if (!order) return;
+  const sc = getActiveWaPhotoScopeState();
+  const scopeKey = tempWaPhotoState.activeScope || "entry";
+  const taId = tempWaPhotoState.textareaId || "wa-budget-textarea";
+  if (tempWaPhotoState.modalType !== "terms_only") {
+    cleanEmptyBulletsBeforeWaSend(order.telefono_cliente);
+  }
+  const ta = document.getElementById(taId);
+  let text = ta ? ta.value : "";
+
+  if (!sc || !sc.sendPhoto || !sc.selectedUrls.length) {
+    window.open(buildWhatsAppSendUrl(order.telefono_cliente, text), "_blank", "noopener");
+    return;
+  }
+
+  const selectedUrls = sc.selectedUrls.slice();
+  const allReadySync = selectedUrls.every((u) => {
+    const c = tempWaMediaCache.get(u);
+    return Boolean(c && c.ready);
+  });
+  const entries = allReadySync
+    ? selectedUrls.map((u) => tempWaMediaCache.get(u))
+    : await Promise.all(
+        selectedUrls.map((u, idx) => prefetchWaImageAsset(u, buildWaShareFileName(order, scopeKey, idx, selectedUrls.length)))
+      );
+
+  const filesToShare = entries
+    .map((entry, idx) => buildShareFileFromWaEntry(entry, buildWaShareFileName(order, scopeKey, idx, selectedUrls.length)))
+    .filter(Boolean);
+
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test((typeof navigator !== "undefined" && navigator.userAgent) || "");
+  const shareTitle = scopeKey === "delivery"
+    ? `Trabajo Listo — Orden #${order.codigo_troquel}`
+    : `Comprobante Recepción — Orden #${order.codigo_troquel}`;
+
+  // 1) MÓVIL (Android / iOS): Web Share Level 2 envía la(s) FOTO(S) REAL(ES) + TEXTO directo a WhatsApp
+  if (isMobile && filesToShare.length > 0 && navigator.share && (!navigator.canShare || navigator.canShare({ files: [filesToShare[0]] }))) {
+    let shareFiles = filesToShare;
+    try {
+      if (navigator.canShare) {
+        if (navigator.canShare({ files: filesToShare })) shareFiles = filesToShare;
+        else if (navigator.canShare({ files: [filesToShare[0]] })) shareFiles = [filesToShare[0]];
+        else shareFiles = [];
+      }
+    } catch (e) {}
+    if (shareFiles.length > 0) {
+      try {
+        try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {}); } catch (e) {}
+        await navigator.share({
+          files: shareFiles,
+          title: shareTitle,
+          text
+        });
+        showToast(
+          shareFiles.length > 1
+            ? `📸 ${shareFiles.length} fotos y mensaje listos para WhatsApp (el texto también quedó copiado por respaldo).`
+            : "📸 Foto y mensaje listos para WhatsApp (el texto también quedó copiado por respaldo).",
+          "success"
+        );
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (err && err.name === "NotAllowedError") {
+          showToast("Fotos preparadas en memoria. Toca 'Enviar con Foto' nuevamente para abrir WhatsApp.", "warning");
+          return;
+        }
+      }
+    }
+  }
+
+  // 2) PC / ESCRITORIO: Copia la foto real al portapapeles y abre el chat del cliente vía api.whatsapp.com/send
+  const primaryIdx = Math.max(0, selectedUrls.indexOf(sc.activePreviewUrl));
+  const primaryEntry = entries[primaryIdx] || entries.find((e) => e && e.blob);
+  let copiedImg = false;
+  if (primaryEntry && primaryEntry.blob) {
+    try {
+      if (navigator.clipboard && typeof window.ClipboardItem !== "undefined") {
+        const pngBlob = primaryEntry.pngBlob || await convertBlobToPngBlob(primaryEntry.blob);
+        primaryEntry.pngBlob = pngBlob;
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+        copiedImg = true;
+      }
+    } catch (e) {}
+  }
+
+  if (!copiedImg) {
+    const linkBlock = buildWaPhotoLinksBlock(selectedUrls, scopeKey);
+    if (linkBlock && !text.includes(linkBlock)) {
+      text = `${text.trimEnd()}\n\n${linkBlock}`;
+    }
+  }
+
+  window.open(buildWhatsAppSendUrl(order.telefono_cliente, text), "_blank", "noopener");
+  if (copiedImg) {
+    const extraNote = selectedUrls.length > 1
+      ? `<p style="font-size:12px; margin-top:6px; color:#64748b;">En PC se copió la foto principal. Si deseas pegar las demás (${selectedUrls.length} seleccionadas), vuelve al modal y toca <strong>Copiar Foto</strong> para copiar la siguiente, o activa la casilla de enlaces HD.</p>`
+      : "";
+    Swal.fire({
+      icon: "success",
+      title: "¡Foto copiada y chat abierto!",
+      html: `<p style="font-size:13.5px;">Abrimos el chat de <strong>${escapeHtml(order.nombre_cliente)}</strong> con el mensaje de la <strong>Orden #${escapeHtml(order.codigo_troquel)}</strong>.</p><p style="font-size:13.5px; margin-top:8px; color:#10b981;"><strong>Solo presiona <kbd>Ctrl + V</kbd> en WhatsApp para pegar la foto y enviar.</strong></p>${extraNote}`,
+      confirmButtonColor: "#182254",
+      confirmButtonText: "Entendido"
+    });
+  } else {
+    showToast("💬 Chat de WhatsApp abierto con enlace HD de las fotos.", "info");
+  }
 }
 
 async function copyOrderPhotoToClipboard(url, label = "Foto Recepción") {
@@ -26841,142 +27882,18 @@ async function downloadAllOrderReceptionPhotos(orderId) {
 }
 
 async function shareWhatsAppTextWithReceptionPhotos(orderId, textareaId = "wa-budget-textarea") {
+  if (tempWaPhotoState && tempWaPhotoState.orderId === orderId && document.getElementById("wa-photo-picker-panel")) {
+    return sendWhatsAppModalWithPhotos(orderId);
+  }
   const order = (db.ordenes || []).find((o) => o.id_orden === orderId);
   if (!order) return;
   const ta = document.getElementById(textareaId);
-  const baseTextMsg = ta ? ta.value : buildWhatsAppTermsOnlyPlainText(order);
-  const allMedia = getOrderReceptionPhotos(order);
-  const imageItems = allMedia.filter((p) => !p.isVideo);
-  const videoItems = allMedia.filter((p) => p.isVideo);
-  const videoLinksText = videoItems.length
-    ? "\n\n🎥 *Videos de Recepción:*\n" + videoItems.map((v) => `• ${v.label}: ${getVideoExternalViewUrl(v.url)}`).join("\n")
-    : "";
-  const textMsg = baseTextMsg + videoLinksText;
-
-  if (!imageItems.length) {
-    const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-    if (intlPhone) window.open(buildWhatsAppSendUrl(order.telefono_cliente, textMsg), "_blank", "noopener");
-    return;
-  }
-
-  try {
-    if (navigator.share) {
-      const files = [];
-      for (let i = 0; i < imageItems.length; i++) {
-        try {
-          const blob = await resolveImageUrlToBlob(imageItems[i].url);
-          const ext = blob.type && blob.type.includes("png") ? "png" : "jpg";
-          const fname = `Orden_${order.codigo_troquel}_${imageItems[i].label.replace(/[^a-z0-9]+/gi, "_")}.${ext}`;
-          files.push(new File([blob], fname, { type: blob.type || "image/jpeg" }));
-        } catch (e) {}
-      }
-      if (files.length && (!navigator.canShare || navigator.canShare({ files }))) {
-        await navigator.share({
-          title: `Comprobante Recepción Orden #${order.codigo_troquel}`,
-          text: textMsg,
-          files
-        });
-        showToast("Compartido con texto + fotos de recepción.");
-        return;
-      }
-    }
-  } catch (err) {
-    if (err && err.name === "AbortError") return;
-  }
-
-  // Fallback para PC / navegadores sin Web Share de archivos: copia texto y descarga las fotos para adjuntar rápido
-  try {
-    await copyTextToClipboard(textMsg);
-  } catch (e) {}
-  await downloadAllOrderReceptionPhotos(orderId);
-  const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-  if (intlPhone) {
-    window.open(buildWhatsAppSendUrl(order.telefono_cliente, textMsg), "_blank", "noopener");
-  }
-  showToast("WhatsApp abierto y archivos listos: adjunta al chat del cliente.", "info");
+  const textMsg = ta ? ta.value : buildWhatsAppTermsOnlyPlainText(order);
+  window.open(buildWhatsAppSendUrl(order.telefono_cliente, textMsg), "_blank", "noopener");
 }
 
 function renderWhatsAppReceptionPhotosStripHtml(order, textareaId = "wa-budget-textarea") {
-  const photos = getOrderReceptionPhotos(order);
-  if (!photos.length) {
-    return `
-      <div class="wa-reception-photos-card" style="opacity:0.85;">
-        <div style="font-size:11.5px; color:var(--text-muted); display:flex; align-items:center; gap:6px;">
-          <i class="fas fa-photo-film" style="color:#38bdf8;"></i>
-          <span>Esta orden aún no tiene fotos ni videos iniciales de <strong>Pieza</strong> o <strong>Repuestos</strong> cargados en Recepción.</span>
-        </div>
-      </div>
-    `;
-  }
-  const galleryUrls = photos.map((p) => p.url);
-  const galleryAttr = JSON.stringify(galleryUrls).replace(/"/g, "&quot;");
-  const thumbsHtml = photos
-    .map((p, idx) => {
-      const safeUrlJs = String(p.url).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-      const safeLabelJs = String(p.label).replace(/'/g, "\\'");
-      const safeFileJs = `Orden_${order.codigo_troquel}_${p.label.replace(/[^a-z0-9]+/gi, "_")}.jpg`;
-      if (p.isVideo) {
-        const viewUrl = getVideoExternalViewUrl(p.url);
-        return `
-          <div class="wa-reception-photo-item">
-            ${renderMediaThumbHtml(p.url, {
-              size: "sm",
-              alt: p.label,
-              style: "width:100%; height:72px; border-radius:8px; cursor:pointer;",
-              title: "Clic para reproducir video",
-              onclick: `openPhotoLightbox('${safeUrlJs}', 'Recepción Orden #${order.codigo_troquel} — ${safeLabelJs}', ${galleryAttr}, ${idx})`
-            })}
-            <div class="wa-reception-photo-label">${escapeHtml(p.label)}</div>
-            <div style="display:flex; gap:4px; width:100%;">
-              <button type="button" class="btn btn--ghost btn--xs" style="flex:1; padding:2px 4px; font-size:10px;" onclick="copyTextToClipboard('${String(viewUrl).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Enlace del video copiado para WhatsApp.')" title="Copiar enlace del video en Drive para enviar por WhatsApp">
-                <i class="fas fa-link"></i> Link
-              </button>
-              <a href="${escapeHtml(viewUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn--ghost btn--xs" style="padding:2px 5px; font-size:10px; text-decoration:none;" title="Abrir video en Google Drive">
-                <i class="fab fa-google-drive"></i>
-              </a>
-            </div>
-          </div>
-        `;
-      }
-      return `
-        <div class="wa-reception-photo-item">
-          <img src="${p.url}" alt="${escapeHtml(p.label)}" onclick="openPhotoLightbox('${safeUrlJs}', 'Recepción Orden #${order.codigo_troquel} — ${safeLabelJs}', ${galleryAttr}, ${idx})" title="Clic para ampliar" />
-          <div class="wa-reception-photo-label">${escapeHtml(p.label)}</div>
-          <div style="display:flex; gap:4px; width:100%;">
-            <button type="button" class="btn btn--ghost btn--xs" style="flex:1; padding:2px 4px; font-size:10px;" onclick="copyOrderPhotoToClipboard('${safeUrlJs}', '${safeLabelJs}')" title="Copiar foto para pegar con Ctrl+V en WhatsApp">
-              <i class="fas fa-copy"></i> Copiar
-            </button>
-            <button type="button" class="btn btn--ghost btn--xs" style="padding:2px 5px; font-size:10px;" onclick="downloadOrderPhotoFile('${safeUrlJs}', '${safeFileJs}')" title="Descargar imagen">
-              <i class="fas fa-download"></i>
-            </button>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-
-  return `
-    <div class="wa-reception-photos-card">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:4px;">
-        <div style="font-size:12px; font-weight:900; color:#38bdf8; display:flex; align-items:center; gap:6px;">
-          <i class="fas fa-images"></i> Fotos Iniciales de Recepción (Pieza + Repuestos)
-          <span style="background:rgba(56,189,248,0.2); color:#7dd3fc; padding:1px 7px; border-radius:99px; font-size:10.5px;">${photos.length} foto(s)</span>
-        </div>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button type="button" class="btn btn--transfer-sky btn--xs" onclick="shareWhatsAppTextWithReceptionPhotos('${order.id_orden}', '${textareaId}')" title="En teléfono envía el texto y todas las fotos juntos a WhatsApp; en PC abre WhatsApp y descarga las fotos">
-            <i class="fas fa-share-nodes"></i> Enviar Texto + Fotos (WhatsApp)
-          </button>
-          <button type="button" class="btn btn--ghost btn--xs" onclick="downloadAllOrderReceptionPhotos('${order.id_orden}')" title="Descargar todas las fotos iniciales para adjuntar en WhatsApp Web">
-            <i class="fas fa-download"></i> Descargar Todas
-          </button>
-        </div>
-      </div>
-      <div style="font-size:11px; color:var(--text-muted); margin-bottom:4px;">
-        En <strong>celular</strong> pulsa <em>"Enviar Texto + Fotos"</em> para mandar comprobante e imágenes juntas a WhatsApp. En <strong>PC</strong> usa <em>"Copiar"</em> y pega (Ctrl+V) directo en el chat.
-      </div>
-      <div class="wa-reception-photos-strip">${thumbsHtml}</div>
-    </div>
-  `;
+  return `<div id="wa-photo-picker-panel" class="wa-photo-picker-box"></div>`;
 }
 
 function buildWhatsAppTermsOnlyPlainText(order, overrideTemplates) {
@@ -26992,19 +27909,21 @@ function buildWhatsAppTermsOnlyPlainText(order, overrideTemplates) {
 
 function syncWhatsAppLinkByIds(textareaId, linkId, rawPhone) {
   const ta = document.getElementById(textareaId);
-  const link = document.getElementById(linkId);
-  if (!ta || !link) return;
+  if (!ta) return;
   const intlPhone = formatWhatsAppPhone(rawPhone);
-  link.href = intlPhone ? buildWhatsAppSendUrl(rawPhone, ta.value) : "#";
+  const url = intlPhone ? buildWhatsAppSendUrl(rawPhone, ta.value) : "#";
+  const link = document.getElementById(linkId);
+  if (link) link.href = url;
+  const dynLink = document.getElementById("wa-modal-text-send-link");
+  if (dynLink) dynLink.href = url;
 }
 
 function openWhatsAppTermsOnlyModal(orderId) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
+  initWaPhotoPickerState(order, "terms_only", "terms_only");
   const textMsg = buildWhatsAppTermsOnlyPlainText(order);
-  const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-  const waUrl = intlPhone ? buildWhatsAppSendUrl(order.telefono_cliente, textMsg) : "#";
   const safePhoneAttr = escapeHtml(order.telefono_cliente || "").replace(/'/g, "");
   const canEditTpl = canUserAccessCloudAdminModal(currentUser);
 
@@ -27022,11 +27941,11 @@ function openWhatsAppTermsOnlyModal(orderId) {
           ${canEditTpl ? `<button type="button" class="wa-edit-tpl-btn" onclick="openWhatsAppTemplatesModal({ initialTab: 'terms_only', returnOrderId: '${order.id_orden}', returnModalType: 'terms_only' })"><i class="fas fa-pen"></i> Editar Plantillas</button>` : ""}
         </div>
         <p style="font-size:12px; color:var(--text-muted); margin-top:6px; line-height:1.45;">
-          Este mensaje confirma al cliente <strong>${order.nombre_cliente}</strong> la custodia de su pieza con el <strong>Troquel #${order.codigo_troquel}</strong> y las políticas del taller, <strong>sin montos ni precios</strong>. Ideal para enviar justo al recibir la pieza antes del presupuesto formal.
+          Este mensaje confirma al cliente <strong>${order.nombre_cliente}</strong> la custodia de su pieza con el <strong>Troquel #${order.codigo_troquel}</strong> y las políticas del taller, <strong>sin montos ni precios</strong>. Todas las fotos de entrada vienen pre-seleccionadas para enviarlas juntas en 1 toque.
         </p>
       </div>
 
-      ${renderWhatsAppReceptionPhotosStripHtml(order, "wa-terms-textarea")}
+      <div id="wa-photo-picker-panel" class="wa-photo-picker-box is-entry-scope"></div>
 
       <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:8px;">
         Mensaje listo para enviar al WhatsApp <strong>${order.telefono_cliente}</strong>:
@@ -27034,22 +27953,15 @@ function openWhatsAppTermsOnlyModal(orderId) {
       <textarea
         id="wa-terms-textarea"
         rows="12"
-        oninput="syncWhatsAppLinkByIds('wa-terms-textarea', 'wa-terms-send-link', '${safePhoneAttr}')"
+        oninput="syncWhatsAppLinkByIds('wa-terms-textarea', 'wa-modal-text-send-link', '${safePhoneAttr}')"
         style="width:100%; padding:12px; border-radius:12px; border:1.5px solid var(--border-color); font-family:'JetBrains Mono',monospace; font-size:12px; line-height:1.45; background:var(--bg-input); color:var(--text-main);"
       >${escapeHtml(textMsg)}</textarea>
     `,
-    footer: `
-      <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
-        <i class="fas fa-file-pdf" style="color:#38bdf8;"></i> Nota de Entrega
-      </button>
-      <button type="button" class="btn btn--ghost" onclick="copyTextToClipboard(document.getElementById('wa-terms-textarea').value)">
-        <i class="fas fa-copy"></i> Copiar Texto
-      </button>
-      <a id="wa-terms-send-link" href="${waUrl}" target="_blank" rel="noopener" class="btn btn--success btn--lg" style="text-decoration:none;">
-        <i class="fab fa-whatsapp"></i> Enviar Términos por WhatsApp
-      </a>
-    `
+    footer: `<div id="wa-modal-footer-inner" class="wa-modal-footer-inner">${renderWaModalFooterInnerHtml(order)}</div>`
   });
+
+  renderWaPhotoPickerPanel(order.id_orden);
+  prefetchActiveWaSelectedPhotos(order.id_orden);
 }
 
 let activeWaBudgetMode = "pdf_approval";
@@ -27191,12 +28103,10 @@ function appendQuickItemToWaBudgetTextarea(rawPhone) {
   }
   const bulletLine = "• " + txt;
   const cur = ta.value || "";
-  // Si existe una viñeta vacía ("• " o "- "), reemplazarla para ir armando la lista limpia
   const emptyBulletRe = /(^|\n)[ \t]*[•\-*][ \t]*(?=\n|$)/;
   if (emptyBulletRe.test(cur)) {
     ta.value = cur.replace(emptyBulletRe, "$1" + bulletLine + "\n• ");
   } else {
-    // Insertar antes del último párrafo de cierre si hay varios párrafos, o al final
     const blocks = cur.split("\n\n");
     if (blocks.length >= 2) {
       const lastBlock = blocks.pop();
@@ -27226,6 +28136,10 @@ function switchWhatsAppBudgetMode(orderId, mode) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
   activeWaBudgetMode = mode || "pdf_approval";
+  const nextScope = getWaScopeForBudgetMode(activeWaBudgetMode);
+  if (tempWaPhotoState && tempWaPhotoState.orderId === orderId) {
+    tempWaPhotoState.activeScope = nextScope;
+  }
   const ta = document.getElementById("wa-budget-textarea");
   if (ta) {
     ta.value = getWhatsAppMessageByMode(order, activeWaBudgetMode, activeWaCurrencyMode);
@@ -27234,6 +28148,9 @@ function switchWhatsAppBudgetMode(orderId, mode) {
     btn.classList.toggle("active", btn.getAttribute("data-wa-mode") === activeWaBudgetMode);
   });
   updateWaQuickListBarVisibility(activeWaBudgetMode);
+  renderWaPhotoPickerPanel(orderId);
+  updateWaTextareaLinksPreservingEdits(orderId);
+  prefetchActiveWaSelectedPhotos(orderId);
   syncWhatsAppBudgetLink(order.telefono_cliente);
 }
 
@@ -27249,15 +28166,19 @@ function setWhatsAppCurrencyMode(orderId, currencyMode) {
   document.querySelectorAll(".wa-currency-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-wa-currency") === activeWaCurrencyMode);
   });
+  updateWaTextareaLinksPreservingEdits(orderId);
   syncWhatsAppBudgetLink(order.telefono_cliente);
 }
 
 function syncWhatsAppBudgetLink(rawPhone) {
   const ta = document.getElementById("wa-budget-textarea");
-  const link = document.getElementById("wa-budget-send-link");
-  if (!ta || !link) return;
+  if (!ta) return;
   const intlPhone = formatWhatsAppPhone(rawPhone);
-  link.href = intlPhone ? buildWhatsAppSendUrl(rawPhone, ta.value) : "#";
+  const waUrl = intlPhone ? buildWhatsAppSendUrl(rawPhone, ta.value) : "#";
+  ["wa-modal-text-send-link", "wa-budget-send-link"].forEach((id) => {
+    const link = document.getElementById(id);
+    if (link) link.href = waUrl;
+  });
 }
 
 function openWhatsAppBudgetTextModal(orderId, initialMode) {
@@ -27277,12 +28198,14 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
   const isReadyForDelivery = order.estado_actual === "entrega" || order.estado_actual === "entregado";
 
   activeWaBudgetMode = initialMode || (isReadyForDelivery ? "delivery_ready" : isWaitingApproval ? "pdf_approval" : "full_budget");
+  initWaPhotoPickerState(order, "budget", activeWaBudgetMode);
+
   const curMode = getEffectiveWaCurrencyMode(activeWaCurrencyMode);
   const textMsg = getWhatsAppMessageByMode(order, activeWaBudgetMode, curMode);
   const samplePricing = computeClientCurrencyPricing(Number(order.monto_total || 0));
+  const finishedPhotosCount = getOrderFinishedPhotos(order).length;
+  const entryPhotosCount = getOrderEntrySharePhotos(order).images.length;
 
-  const intlPhone = formatWhatsAppPhone(order.telefono_cliente);
-  const waUrl = intlPhone ? buildWhatsAppSendUrl(order.telefono_cliente, textMsg) : "#";
   const safePhoneAttr = escapeHtml(order.telefono_cliente || "").replace(/'/g, "");
   const canEditTpl = canUserAccessCloudAdminModal(currentUser);
   const customTpls = getWhatsAppCustomTemplates();
@@ -27301,11 +28224,11 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
     icon: "fa-comment-dots",
     wide: true,
     body: `
-      <!-- Selector Rápido de Etapa / Mensaje + Plantillas Personalizadas + Botón Editar/Crear (v53.8) -->
+      <!-- Selector Rápido de Etapa / Mensaje + Plantillas Personalizadas + Botón Editar/Crear -->
       <div class="wa-mode-header-row">
         <div class="wa-mode-tabs">
           <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "delivery_ready" ? "active" : ""}" data-wa-mode="delivery_ready" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'delivery_ready')">
-            <i class="fas fa-check-double"></i> Aviso Trabajo Listo (Entrega)
+            <i class="fas fa-check-double"></i> Aviso Trabajo Listo (Entrega)<span id="wa-tab-delivery-dot">${finishedPhotosCount > 0 ? `<span class="wa-tab-photo-dot" title="${finishedPhotosCount} foto(s) del trabajo terminado"><i class="fas fa-camera"></i> ${finishedPhotosCount}</span>` : ""}</span>
           </button>
           <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "pdf_approval" ? "active" : ""}" data-wa-mode="pdf_approval" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'pdf_approval')">
             <i class="fas fa-file-pdf"></i> Mensaje para PDF (Esperando Aprobación)
@@ -27317,7 +28240,7 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
             <i class="fas fa-bell"></i> Novedades
           </button>
           <button type="button" class="wa-mode-tab ${activeWaBudgetMode === "terms_only" ? "active" : ""}" data-wa-mode="terms_only" onclick="switchWhatsAppBudgetMode('${order.id_orden}', 'terms_only')">
-            <i class="fas fa-file-contract"></i> Solo Recepción (Sin Precios)
+            <i class="fas fa-file-contract"></i> Solo Recepción (Sin Precios)<span id="wa-tab-entry-dot">${entryPhotosCount > 0 ? `<span class="wa-tab-photo-dot" title="${entryPhotosCount} foto(s) de recepción"><i class="fas fa-camera"></i> ${entryPhotosCount}</span>` : ""}</span>
           </button>
           ${customTabsHtml}
         </div>
@@ -27366,7 +28289,8 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
         </button>
       </div>
 
-      ${renderWhatsAppReceptionPhotosStripHtml(order, "wa-budget-textarea")}
+      <!-- Panel Interactivo de Fotos (Entrada / Entrega / Opcional — estilo Bauhaus v5.1.1) -->
+      <div id="wa-photo-picker-panel" class="wa-photo-picker-box"></div>
 
       <!-- Barra rápida para ir agregando ítems / repuestos a la lista antes de enviar (v53.8) -->
       <div id="wa-quick-list-bar" class="wa-quick-list-bar" style="display:${isCustomOrListWaMode(activeWaBudgetMode) ? "flex" : "none"};">
@@ -27391,18 +28315,11 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
         style="width:100%; padding:12px; border-radius:12px; border:1.5px solid var(--border-color); font-family:'JetBrains Mono',monospace; font-size:12px; line-height:1.45; background:var(--bg-input); color:var(--text-main);"
       >${escapeHtml(textMsg)}</textarea>
     `,
-    footer: `
-      <button type="button" class="btn btn--ghost" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir / Imprimir Nota de Entrega PDF">
-        <i class="fas fa-file-pdf" style="color:#38bdf8;"></i> Nota de Entrega PDF
-      </button>
-      <button type="button" class="btn btn--ghost" onclick="cleanEmptyBulletsBeforeWaSend('${safePhoneAttr}'); copyTextToClipboard(document.getElementById('wa-budget-textarea').value)">
-        <i class="fas fa-copy"></i> Copiar Texto
-      </button>
-      <a id="wa-budget-send-link" href="${waUrl}" onclick="cleanEmptyBulletsBeforeWaSend('${safePhoneAttr}')" target="_blank" rel="noopener" class="btn btn--success btn--lg" style="text-decoration:none;">
-        <i class="fab fa-whatsapp"></i> Enviar por WhatsApp
-      </a>
-    `
+    footer: `<div id="wa-modal-footer-inner" class="wa-modal-footer-inner">${renderWaModalFooterInnerHtml(order)}</div>`
   });
+
+  renderWaPhotoPickerPanel(order.id_orden);
+  prefetchActiveWaSelectedPhotos(order.id_orden);
 }
 
 /* ============================================================================
@@ -33285,15 +34202,26 @@ function openDualGalleryInspector(orderId) {
         .join("")
     : `<div style="padding:24px; background:var(--bg-input); border-radius:12px; font-size:13px; color:var(--text-muted); grid-column:1/-1;">El cliente no dejó repuestos físicos en recepción para esta orden.</div>`;
 
-  const finalDeliveryPhotoHtml = order.foto_entrega_final
+  const finalDeliveryPhotosList = [];
+  if (order.foto_entrega_final) finalDeliveryPhotosList.push(order.foto_entrega_final);
+  (Array.isArray(order.galeria_fotos_entrega) ? order.galeria_fotos_entrega : []).forEach((u) => {
+    if (u && !finalDeliveryPhotosList.includes(u)) finalDeliveryPhotosList.push(u);
+  });
+  const finalDeliveryGalleryAttr = JSON.stringify(finalDeliveryPhotosList).replace(/"/g, "&quot;");
+  const finalDeliveryPhotoHtml = finalDeliveryPhotosList.length
     ? `
       <div class="form-section-box" style="margin-top:14px; border-color:rgba(34,197,94,0.55); background:rgba(34,197,94,0.05);">
-        <div class="form-section-title" style="color:#22c55e;"><i class="fas fa-handshake"></i> Galería 3: Evidencia del Producto Final Entregado al Cliente</div>
-        ${renderMediaThumbHtml(order.foto_entrega_final, {
-          alt: "Producto Final Entregado",
-          style: "max-width:340px; max-height:240px; border-radius:12px; border:2px solid #22c55e; cursor:pointer;",
-          onclick: `openPhotoLightbox('${String(order.foto_entrega_final).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Producto Final Entregado · Troquel #${safeTroquel}')`
-        })}
+        <div class="form-section-title" style="color:#22c55e;"><i class="fas fa-handshake"></i> Galería 3: Evidencia del Producto Final / Entrega (${finalDeliveryPhotosList.length})</div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
+          ${finalDeliveryPhotosList.map((u, idx) => {
+            const safeFinalUrl = String(u).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+            return renderMediaThumbHtml(u, {
+              alt: `Producto Final #${idx + 1}`,
+              style: "width:100%; max-width:340px; height:210px; object-fit:cover; border-radius:12px; border:2px solid #22c55e; cursor:pointer;",
+              onclick: `openPhotoLightbox('${safeFinalUrl}', 'Producto Final #${idx + 1} · Troquel #${safeTroquel}', ${finalDeliveryGalleryAttr}, ${idx})`
+            });
+          }).join("")}
+        </div>
       </div>
     `
     : "";
@@ -33639,18 +34567,229 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
 }
 
 let tempCrmPhotoUrl = "";
+let tempCrmAttachments = [];
+let crmBatchProcessingCount = 0;
+let crmSendingMessageBusy = false;
 let currentCrmOrderId = "";
 let currentCrmFilterMode = "chat"; // 'chat' | 'all'
+const MAX_CRM_BATCH_ATTACHMENTS = 12;
+
+function getBitacoraBatchPrefix(msg) {
+  if (!msg || !msg.id_mensaje) return "";
+  const m = String(msg.id_mensaje).match(/^(MSG-\d{12,15})-(\d+)$/);
+  return m ? m[1] : "";
+}
+
+function groupBitacoraMessagesForFeed(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const groups = [];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m) continue;
+    const prefix = getBitacoraBatchPrefix(m);
+    const prev = groups.length ? groups[groups.length - 1] : null;
+    if (
+      prefix &&
+      prev &&
+      prev.batchPrefix === prefix &&
+      prev.orden_id === m.orden_id &&
+      prev.autor_id === m.autor_id &&
+      m.foto_adjunta_url
+    ) {
+      prev.mediaUrls.push(m.foto_adjunta_url);
+      prev.rawItems.push(m);
+      continue;
+    }
+    groups.push({
+      batchPrefix: prefix,
+      primary: m,
+      orden_id: m.orden_id,
+      autor_id: m.autor_id,
+      mediaUrls: m.foto_adjunta_url ? [m.foto_adjunta_url] : [],
+      rawItems: [m]
+    });
+  }
+  return groups;
+}
+
+function buildBitacoraBatchRows(order, user, text, attachments, baseTs = Date.now(), nowIso = "") {
+  const validAtts = (Array.isArray(attachments) ? attachments : []).filter((a) => a && a.url);
+  const txt = String(text || "").trim();
+  const stamp = nowIso || getLocalDateTimeISO().slice(0, 16);
+  const authorId = (user && user.id_usuario) || "";
+  const authorName = (user && user.nombre) || "Taller";
+  const authorRol = (user && user.rol_label) || "Técnico";
+
+  if (validAtts.length === 0) {
+    if (!txt) return [];
+    return [{
+      id_mensaje: "MSG-" + baseTs,
+      orden_id: order.id_orden,
+      codigo_troquel: order.codigo_troquel,
+      autor_id: authorId,
+      autor_nombre: authorName,
+      autor_rol: authorRol,
+      tipo_evento: "comentario",
+      mensaje: txt,
+      foto_adjunta_url: "",
+      fecha_hora: stamp
+    }];
+  }
+
+  if (validAtts.length === 1) {
+    const att = validAtts[0];
+    const isVid = Boolean(att.isVideo || isVideoMediaUrl(att.url));
+    return [{
+      id_mensaje: "MSG-" + baseTs,
+      orden_id: order.id_orden,
+      codigo_troquel: order.codigo_troquel,
+      autor_id: authorId,
+      autor_nombre: authorName,
+      autor_rol: authorRol,
+      tipo_evento: "comentario",
+      mensaje: txt || (isVid ? "Video de inspección adjuntado a la bitácora." : "Fotografía de inspección adjuntada a la bitácora."),
+      foto_adjunta_url: att.url,
+      fecha_hora: stamp
+    }];
+  }
+
+  const total = validAtts.length;
+  const imgCnt = validAtts.filter((a) => !(a.isVideo || isVideoMediaUrl(a.url))).length;
+  const vidCnt = total - imgCnt;
+  const defaultLead = vidCnt > 0 && imgCnt > 0
+    ? `Lote multimedia adjuntado a la bitácora (${imgCnt} foto${imgCnt === 1 ? "" : "s"} y ${vidCnt} video${vidCnt === 1 ? "" : "s"}).`
+    : vidCnt > 0
+      ? `Lote de ${vidCnt} videos adjuntados a la bitácora.`
+      : `Lote de ${imgCnt} fotografías adjuntadas a la bitácora.`;
+
+  return validAtts.map((att, idx) => {
+    const isVid = Boolean(att.isVideo || isVideoMediaUrl(att.url));
+    const kindWord = isVid ? "Video" : "Foto";
+    const rowMsg = idx === 0
+      ? (txt || defaultLead)
+      : (txt ? `${txt} (${kindWord} ${idx + 1}/${total})` : `${kindWord} ${idx + 1} de ${total} adjuntada a la bitácora.`);
+    return {
+      id_mensaje: `MSG-${baseTs}-${idx + 1}`,
+      orden_id: order.id_orden,
+      codigo_troquel: order.codigo_troquel,
+      autor_id: authorId,
+      autor_nombre: authorName,
+      autor_rol: authorRol,
+      tipo_evento: "comentario",
+      mensaje: rowMsg,
+      foto_adjunta_url: att.url,
+      fecha_hora: stamp
+    };
+  });
+}
+
+function renderCrmStagedAttachmentsStrip() {
+  const strip = document.getElementById("crm-attachments-strip");
+  const st = document.getElementById("crm-photo-status");
+  const sendBtn = document.getElementById("crm-send-msg-btn");
+  const list = Array.isArray(tempCrmAttachments) ? tempCrmAttachments : [];
+  tempCrmPhotoUrl = list.length ? list[list.length - 1].url : "";
+
+  const total = list.length;
+  const uploadingCnt = list.filter((a) => a.status === "uploading").length;
+  const uploadedCnt = list.filter((a) => a.status === "uploaded").length;
+  const imgCnt = list.filter((a) => !a.isVideo).length;
+  const vidCnt = list.filter((a) => a.isVideo).length;
+
+  const summaryParts = [];
+  if (imgCnt > 0) summaryParts.push(`${imgCnt} foto${imgCnt === 1 ? "" : "s"}`);
+  if (vidCnt > 0) summaryParts.push(`${vidCnt} video${vidCnt === 1 ? "" : "s"}`);
+  const summaryLabel = summaryParts.join(" + ");
+
+  if (st) {
+    if (crmBatchProcessingCount > 0) {
+      st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Procesando archivos (${total} listo${total === 1 ? "" : "s"})...`;
+    } else if (uploadingCnt > 0) {
+      st.innerHTML = `<i class="fas fa-cloud-arrow-up fa-fade" style="color:#38bdf8;"></i> ${summaryLabel} · respaldando en nube (${uploadedCnt}/${total})...`;
+    } else if (total > 0) {
+      st.innerHTML = `<i class="fas fa-check-circle" style="color:#16a34a;"></i> ${summaryLabel} lista${total === 1 ? "" : "s"} para publicar`;
+    } else {
+      st.innerHTML = "";
+    }
+  }
+
+  if (sendBtn && !crmSendingMessageBusy) {
+    sendBtn.innerHTML = total > 1
+      ? `<i class="fas fa-paper-plane"></i> Publicar (${total} archivos)`
+      : `<i class="fas fa-paper-plane"></i> Publicar en Bitácora`;
+  }
+
+  if (!strip) return;
+  if (!total) {
+    strip.classList.add("hidden");
+    strip.innerHTML = "";
+    return;
+  }
+
+  strip.classList.remove("hidden");
+  strip.innerHTML = `
+    <div class="crm-staged-header">
+      <span>
+        <i class="fas fa-images" style="color:#38bdf8;"></i>
+        ${escapeHtml(summaryLabel)} lista${total === 1 ? "" : "s"} para publicar
+        ${uploadingCnt > 0 ? `<span style="color:#38bdf8; font-weight:700; margin-left:6px;"><i class="fas fa-spinner fa-spin"></i> Subiendo ${uploadedCnt}/${total}...</span>` : `<span style="color:#22c55e; font-weight:700; margin-left:6px;"><i class="fas fa-cloud-check"></i> En nube</span>`}
+      </span>
+      <button type="button" class="btn btn--ghost btn--xs" style="color:#f87171; border-color:rgba(248,113,113,0.45);" onclick="clearAllCrmStagedAttachments()">
+        <i class="fas fa-trash-alt"></i> Quitar ${total > 1 ? "todas" : ""}
+      </button>
+    </div>
+    <div class="crm-staged-grid">
+      ${list.map((att, idx) => {
+        const isUp = att.status === "uploaded";
+        const isErr = att.status === "error";
+        const stateCls = isUp ? "is-uploaded" : isErr ? "is-error" : "";
+        const badgeHtml = isUp
+          ? `<span class="crm-staged-badge is-ok"><i class="fas fa-check"></i> Nube</span>`
+          : isErr
+            ? `<span class="crm-staged-badge is-err"><i class="fas fa-exclamation"></i> Local</span>`
+            : `<span class="crm-staged-badge"><i class="fas fa-spinner fa-spin"></i></span>`;
+        const mediaEl = att.isVideo
+          ? `<div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:3px; color:#f87171; font-size:10px; font-weight:800;"><i class="fas fa-video" style="font-size:20px;"></i><span>Video #${idx + 1}</span></div>`
+          : `<img src="${escapeHtml(att.previewUrl || att.url)}" alt="Adjunto ${idx + 1}" />`;
+        return `
+          <div class="crm-staged-item ${stateCls}" title="${escapeHtml(att.fileName || `Archivo #${idx + 1}`)}">
+            ${mediaEl}
+            <button type="button" class="crm-staged-remove" onclick="removeCrmStagedAttachment('${escapeHtml(att.id)}')" title="Quitar de este envío">&times;</button>
+            ${badgeHtml}
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function removeCrmStagedAttachment(attId) {
+  tempCrmAttachments = (tempCrmAttachments || []).filter((a) => a && a.id !== attId);
+  renderCrmStagedAttachmentsStrip();
+}
+
+function clearAllCrmStagedAttachments() {
+  tempCrmAttachments = [];
+  tempCrmPhotoUrl = "";
+  renderCrmStagedAttachmentsStrip();
+}
 
 function setCrmFilterMode(mode, orderId) {
   currentCrmFilterMode = mode;
-  openOrderCrmModal(orderId);
+  openOrderCrmModal(orderId, { preserveStaged: true });
 }
 
-function openOrderCrmModal(orderId) {
+function openOrderCrmModal(orderId, opts = {}) {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
-  tempCrmPhotoUrl = "";
+  const preserveStaged = Boolean(opts && opts.preserveStaged && currentCrmOrderId === orderId);
+  const savedDraftText = preserveStaged
+    ? (document.getElementById("crm-new-msg-text") ? document.getElementById("crm-new-msg-text").value : "")
+    : "";
+  if (!preserveStaged) {
+    tempCrmPhotoUrl = "";
+    tempCrmAttachments = [];
+  }
   currentCrmOrderId = orderId;
   markOrderBitacoraAsRead(orderId, true);
 
@@ -33677,9 +34816,11 @@ function openOrderCrmModal(orderId) {
     return !isBitacoraMessageFinancialOrConfidential(m, currentUser);
   });
 
-  const feedHtml = displayMessages.length
-    ? displayMessages
-        .map((m) => {
+  const groupedMessages = groupBitacoraMessagesForFeed(displayMessages);
+  const feedHtml = groupedMessages.length
+    ? groupedMessages
+        .map((grp) => {
+          const m = grp.primary;
           const isMine = currentUser && m.autor_id === currentUser.id_usuario;
           const visibleMsgText = sanitizeBitacoraMessageForUser(m, currentUser);
           const specialStyle =
@@ -33690,24 +34831,43 @@ function openOrderCrmModal(orderId) {
               : isSystemMsg(m)
               ? "opacity:0.85; border-left:3px solid var(--renacer-gold); background:rgba(255,255,255,0.03);"
               : "";
+          const mediaUrls = grp.mediaUrls || [];
+          let mediaHtml = "";
+          if (mediaUrls.length > 1) {
+            const galleryAttr = JSON.stringify(mediaUrls).replace(/"/g, "&quot;");
+            mediaHtml = `
+              <div class="crm-msg-photo-grid">
+                ${mediaUrls.map((u, mIdx) => {
+                  const safeU = String(u).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+                  const isVid = isVideoMediaUrl(u);
+                  return renderMediaThumbHtml(u, {
+                    imgClass: "crm-msg-photo",
+                    className: "crm-msg-photo",
+                    alt: `${isVid ? "Video" : "Foto"} ${mIdx + 1}`,
+                    style: isVid ? "width:100%; height:112px; border-radius:8px; border:1px solid var(--border-color); cursor:pointer;" : "cursor:zoom-in;",
+                    onclick: `openPhotoLightbox('${safeU}', 'Orden #${escapeHtml(order.codigo_troquel)} · Bitácora (${mIdx + 1}/${mediaUrls.length})', ${galleryAttr}, ${mIdx})`
+                  });
+                }).join("")}
+              </div>
+            `;
+          } else if (mediaUrls.length === 1) {
+            const singleU = mediaUrls[0];
+            mediaHtml = renderMediaThumbHtml(singleU, {
+              imgClass: "crm-msg-photo",
+              className: "crm-msg-photo",
+              alt: isVideoMediaUrl(singleU) ? "Video adjunto" : "Foto adjunta",
+              style: isVideoMediaUrl(singleU) ? "width:240px; height:145px; margin-top:8px; border-radius:8px; border:1px solid var(--border-color); cursor:pointer;" : "cursor:zoom-in;",
+              onclick: `openPhotoLightbox('${String(singleU).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Orden #${escapeHtml(order.codigo_troquel)} · Bitácora')`
+            });
+          }
           return `
           <div class="crm-msg-bubble ${isMine ? "crm-msg-bubble--mine" : ""}" style="${specialStyle}">
             <div class="crm-msg-meta">
-              <span><strong><i class="fas ${isMine ? "fa-user-check" : "fa-user"}"></i> ${m.autor_nombre}</strong> (${m.autor_rol})</span>
+              <span><strong><i class="fas ${isMine ? "fa-user-check" : "fa-user"}"></i> ${m.autor_nombre}</strong> (${m.autor_rol})${mediaUrls.length > 1 ? `<span class="crm-msg-batch-pill"><i class="fas fa-images"></i> ${mediaUrls.length} archivos</span>` : ""}</span>
               <span><i class="far fa-clock"></i> ${formatDateHuman(m.fecha_hora, true)}</span>
             </div>
             <div class="crm-msg-text">${visibleMsgText}</div>
-            ${
-              m.foto_adjunta_url
-                ? renderMediaThumbHtml(m.foto_adjunta_url, {
-                    imgClass: "crm-msg-photo",
-                    className: "crm-msg-photo",
-                    alt: isVideoMediaUrl(m.foto_adjunta_url) ? "Video adjunto" : "Foto adjunta",
-                    style: isVideoMediaUrl(m.foto_adjunta_url) ? "width:240px; height:145px; margin-top:8px; border-radius:8px; border:1px solid var(--border-color); cursor:pointer;" : "cursor:zoom-in;",
-                    onclick: `openPhotoLightbox('${String(m.foto_adjunta_url).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', 'Orden #${escapeHtml(order.codigo_troquel)} · Bitácora')`
-                  })
-                : ""
-            }
+            ${mediaHtml}
           </div>
         `;
         })
@@ -33756,11 +34916,15 @@ function openOrderCrmModal(orderId) {
       <div class="form-section-box" style="margin-top:12px; margin-bottom:0; padding:12px;">
         <div class="form-field">
           <label>Escribir Mensaje o Reportar Novedad en la Pieza</label>
-          <textarea id="crm-new-msg-text" rows="2" placeholder="Ej: Se detectó asiento de válvula fisurado en cilindro #3, adjunto foto para aprobación de ítem extra..."></textarea>
+          <textarea id="crm-new-msg-text" rows="2" placeholder="Ej: Se detectó asiento de válvula fisurado en cilindro #3, adjunto fotos para aprobación de ítem extra...">${escapeHtml(savedDraftText)}</textarea>
         </div>
+
+        <!-- Tira de previsualización multi-foto / video antes de publicar (v55.5) -->
+        <div id="crm-attachments-strip" class="crm-staged-strip hidden"></div>
+
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; flex-wrap:wrap; gap:10px;">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <label class="btn btn--primary btn--sm" style="cursor:pointer;" title="Abrir cámara para tomar foto directa para la bitácora">
+            <label class="btn btn--primary btn--sm" style="cursor:pointer;" title="Abrir cámara para tomar foto directa para la bitácora (puedes sumar varias)">
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             </label>
@@ -33768,13 +34932,13 @@ function openOrderCrmModal(orderId) {
               <i class="fas fa-video"></i> Grabar Video
               <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             </label>
-            <label class="btn btn--ghost btn--sm" style="cursor:pointer;" title="Adjuntar foto o video guardado en tu galería">
-              <i class="fas fa-photo-film"></i> Galería
-              <input type="file" accept="image/*,video/*" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
+            <label class="btn btn--ghost btn--sm" style="cursor:pointer;" title="Selecciona 1 o varias fotos / videos de tu galería a la vez">
+              <i class="fas fa-photo-film"></i> Galería (Multi)
+              <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             </label>
             <span id="crm-photo-status" style="font-size:11.5px; font-weight:700; color:#16a34a;"></span>
           </div>
-          <button type="button" class="btn btn--gold" onclick="sendCrmMessage('${order.id_orden}')">
+          <button type="button" id="crm-send-msg-btn" class="btn btn--gold" onclick="sendCrmMessage('${order.id_orden}')">
             <i class="fas fa-paper-plane"></i> Publicar en Bitácora
           </button>
         </div>
@@ -33783,6 +34947,7 @@ function openOrderCrmModal(orderId) {
     footer: `<button type="button" class="btn btn--ghost" onclick="closeModal()">Cerrar</button>`
   });
 
+  renderCrmStagedAttachmentsStrip();
   setTimeout(() => {
     const feed = document.getElementById("crm-feed-box");
     if (feed) feed.scrollTop = feed.scrollHeight;
@@ -33794,107 +34959,182 @@ function openOrderCrmModal(orderId) {
 
 async function handleCrmPhotoSelect(event) {
   const inputEl = event && event.target ? event.target : null;
-  const file = inputEl && inputEl.files && inputEl.files[0];
-  if (!file) return;
-  const st = document.getElementById("crm-photo-status");
-  const ord = (db.ordenes || []).find((o) => o.id_orden === currentCrmOrderId);
-  const orderFolder = ord ? buildOrderDriveFolderName(ord) : "General_Pedidos";
+  const rawFiles = Array.from((inputEl && inputEl.files) ? inputEl.files : []).filter(Boolean);
+  if (inputEl) {
+    try { inputEl.value = ""; } catch (e0) {}
+  }
+  if (!rawFiles.length) return;
 
-  if (isVideoFile(file)) {
-    const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
-    if (st) st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Subiendo video (${sizeMb} MB) a la nube...`;
-    try {
-      const up = await uploadVideoFileToDrive(file, "bitacora", {
-        orderFolder,
-        codigoTroquel: ord ? ord.codigo_troquel : "",
-        clienteNombre: ord ? ord.nombre_cliente : "",
-        category: "bitacora"
-      });
-      if (!up.ok || !up.url) {
-        if (st) st.innerHTML = `<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> ${escapeHtml(up.error || "No se pudo subir el video.")}</span>`;
-        showToast(up.error || "No se pudo subir el video.", "error");
-        return;
-      }
-      tempCrmPhotoUrl = up.url;
-      if (st) st.innerHTML = `<i class="fas fa-video" style="color:#16a34a;"></i> Video listo y respaldado en la nube (${sizeMb} MB) — pulsa Publicar`;
-      showToast("Video listo en Nube Renacer · pulsa Publicar en Bitácora.", "success");
-    } catch (errV) {
-      console.warn("Error al adjuntar video en bitácora:", errV);
-      if (st) st.innerHTML = '<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> Error al subir el video.</span>';
-      showToast("Error al subir el video para bitácora.", "error");
-    } finally {
-      try { if (inputEl) inputEl.value = ""; } catch (e0) {}
-    }
+  const remainingSlots = Math.max(0, MAX_CRM_BATCH_ATTACHMENTS - (tempCrmAttachments || []).length);
+  if (remainingSlots <= 0) {
+    showToast(`Máximo ${MAX_CRM_BATCH_ATTACHMENTS} archivos por envío en Bitácora. Publica estos primero o quita alguno.`, "warning");
     return;
   }
+  const files = rawFiles.slice(0, remainingSlots);
+  if (rawFiles.length > remainingSlots) {
+    showToast(`Se cargarán los primeros ${remainingSlots} archivos (máximo ${MAX_CRM_BATCH_ATTACHMENTS} por publicación).`, "info");
+  }
 
-  if (st) st.innerHTML = '<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Comprimiendo...';
+  const ord = (db.ordenes || []).find((o) => o.id_orden === currentCrmOrderId);
+  const orderFolder = ord ? buildOrderDriveFolderName(ord) : "General_Pedidos";
+  const sessionOrderId = currentCrmOrderId;
+
+  crmBatchProcessingCount++;
+  renderCrmStagedAttachmentsStrip();
 
   try {
-    // Compresión ligera adaptada a dispositivos antiguos -> permite publicar al instante sin agotar RAM
-    const local = await compressImageFastLocal(file, 960, 150000);
-    if (!local || !local.driveDataUrl) {
-      if (st) st.innerHTML = '<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> No se pudo leer la foto. Intenta de nuevo.</span>';
-      showToast("No se pudo procesar la foto seleccionada.", "error");
-      return;
-    }
-    const previewUrl = local.getFallback();
-    tempCrmPhotoUrl = previewUrl;
-    if (st) st.innerHTML = '<i class="fas fa-check-circle" style="color:#16a34a;"></i> Foto lista <span style="color:#38bdf8; font-size:10.5px;">(subiendo a la nube...)</span>';
+    // Procesamiento SECUENCIAL (1 a 1) para proteger la memoria RAM en teléfonos Android de gama baja
+    for (let i = 0; i < files.length; i++) {
+      if (currentCrmOrderId !== sessionOrderId) break;
+      const file = files[i];
+      const st = document.getElementById("crm-photo-status");
 
-    // Subir en segundo plano directo a la subcarpeta del pedido y actualizar URL (incluso si ya pulsó Publicar)
-    uploadImageDataUrlToDrive(local.driveDataUrl, "bitacora", 26000, {
-      orderFolder,
-      codigoTroquel: ord ? ord.codigo_troquel : "",
-      clienteNombre: ord ? ord.nombre_cliente : "",
-      category: "bitacora",
-      fallbackDataUrl: previewUrl
-    }).then((driveUrl) => {
-      if (driveUrl && driveUrl.startsWith("http")) {
-        replacePhotoDataUrlEverywhere(previewUrl, driveUrl);
-        const stNow = document.getElementById("crm-photo-status");
-        if (stNow && tempCrmPhotoUrl === driveUrl) {
-          stNow.innerHTML = '<i class="fas fa-cloud-check" style="color:#16a34a;"></i> Foto lista y respaldada en la nube';
+      if (isVideoFile(file)) {
+        const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
+        if (st) st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Subiendo video ${i + 1}/${files.length} (${sizeMb} MB)...`;
+        try {
+          const up = await uploadVideoFileToDrive(file, "bitacora", {
+            orderFolder,
+            codigoTroquel: ord ? ord.codigo_troquel : "",
+            clienteNombre: ord ? ord.nombre_cliente : "",
+            category: "bitacora"
+          });
+          if (!up || !up.ok || !up.url) {
+            showToast((up && up.error) || `No se pudo subir el video ${file.name || ""}`, "error");
+            continue;
+          }
+          tempCrmAttachments.push({
+            id: `CRM-ATT-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            url: up.url,
+            previewUrl: up.url,
+            isVideo: true,
+            status: "uploaded",
+            fileName: file.name || `video_${i + 1}.mp4`,
+            promise: Promise.resolve(up.url)
+          });
+          renderCrmStagedAttachmentsStrip();
+        } catch (errV) {
+          console.warn("Error al adjuntar video en bitácora:", errV);
+          showToast("Error al subir uno de los videos para bitácora.", "error");
         }
+        continue;
       }
-    });
-  } catch (err) {
-    console.warn("Error al adjuntar foto en bitácora:", err);
-    if (st) st.innerHTML = '<span style="color:#ef4444;"><i class="fas fa-exclamation-triangle"></i> Error al leer la foto.</span>';
-    showToast("Error al procesar la foto para bitácora.", "error");
+
+      if (st) st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Procesando foto ${i + 1} de ${files.length}...`;
+      try {
+        const local = await compressImageFastLocal(file, 960, 150000);
+        if (!local || !local.driveDataUrl) {
+          showToast(`No se pudo leer la foto #${i + 1}.`, "warning");
+          continue;
+        }
+        const previewUrl = local.getFallback();
+        const attObj = {
+          id: `CRM-ATT-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          url: previewUrl,
+          previewUrl,
+          isVideo: false,
+          status: "uploading",
+          fileName: file.name || `foto_${i + 1}.jpg`,
+          promise: null
+        };
+        tempCrmAttachments.push(attObj);
+        renderCrmStagedAttachmentsStrip();
+
+        // Subir secuencialmente a R2 para no saturar conexión ni memoria móvil
+        const uploadPromise = uploadImageDataUrlToDrive(local.driveDataUrl, "bitacora", 26000, {
+          orderFolder,
+          codigoTroquel: ord ? ord.codigo_troquel : "",
+          clienteNombre: ord ? ord.nombre_cliente : "",
+          category: "bitacora",
+          fallbackDataUrl: previewUrl
+        }).then((driveUrl) => {
+          if (driveUrl && driveUrl.startsWith("http")) {
+            attObj.url = driveUrl;
+            attObj.status = "uploaded";
+            replacePhotoDataUrlEverywhere(previewUrl, driveUrl);
+          } else {
+            attObj.status = "error";
+          }
+          if (currentCrmOrderId === sessionOrderId) renderCrmStagedAttachmentsStrip();
+          return attObj.url;
+        }).catch(() => {
+          attObj.status = "error";
+          if (currentCrmOrderId === sessionOrderId) renderCrmStagedAttachmentsStrip();
+          return attObj.url;
+        });
+        attObj.promise = uploadPromise;
+        await uploadPromise;
+      } catch (errImg) {
+        console.warn("Error al adjuntar foto en bitácora:", errImg);
+        showToast(`Error al procesar la foto #${i + 1}.`, "warning");
+      }
+    }
   } finally {
-    try { if (inputEl) inputEl.value = ""; } catch (e0) {}
+    crmBatchProcessingCount = Math.max(0, crmBatchProcessingCount - 1);
+    if (currentCrmOrderId === sessionOrderId) renderCrmStagedAttachmentsStrip();
   }
 }
 
-function sendCrmMessage(orderId) {
+async function sendCrmMessage(orderId) {
+  if (crmSendingMessageBusy) return;
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
   const txt = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("crm-new-msg-text")) || "").trim();
-  if (!txt && !tempCrmPhotoUrl) {
-    showToast("Escribe un comentario o adjunta una foto o video.", "error");
+  const staged = Array.isArray(tempCrmAttachments) ? tempCrmAttachments.slice() : [];
+  if (!staged.length && tempCrmPhotoUrl) {
+    staged.push({
+      id: "CRM-LEGACY",
+      url: tempCrmPhotoUrl,
+      previewUrl: tempCrmPhotoUrl,
+      isVideo: isVideoMediaUrl(tempCrmPhotoUrl),
+      status: "uploaded",
+      promise: null
+    });
+  }
+
+  if (!txt && !staged.length) {
+    showToast("Escribe un comentario o adjunta al menos una foto o video.", "error");
     return;
   }
-  const isVidAttachment = isVideoMediaUrl(tempCrmPhotoUrl);
 
-  db.bitacora.push({
-    id_mensaje: "MSG-" + Date.now(),
-    orden_id: order.id_orden,
-    codigo_troquel: order.codigo_troquel,
-    autor_id: currentUser.id_usuario,
-    autor_nombre: currentUser.nombre,
-    autor_rol: currentUser.rol_label,
-    tipo_evento: "comentario",
-    mensaje: txt || (isVidAttachment ? "Video de inspección adjuntado a la bitácora." : "Fotografía de inspección adjuntada a la bitácora."),
-    foto_adjunta_url: tempCrmPhotoUrl,
-    fecha_hora: getLocalDateTimeISO().slice(0, 16)
-  });
+  crmSendingMessageBusy = true;
+  const sendBtn = document.getElementById("crm-send-msg-btn");
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Publicando${staged.length > 1 ? ` (${staged.length})...` : "..."}`;
+  }
 
-  markOrderBitacoraAsRead(order.id_orden, false);
-  saveDatabase();
-  openOrderCrmModal(orderId);
-  renderScreen();
-  showToast("Comentario registrado en la bitácora de la orden.");
+  try {
+    // Esperar brevemente si alguna subida a R2 todavía está en vuelo (máx. 12s) para guardar URLs definitivas
+    const pendingPromises = staged
+      .filter((a) => a && a.status === "uploading" && a.promise)
+      .map((a) => a.promise);
+    if (pendingPromises.length) {
+      await Promise.race([
+        Promise.allSettled(pendingPromises),
+        new Promise((r) => setTimeout(r, 12000))
+      ]);
+    }
+
+    const rows = buildBitacoraBatchRows(order, currentUser, txt, staged, Date.now(), getLocalDateTimeISO().slice(0, 16));
+    if (!rows.length) return;
+    rows.forEach((row) => db.bitacora.push(row));
+
+    tempCrmAttachments = [];
+    tempCrmPhotoUrl = "";
+    markOrderBitacoraAsRead(order.id_orden, false);
+    saveDatabase(rows.length > 1 ? `Bitácora (${rows.length} fotos) #${order.codigo_troquel}` : `Bitácora #${order.codigo_troquel}`);
+    openOrderCrmModal(orderId);
+    renderScreen();
+    showToast(
+      rows.length > 1
+        ? `📸 ${rows.length} archivos publicados en la bitácora de la Orden #${order.codigo_troquel}.`
+        : "Comentario registrado en la bitácora de la orden.",
+      "success"
+    );
+  } finally {
+    crmSendingMessageBusy = false;
+  }
 }
 
 /* ============================================================================
