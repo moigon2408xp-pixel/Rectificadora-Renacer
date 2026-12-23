@@ -404,6 +404,7 @@ async function kickRemoteUserSessionOnServer(targetUser, triggeredByName, kickSt
     userId: uid,
     sessionToken: kickToken,
     deviceId: kickDevice,
+    isRemoteKick: true,
     userName: String(targetUser.nombre || "").slice(0, 78),
     userRol: String(targetUser.rol || "").slice(0, 38)
   };
@@ -428,6 +429,7 @@ async function kickRemoteUserSessionOnServer(targetUser, triggeredByName, kickSt
       `&userId=${encodeURIComponent(payload.userId)}` +
       `&sessionToken=${encodeURIComponent(payload.sessionToken)}` +
       `&deviceId=${encodeURIComponent(payload.deviceId)}` +
+      `&isRemoteKick=1` +
       `&userName=${encodeURIComponent(payload.userName)}` +
       `&userRol=${encodeURIComponent(payload.userRol)}` +
       `&t=${Date.now()}`;
@@ -559,7 +561,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.23.v55.6";
+const CURRENT_APP_VERSION = "2026.12.23.v55.7";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -1556,6 +1558,119 @@ async function fetchLiveExchangeRates(silent = false) {
   return false;
 }
 
+function compareAppVersions(a, b) {
+  const parseVer = (raw) => {
+    const s = String(raw || "").trim();
+    const vm = s.match(/v(\d+)(?:\.(\d+))?(?:\.(\d+))?/i);
+    const dm = s.match(/^(\d{4})\.(\d{2})\.(\d{2})\./);
+    return {
+      hasVer: Boolean(vm),
+      major: vm ? parseInt(vm[1], 10) || 0 : 0,
+      minor: vm && vm[2] !== undefined ? parseInt(vm[2], 10) || 0 : 0,
+      patch: vm && vm[3] !== undefined ? parseInt(vm[3], 10) || 0 : 0,
+      dateNum: dm ? parseInt(`${dm[1]}${dm[2]}${dm[3]}`, 10) || 0 : 0,
+      raw: s
+    };
+  };
+  const va = parseVer(a);
+  const vb = parseVer(b);
+  if (va.hasVer && !vb.hasVer) return 1;
+  if (!va.hasVer && vb.hasVer) return -1;
+  if (va.hasVer && vb.hasVer) {
+    if (va.major !== vb.major) return va.major - vb.major;
+    if (va.minor !== vb.minor) return va.minor - vb.minor;
+    if (va.patch !== vb.patch) return va.patch - vb.patch;
+    if (va.dateNum !== vb.dateNum) return va.dateNum - vb.dateNum;
+    return 0;
+  }
+  return va.raw.localeCompare(vb.raw);
+}
+
+let autoAppUpdateTimer = null;
+let lastSilentUpdatePingTs = 0;
+
+function maybeAutoUpdateApp(signals = {}) {
+  try {
+    if (!signals || typeof signals !== "object") return false;
+    const latestVer = String(signals.latestAppVersion || "").trim();
+    const forceTok = String(signals.forceRefreshToken || "").trim();
+
+    const hasNewerVersion = Boolean(
+      latestVer &&
+      /^\d{4}\.\d{2}\.\d{2}\.v\d+/i.test(latestVer) &&
+      compareAppVersions(latestVer, CURRENT_APP_VERSION) > 0
+    );
+
+    const localForcedVer = safeLocalStorageGet("RENACER_FORCED_VERSION") || "";
+    let hasNewForceToken = false;
+    if (forceTok) {
+      if (localForcedVer && forceTok !== localForcedVer) {
+        hasNewForceToken = true;
+      } else if (!localForcedVer) {
+        // Primer arranque limpio en versión ya al día: memorizar el token sin recargar en bucle
+        safeLocalStorageSet("RENACER_FORCED_VERSION", forceTok);
+      }
+    }
+
+    if (!hasNewerVersion && !hasNewForceToken) return false;
+
+    const triggerKey = hasNewerVersion ? latestVer : forceTok;
+    const triedKey = `RENACER_AUTO_UPD_TRIED_${triggerKey}`;
+    try {
+      if (typeof sessionStorage !== "undefined" && sessionStorage && sessionStorage.getItem(triedKey)) {
+        return false;
+      }
+    } catch (e) {}
+
+    if (isAnyModalOpen()) {
+      const nextDeferred = forceTok || latestVer || ("PENDING_" + Date.now());
+      if (pendingAutoAppRefreshVersion !== nextDeferred) {
+        pendingAutoAppRefreshVersion = nextDeferred;
+        showToast("Nueva actualización lista: se aplicará automáticamente al cerrar esta ventana.", "info");
+      }
+      return true;
+    }
+
+    try {
+      if (typeof sessionStorage !== "undefined" && sessionStorage) {
+        sessionStorage.setItem(triedKey, String(Date.now()));
+      }
+    } catch (e) {}
+    if (forceTok) safeLocalStorageSet("RENACER_FORCED_VERSION", forceTok);
+    pendingAutoAppRefreshVersion = "";
+
+    const shortLabel = hasNewerVersion
+      ? (latestVer.match(/(v\d+(?:\.\d+)*)/i) ? latestVer.match(/(v\d+(?:\.\d+)*)/i)[1] : latestVer)
+      : "más reciente";
+    showToast(`Nueva versión ${shortLabel} disponible — actualizando automáticamente...`, "info");
+
+    if (autoAppUpdateTimer) clearTimeout(autoAppUpdateTimer);
+    autoAppUpdateTimer = setTimeout(() => {
+      autoAppUpdateTimer = null;
+      forceAppRefresh({ isRemoteAuto: true, forcedVersion: forceTok || latestVer });
+    }, 1200);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function checkServerUpdateSignalPing() {
+  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) return false;
+  const now = Date.now();
+  if (now - lastSilentUpdatePingTs < 15000) return false;
+  lastSilentUpdatePingTs = now;
+  try {
+    const res = await fetchWithTimeout(`${GAS_API_URL}?action=ping&t=${now}`, {}, 8000);
+    if (!res || !res.ok) return false;
+    const json = await res.json();
+    if (json && json.success && json.data) {
+      return maybeAutoUpdateApp(json.data);
+    }
+  } catch (e) {}
+  return false;
+}
+
 function checkAppVersionAndCache() {
   const localVer = localStorage.getItem("RENACER_APP_VERSION");
   if (localVer !== CURRENT_APP_VERSION) {
@@ -1572,27 +1687,59 @@ async function triggerRemoteUpdateForAll() {
     return false;
   }
   const res = await Swal.fire({
-    title: "¿Forzar actualización remota?",
-    text: "Esta acción recargará las pantallas de todos los usuarios conectados para aplicar la versión más reciente sin borrar sus datos.",
+    title: "¿Forzar actualización automática en todos los equipos?",
+    text: "Todos los teléfonos y PCs conectados recibirán la orden y se actualizarán automáticamente a la versión más reciente sin perder datos (si alguien tiene un formulario abierto, esperará a que lo cierre).",
     icon: "question",
     showCancelButton: true,
     confirmButtonColor: "#182254",
     cancelButtonColor: "#64748b",
     cancelButtonText: "Cancelar",
-    confirmButtonText: "Sí, actualizar todos"
+    confirmButtonText: "Sí, actualizar equipos"
   });
-  if (!res.isConfirmed) return;
+  if (!res.isConfirmed) return false;
 
   const newVer = "FORCED_" + Date.now();
   if (!db.config) db.config = {};
   db.config.forzar_actualizacion_version = newVer;
-  localStorage.setItem("RENACER_FORCED_VERSION", newVer);
+  safeLocalStorageSet("RENACER_FORCED_VERSION", newVer);
   saveDatabase();
-  showToast("Enviando orden de actualización a la nube...", "info");
-  const ok = await flushCloudPush(false);
-  if (ok) {
-    showToast("Comando de actualización remota transmitido a todos los dispositivos.");
+  showToast("Enviando orden de actualización obligatoria a todos los equipos...", "info");
+
+  // Capa 1 (v55.7+ inmediato incluso en fast-path unchanged): señal directa en Worker Cloudflare (system_kv)
+  let workerBroadcastOk = false;
+  if (GAS_API_URL && currentUser && currentUser.id_usuario) {
+    try {
+      const uid = String(currentUser.id_usuario || "");
+      const tok = getActiveSessionTokenForUser(uid);
+      const bRes = await fetchWithTimeout(
+        GAS_API_URL,
+        {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "broadcast_app_update",
+            sessionUserId: uid,
+            sessionToken: tok,
+            targetVersion: CURRENT_APP_VERSION,
+            token: newVer
+          })
+        },
+        12000
+      );
+      if (bRes && bRes.ok) {
+        const bJson = await bRes.json();
+        workerBroadcastOk = Boolean(bJson && bJson.success);
+      }
+    } catch (e) {}
   }
+
+  // Capa 2 (retrocompatible con equipos ya en v55.1–v55.6): push_state de config.forzar_actualizacion_version
+  const ok = await flushCloudPush(false);
+  if (ok || workerBroadcastOk) {
+    showToast("Orden de actualización enviada a todos los dispositivos del taller.", "success");
+    return true;
+  }
+  return false;
 }
 
 async function forceLogoutAllOtherUsers() {
@@ -2345,6 +2492,7 @@ function normalizeDatabaseSchema(d) {
           especialidad: String(u.especialidad || ""),
           telefono: String(u.telefono || ""),
           direccion: String(u.direccion || ""),
+          fecha_cumpleanos: cleanDateISO(u.fecha_cumpleanos || "", false),
           pin: String(u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== "" ? u.pin : (isExt ? "0000" : "123456")).trim(),
           activo: u.activo !== false && String(u.activo).toLowerCase() !== "false",
           modalidad_horario: u.modalidad_horario || (isExt ? "Tercerizado" : "Jornada Completa")
@@ -2908,6 +3056,7 @@ function prepareSheetsPayload(sourceDb) {
       nomina_activa: u.nomina_activa !== undefined ? Boolean(u.nomina_activa) : undefined,
       cedula: u.cedula || "",
       direccion: u.direccion || "",
+      fecha_cumpleanos: cleanDateISO(u.fecha_cumpleanos || "", false),
       huella_registrada: Boolean(u.huella_registrada),
       es_externo: Boolean(u.es_externo || u.rol === "outsourcing" || u.tipo === "taller_externo"),
       tipo: u.tipo || (u.rol === "outsourcing" ? "taller_externo" : "personal_interno"),
@@ -3132,7 +3281,8 @@ function prepareSheetsPayload(sourceDb) {
     modalidad_horario: u.modalidad_horario || "Jornada Completa",
     fecha_ingreso: u.fecha_ingreso || "2026-01-01",
     cedula: u.cedula || "",
-    direccion: u.direccion || ""
+    direccion: u.direccion || "",
+    fecha_cumpleanos: cleanDateISO(u.fecha_cumpleanos || "", false)
   }));
 
   const catalogo = (d.catalogo_servicios || d.catalogo || []).map((c) => ({
@@ -3394,6 +3544,7 @@ function hydrateDatabaseFromSheets(cloudData) {
           telefono: String(u.telefono || ""),
           cedula: String((hasNativeCol(u, "cedula") ? u.cedula : "") || extra.cedula || ""),
           direccion: String((hasNativeCol(u, "direccion") ? u.direccion : "") || extra.direccion || ""),
+          fecha_cumpleanos: cleanDateISO((hasNativeCol(u, "fecha_cumpleanos") ? u.fecha_cumpleanos : "") || extra.fecha_cumpleanos || "", false),
           salario_fijo_semanal: extra.salario_fijo_semanal !== undefined && extra.salario_fijo_semanal !== null
             ? Number(extra.salario_fijo_semanal)
             : (uid === "USR-JAVIER" ? 0 : ((rol === "admin" || rol === "jefe_taller") ? 100 : undefined)),
@@ -6313,6 +6464,12 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       if (json.data.unchanged) {
         lastCloudPullDoneTs = Date.now();
         updateCloudSyncBadge(hasUnsyncedLocalChanges ? "syncing" : "online", json.data.serverTime || lastCloudSyncTime);
+        maybeAutoUpdateApp(json.data);
+        return true;
+      }
+
+      // Verificar señales globales de nueva versión / recarga obligatoria del servidor (v55.7)
+      if (maybeAutoUpdateApp(json.data)) {
         return true;
       }
 
@@ -7862,7 +8019,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.6 · Motor listo";
+      st.textContent = "v55.7 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -36665,6 +36822,42 @@ function confirmLiquidateExternalWorkshop(workshopId) {
   );
 }
 
+function formatWorkerBirthdayInfo(rawIso, refNow) {
+  const iso = cleanDateISO(rawIso || "", false);
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    return { iso: "", display: "Sin registrar", age: null, daysUntil: null, isToday: false, isSoon: false };
+  }
+  const parts = iso.split("-");
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  const d = parseInt(parts[2], 10);
+  const now = refNow instanceof Date ? refNow : new Date();
+  const todayY = now.getFullYear();
+  const todayM = now.getMonth() + 1;
+  const todayD = now.getDate();
+
+  let age = todayY - y;
+  if (todayM < m || (todayM === m && todayD < d)) age -= 1;
+  if (!Number.isFinite(age) || age < 0 || age > 120) age = null;
+
+  const todayMidnight = new Date(todayY, todayM - 1, todayD);
+  let nextBday = new Date(todayY, m - 1, d);
+  if (nextBday < todayMidnight) {
+    nextBday = new Date(todayY + 1, m - 1, d);
+  }
+  const daysUntil = Math.round((nextBday.getTime() - todayMidnight.getTime()) / 86400000);
+  const formatted = `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}/${y}`;
+  const display = age !== null ? `${formatted} (${age} años)` : formatted;
+  return {
+    iso,
+    display,
+    age,
+    daysUntil,
+    isToday: daysUntil === 0,
+    isSoon: daysUntil > 0 && daysUntil <= 7
+  };
+}
+
 /* ---------- FICHA COMPLETA DEL TRABAJADOR O TALLER EXTERNO ---------- */
 function openWorkerProfileModal(techId) {
   const tech = db.usuarios.find((u) => u.id_usuario === techId);
@@ -36811,6 +37004,12 @@ function openWorkerProfileModal(techId) {
   const netUnpaidDone = Math.max(0, Number((unpaidDone - advInfoProfile.total).toFixed(2)));
   const cleanTechPhone = String(tech.telefono || "").replace(/\D/g, "");
   const techWaUrl = cleanTechPhone ? buildWhatsAppSendUrl(tech.telefono, "") : "";
+  const birthdayInfo = !isExt ? formatWorkerBirthdayInfo(tech.fecha_cumpleanos) : null;
+  const birthdayBadgeHtml = birthdayInfo && birthdayInfo.isToday
+    ? `<span class="worker-birthday-pill worker-birthday-pill--today"><i class="fas fa-cake-candles"></i> ¡Hoy es su cumpleaños!</span>`
+    : (birthdayInfo && birthdayInfo.isSoon
+        ? `<span class="worker-birthday-pill worker-birthday-pill--soon"><i class="fas fa-cake-candles"></i> Cumple en ${birthdayInfo.daysUntil} ${birthdayInfo.daysUntil === 1 ? "día" : "días"}</span>`
+        : "");
 
   openModal({
     title: isExt
@@ -36824,10 +37023,14 @@ function openWorkerProfileModal(techId) {
           <div style="font-size:10.5px; font-weight:900; color:var(--gold-readable, var(--renacer-gold)); text-transform:uppercase; letter-spacing:0.5px;">
             <i class="fas fa-id-card"></i> ${isExt ? "DATOS DEL TALLER ALIADO / PROVEEDOR" : "CARTA DE IDENTIFICACIÓN DEL TRABAJADOR"}
           </div>
-          <div style="font-size:16px; font-weight:900; color:var(--text-main); margin-top:2px;">${escapeHtml(tech.nombre)}</div>
+          <div style="font-size:16px; font-weight:900; color:var(--text-main); margin-top:2px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span>${escapeHtml(tech.nombre)}</span>
+            ${birthdayBadgeHtml}
+          </div>
           <div style="font-size:12px; color:var(--text-muted); margin-top:3px; display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
             <span><i class="fas fa-id-badge"></i> Cédula/RIF: <strong style="color:var(--text-main);">${escapeHtml(tech.cedula || "Sin registrar")}</strong></span>
             <span><i class="fas fa-briefcase"></i> ${escapeHtml(tech.especialidad || tech.rol_label || "-")}</span>
+            ${!isExt ? `<span><i class="fas fa-cake-candles" style="color:var(--renacer-gold);"></i> Cumpleaños: <strong style="color:var(--text-main);">${escapeHtml(birthdayInfo ? birthdayInfo.display : "Sin registrar")}</strong></span>` : ""}
           </div>
           <div style="font-size:12px; margin-top:5px; display:flex; flex-wrap:wrap; gap:12px; align-items:center;">
             ${tech.telefono ? `<a href="tel:${escapeHtml(tech.telefono)}" class="client-phone-link" style="font-size:12px;"><i class="fas fa-phone"></i> ${escapeHtml(tech.telefono)}</a>` : ""}
@@ -37578,7 +37781,11 @@ function openAddWorkerModal() {
           <label>Teléfono / WhatsApp *</label>
           <input type="text" id="new-worker-phone" placeholder="0414-XXXXXXX" required />
         </div>
-        <div class="form-field" style="grid-column:1/-1;">
+        <div class="form-field">
+          <label><i class="fas fa-cake-candles"></i> Fecha de Cumpleaños (opcional)</label>
+          <input type="date" id="new-worker-birthday" />
+        </div>
+        <div class="form-field">
           <label><i class="fas fa-map-location-dot"></i> Dirección o Enlace de Google Maps</label>
           <input type="text" id="new-worker-addr" placeholder="Ej: Sector / Plus Code o link https://maps.app.goo.gl/..." />
         </div>
@@ -37617,6 +37824,7 @@ function saveNewWorker() {
   const cedula = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-cedula")) || "").trim().toUpperCase();
   const spec = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-spec")) || "").trim();
   const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-phone")) || "").trim();
+  const birthday = cleanDateISO((((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-birthday")) || "").trim(), false);
   const addr = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-addr")) || "").trim();
   const role = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-role")) || "tecnico";
   const pin = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("new-worker-pin")) || "").trim();
@@ -37647,6 +37855,7 @@ function saveNewWorker() {
     nombre: name,
     cedula,
     direccion: addr,
+    fecha_cumpleanos: birthday,
     rol: role,
     rol_label: roleLabels[role] || "Trabajador de Taller",
     tipo: isExt ? "taller_externo" : "personal_interno",
@@ -37698,10 +37907,25 @@ function openEditWorkerModal(userId) {
           <label>Teléfono / WhatsApp</label>
           <input type="text" id="edit-worker-phone" value="${escapeHtml(u.telefono || "")}" />
         </div>
-        <div class="form-field" style="grid-column:1/-1;">
-          <label><i class="fas fa-map-location-dot"></i> Dirección o Enlace de Google Maps</label>
-          <input type="text" id="edit-worker-addr" value="${escapeHtml(u.direccion || "")}" placeholder="Sector, Plus Code o link de Google Maps" />
-        </div>
+        ${
+          !isExt
+            ? `
+          <div class="form-field">
+            <label><i class="fas fa-cake-candles"></i> Fecha de Cumpleaños (opcional)</label>
+            <input type="date" id="edit-worker-birthday" value="${escapeHtml(cleanDateISO(u.fecha_cumpleanos || "", false))}" />
+          </div>
+          <div class="form-field">
+            <label><i class="fas fa-map-location-dot"></i> Dirección o Enlace de Google Maps</label>
+            <input type="text" id="edit-worker-addr" value="${escapeHtml(u.direccion || "")}" placeholder="Sector, Plus Code o link de Google Maps" />
+          </div>
+        `
+            : `
+          <div class="form-field" style="grid-column:1/-1;">
+            <label><i class="fas fa-map-location-dot"></i> Dirección o Enlace de Google Maps</label>
+            <input type="text" id="edit-worker-addr" value="${escapeHtml(u.direccion || "")}" placeholder="Sector, Plus Code o link de Google Maps" />
+          </div>
+        `
+        }
         ${
           isExt
             ? `
@@ -37773,6 +37997,7 @@ function saveEditedWorker(userId) {
   const cedula = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-cedula")) || "").trim().toUpperCase();
   const spec = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-spec")) || "").trim();
   const phone = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-phone")) || "").trim();
+  const birthdayEl = document.getElementById("edit-worker-birthday");
   const addrEl = document.getElementById("edit-worker-addr");
   const role = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-role")) || u.rol;
   const pin = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-pin")) || "").trim() || (role === "outsourcing" ? "0000" : "");
@@ -37803,6 +38028,7 @@ function saveEditedWorker(userId) {
   u.cedula = cedula;
   u.especialidad = spec;
   u.telefono = phone;
+  if (birthdayEl) u.fecha_cumpleanos = cleanDateISO(birthdayEl.value.trim(), false);
   if (addrEl) u.direccion = addrEl.value.trim();
   u.rol = role;
   u.rol_label = roleLabels[role] || u.rol_label;
@@ -39236,17 +39462,68 @@ async function saveDeviceLabelFromModal(deviceId, clearAll = false) {
   }
 }
 
+async function confirmDeletePhysicalDeviceRecord(deviceKey, displayTitle) {
+  if (!canUserViewDeviceActivityPanel(currentUser) || !GAS_API_URL || !deviceKey) return;
+  let confirmed = true;
+  if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+    const res = await Swal.fire({
+      title: `¿Retirar "${displayTitle || deviceKey}"?`,
+      html: `Esto solo limpia ese equipo viejo o duplicado de la lista <strong>Equipos e Identificación</strong>.<br/><br/>Si ese teléfono o PC vuelve a abrir la app, se registrará automáticamente de nuevo sin perder ningún dato.`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#dc2626",
+      cancelButtonColor: "#64748b",
+      confirmButtonText: "Sí, retirar equipo",
+      cancelButtonText: "Cancelar"
+    });
+    confirmed = Boolean(res && res.isConfirmed);
+  }
+  if (!confirmed) return;
+
+  try {
+    const uid = String(currentUser.id_usuario || "");
+    const tok = getActiveSessionTokenForUser(uid);
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "delete_device_record",
+          sessionUserId: uid,
+          sessionToken: tok,
+          deviceId: deviceKey
+        })
+      },
+      15000
+    );
+    const json = await res.json();
+    if (!res.ok || !json || !json.success) {
+      showToast((json && json.error) || "No se pudo retirar el equipo.", "error");
+      return;
+    }
+    if (json.data && json.data.telemetry) {
+      deviceActivityState.data = json.data.telemetry;
+      deviceActivityState.lastFetchedTs = Date.now();
+    }
+    refreshDeviceActivityPanelInPlace();
+    showToast(`Equipo "${displayTitle || deviceKey}" retirado de la lista.`, "success");
+  } catch (e) {
+    showToast("Error de conexión al retirar el equipo.", "error");
+  }
+}
+
 async function purgeAnonymousDevicesFromPanel() {
   if (!canUserViewDeviceActivityPanel(currentUser) || !GAS_API_URL) return;
   let confirmed = true;
   if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
     const res = await Swal.fire({
-      title: '¿Depurar filas "Sin nombre"?',
-      text: "Se eliminarán del registro histórico de dispositivos las filas anónimas viejas generadas antes del inicio de sesión. No afecta ninguna orden ni asistencia.",
+      title: "¿Limpiar registros fantasma?",
+      text: 'Se eliminarán del registro de dispositivos las filas viejas "Sin nombre" y de cierres remotos administrativos. No afecta ninguna orden, pago ni asistencia.',
       icon: "question",
       showCancelButton: true,
       confirmButtonColor: "#182254",
-      confirmButtonText: "Sí, depurar",
+      confirmButtonText: "Sí, limpiar",
       cancelButtonText: "Cancelar"
     });
     confirmed = Boolean(res && res.isConfirmed);
@@ -39271,7 +39548,7 @@ async function purgeAnonymousDevicesFromPanel() {
     );
     const json = await res.json();
     if (!res.ok || !json || !json.success) {
-      showToast((json && json.error) || "No se pudo completar la depuración.", "error");
+      showToast((json && json.error) || "No se pudo completar la limpieza.", "error");
       return;
     }
     if (json.data && json.data.telemetry) {
@@ -39280,9 +39557,9 @@ async function purgeAnonymousDevicesFromPanel() {
     }
     refreshDeviceActivityPanelInPlace();
     const totalDel = (json.data && json.data.purged && json.data.purged.totalDeleted) || 0;
-    showToast(`Depuración completada (${totalDel} fila(s) anónima(s) eliminada(s)).`, "success");
+    showToast(`Limpieza completada (${totalDel} registro(s) fantasma eliminado(s)).`, "success");
   } catch (e) {
-    showToast("Error de conexión al depurar filas anónimas.", "error");
+    showToast("Error de conexión al limpiar registros fantasma.", "error");
   }
 }
 
@@ -39430,13 +39707,16 @@ function buildDeviceActivityDevicesTabHtml(tl) {
               <div class="dev-act-accounts-chips">${accountsHtml || `<span style="font-size:11px; color:var(--text-muted);">—</span>`}</div>
             </div>
 
-            ${p.deviceId ? `
-              <div style="display:flex; justify-content:flex-end; margin-top:auto; padding-top:4px;">
+            <div class="dev-act-card-actions">
+              ${p.deviceId ? `
                 <button type="button" class="btn btn--ghost btn--xs" onclick="openDeviceLabelEditorModal('${escapeHtml(p.deviceId)}')">
                   <i class="fas fa-pen"></i> Nombrar / Identificar
                 </button>
-              </div>
-            ` : ""}
+              ` : ""}
+              <button type="button" class="btn btn--ghost btn--xs dev-act-btn-remove" onclick="confirmDeletePhysicalDeviceRecord('${escapeHtml(p.deviceId || p.deviceKey || "")}', '${escapeHtml((p.label || p.deviceModel || p.deviceId || "Equipo").replace(/'/g, ""))}')" title="Retirar equipo obsoleto o duplicado de la lista">
+                <i class="fas fa-trash-alt"></i> Retirar
+              </button>
+            </div>
           </div>
         `;
       }).join("")}
@@ -39528,6 +39808,7 @@ function buildAttendanceDeviceActivityInnerHtml() {
   const activeCnt = Number(sm.activeUsersToday) || 0;
   const absentCnt = Number(sm.absentUsersToday) || 0;
   const anonPending = Number(sm.anonRowsPendingCleanup) || 0;
+  const outdatedCnt = Number(sm.outdatedCount) || 0;
 
   const summaryPillsHtml = tl
     ? `
@@ -39586,7 +39867,10 @@ function buildAttendanceDeviceActivityInnerHtml() {
       </div>
       <div class="dev-act-header-right">
         ${summaryPillsHtml}
-        ${anonPending > 0 ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#f59e0b; border-color:rgba(245,158,11,0.45);" onclick="purgeAnonymousDevicesFromPanel()" title="Depurar filas antiguas sin usuario"><i class="fas fa-broom"></i> Limpiar "Sin nombre" (${anonPending})</button>` : ""}
+        ${outdatedCnt > 0
+          ? `<button type="button" class="btn btn--gold btn--xs" onclick="triggerRemoteUpdateForAll()" title="Enviar actualización automática obligatoria a todos los equipos con versión anterior"><i class="fas fa-rocket"></i> Actualizar Equipos (${outdatedCnt})</button>`
+          : `<button type="button" class="btn btn--ghost btn--xs" onclick="triggerRemoteUpdateForAll()" title="Enviar actualización automática obligatoria a todos los equipos conectados"><i class="fas fa-rocket" style="color:var(--renacer-gold);"></i> Forzar Actualización</button>`}
+        ${anonPending > 0 ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#f59e0b; border-color:rgba(245,158,11,0.45);" onclick="purgeAnonymousDevicesFromPanel()" title="Limpiar filas fantasma (Sin nombre / cierres remotos)"><i class="fas fa-broom"></i> Limpiar registros fantasma (${anonPending})</button>` : ""}
         <button type="button" class="btn btn--ghost btn--xs" onclick="fetchAttendanceDeviceTelemetry(true)" ${deviceActivityState.loading ? "disabled" : ""} title="Actualizar actividad ahora">
           <i class="fas fa-sync-alt ${deviceActivityState.loading ? "fa-spin" : ""}"></i> Actualizar
         </button>
@@ -44547,6 +44831,7 @@ async function pollKioskAttendanceUpdatesFromCloud() {
     const res = await fetchWithTimeout(syncUrl, {}, 12000);
     const json = await res.json();
     if (!json || !json.success || !json.data || json.data.busy || json.data.unchanged) {
+      if (json && json.success && json.data) maybeAutoUpdateApp(json.data);
       return false;
     }
     if (hasUnsyncedLocalChanges || cloudPushInFlight || cloudPushPending || lastLocalMutationTs > pollStartTs || activeModalKind !== "attendance_kiosk") {
@@ -46136,6 +46421,8 @@ window.addEventListener("DOMContentLoaded", () => {
         syncFromGoogleSheets(true, { forceFull: true, skipCooldown: true });
       } else if (idleMs >= 3000) {
         syncFromGoogleSheets(true);
+      } else {
+        checkServerUpdateSignalPing();
       }
     }
   });
