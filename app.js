@@ -77,6 +77,89 @@ function getOrCreateDeviceId() {
   return id;
 }
 
+const DEVICE_META_KEY = "RENACER_DEVICE_META_V1";
+let cachedClientDeviceMeta = null;
+
+function sanitizeClientDeviceHint(raw, maxLen = 60) {
+  const s = String(raw || "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+  if (!s) return "";
+  const low = s.toLowerCase();
+  if (low === "k" || low === "unknown" || low === "(unknown)" || low === "undefined" || low === "null") return "";
+  return s;
+}
+
+function getCachedClientDeviceMetadata() {
+  if (cachedClientDeviceMeta) return cachedClientDeviceMeta;
+  let parsed = null;
+  try {
+    const raw = safeLocalStorageGet(DEVICE_META_KEY);
+    if (raw) parsed = JSON.parse(raw);
+  } catch (e) {}
+  cachedClientDeviceMeta = {
+    deviceModel: sanitizeClientDeviceHint(parsed && parsed.deviceModel, 60),
+    osLabel: sanitizeClientDeviceHint(parsed && parsed.osLabel, 60)
+  };
+  return cachedClientDeviceMeta;
+}
+
+function initClientDeviceMetadata() {
+  getCachedClientDeviceMetadata();
+  try {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.userAgentData ||
+      typeof navigator.userAgentData.getHighEntropyValues !== "function"
+    ) {
+      return Promise.resolve(cachedClientDeviceMeta);
+    }
+    return navigator.userAgentData
+      .getHighEntropyValues(["model", "platform", "platformVersion"])
+      .then((vals) => {
+        if (!vals || typeof vals !== "object") return cachedClientDeviceMeta;
+        const model = sanitizeClientDeviceHint(vals.model, 60);
+        const platform = sanitizeClientDeviceHint(vals.platform, 30);
+        const platVer = sanitizeClientDeviceHint(vals.platformVersion, 24);
+        let osLabel = "";
+        if (platform) {
+          const lowP = platform.toLowerCase();
+          const major = platVer ? parseInt(platVer.split(".")[0], 10) : NaN;
+          if (lowP === "android") {
+            osLabel = Number.isFinite(major) && major > 0 ? `Android ${major}` : "Android";
+          } else if (lowP === "windows") {
+            if (Number.isFinite(major) && major >= 13) osLabel = "Windows 11";
+            else if (Number.isFinite(major) && major >= 1) osLabel = "Windows 10";
+            else osLabel = "Windows 10/11";
+          } else if (lowP === "macos" || lowP === "mac os") {
+            osLabel = Number.isFinite(major) && major > 0 ? `macOS ${major}` : "macOS";
+          } else {
+            osLabel = platVer ? `${platform} ${platVer.split(".")[0]}` : platform;
+          }
+        }
+        const next = {
+          deviceModel: model || (cachedClientDeviceMeta && cachedClientDeviceMeta.deviceModel) || "",
+          osLabel: osLabel || (cachedClientDeviceMeta && cachedClientDeviceMeta.osLabel) || ""
+        };
+        cachedClientDeviceMeta = next;
+        safeLocalStorageSet(DEVICE_META_KEY, JSON.stringify({ ...next, ts: Date.now() }));
+        return next;
+      })
+      .catch(() => cachedClientDeviceMeta);
+  } catch (e) {
+    return Promise.resolve(cachedClientDeviceMeta);
+  }
+}
+
+function buildClientTelemetryQueryParams() {
+  const meta = getCachedClientDeviceMetadata();
+  let qs = `&deviceId=${encodeURIComponent(getOrCreateDeviceId())}&appVersion=${encodeURIComponent(CURRENT_APP_VERSION)}`;
+  if (meta.deviceModel) qs += `&deviceModel=${encodeURIComponent(meta.deviceModel)}`;
+  if (meta.osLabel) qs += `&osLabel=${encodeURIComponent(meta.osLabel)}`;
+  return qs;
+}
+
+// Detectar modelo real / versión real de SO en segundo plano sin bloquear el arranque
+initClientDeviceMetadata();
+
 function getSessionTokensMap() {
   try {
     const raw = safeLocalStorageGet(SESSION_TOKEN_KEY);
@@ -137,12 +220,15 @@ async function claimCloudUserSession(user, explicitToken = "") {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
 
   const deviceId = getOrCreateDeviceId();
+  const devMeta = getCachedClientDeviceMetadata();
   const payload = {
     action: "claim_user_session",
     userId: user.id_usuario,
     sessionToken: token,
     deviceId: deviceId,
     appVersion: CURRENT_APP_VERSION,
+    deviceModel: devMeta.deviceModel || "",
+    osLabel: devMeta.osLabel || "",
     userName: user.nombre || "",
     userRol: user.rol || ""
   };
@@ -183,6 +269,8 @@ async function claimCloudUserSession(user, explicitToken = "") {
         `&sessionToken=${encodeURIComponent(String(payload.sessionToken || ""))}` +
         `&deviceId=${encodeURIComponent(String(payload.deviceId || ""))}` +
         `&appVersion=${encodeURIComponent(String(payload.appVersion || ""))}` +
+        (payload.deviceModel ? `&deviceModel=${encodeURIComponent(String(payload.deviceModel))}` : "") +
+        (payload.osLabel ? `&osLabel=${encodeURIComponent(String(payload.osLabel))}` : "") +
         `&userName=${encodeURIComponent(String(payload.userName || ""))}` +
         `&userRol=${encodeURIComponent(String(payload.userRol || ""))}` +
         `&t=${Date.now()}`;
@@ -471,7 +559,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.22.v55.5";
+const CURRENT_APP_VERSION = "2026.12.23.v55.6";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -5827,6 +5915,8 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         sessionToken: isPushTokenUnclaimed ? "" : activeTok,
         deviceId: getOrCreateDeviceId(),
         appVersion: CURRENT_APP_VERSION,
+        deviceModel: getCachedClientDeviceMetadata().deviceModel || "",
+        osLabel: getCachedClientDeviceMetadata().osLabel || "",
         explicitDeletedIds: getExplicitDeletionTombstoneIdsPayload(),
         reason: opts.reason || "Actualización del taller",
         actor: opts.actor || (currentUser ? currentUser.nombre : "Sistema")
@@ -6075,6 +6165,8 @@ function sendKeepaliveCloudPushOnExit() {
       sessionUserId: currentUser ? String(currentUser.id_usuario || "") : "",
       deviceId: getOrCreateDeviceId(),
       appVersion: CURRENT_APP_VERSION,
+      deviceModel: getCachedClientDeviceMetadata().deviceModel || "",
+      osLabel: getCachedClientDeviceMetadata().osLabel || "",
       reason: "Guardado automático al salir",
       actor: currentUser ? currentUser.nombre : "Sistema"
     });
@@ -6180,7 +6272,7 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
     const pollUid = reqUserId && !isUnclaimedFreshLoginToken ? encodeURIComponent(reqUserId) : "";
     const pollTok = reqSessionToken && !isUnclaimedFreshLoginToken ? encodeURIComponent(reqSessionToken) : "";
     const sessQs = pollUid && pollTok ? `&sessionUserId=${pollUid}&sessionToken=${pollTok}` : "";
-    const clientMetaQs = `&deviceId=${encodeURIComponent(getOrCreateDeviceId())}&appVersion=${encodeURIComponent(CURRENT_APP_VERSION)}`;
+    const clientMetaQs = buildClientTelemetryQueryParams();
     const syncUrl = useSinceRev
       ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${sessQs}${clientMetaQs}&t=${Date.now()}`
       : `${GAS_API_URL}?action=sync_all${sessQs}${clientMetaQs}&t=${Date.now()}`;
@@ -7770,7 +7862,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.5 · Motor listo";
+      st.textContent = "v55.6 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -8056,11 +8148,14 @@ function getUserBitacoraReadMap(userId) {
 function syncBitacoraReadToCloudSilently(userId, orderId, timestamp, bulkMap) {
   if (!GAS_API_URL || !hasSyncedFromCloudOnce || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
   try {
+    const devMeta = getCachedClientDeviceMetadata();
     const body = {
       action: "save_bitacora_read",
       userId: String(userId || ""),
       deviceId: getOrCreateDeviceId(),
       appVersion: CURRENT_APP_VERSION,
+      deviceModel: devMeta.deviceModel || "",
+      osLabel: devMeta.osLabel || "",
       orderId: orderId ? String(orderId) : undefined,
       timestamp: timestamp ? Number(timestamp) : undefined,
       map: bulkMap && typeof bulkMap === "object" ? bulkMap : undefined
@@ -8837,6 +8932,12 @@ function logout() {
     setActiveSessionTokenForUser(outgoingUser.id_usuario, "");
   }
   currentUser = null;
+  if (typeof deviceActivityState !== "undefined" && deviceActivityState) {
+    deviceActivityState.data = null;
+    deviceActivityState.lastFetchedTs = 0;
+    deviceActivityState.error = "";
+    deviceActivityState.unsupported = false;
+  }
   localStorage.removeItem(SESSION_KEY);
   document.getElementById("workspace").classList.add("hidden");
   document.getElementById("login-view").classList.remove("hidden");
@@ -9126,12 +9227,21 @@ function navigateTab(tabId) {
   window.scrollTo({ top: 0, behavior: "smooth" });
 
   // v52.6: Al entrar a Asistencia Semanal, sincronizar al instante para mostrar marcas QR recientes sin esperar 20s
-  if (tabId === "attendance" && currentUser && !hasUnsyncedLocalChanges && !cloudPushInFlight) {
-    setTimeout(() => {
-      if (currentTab === "attendance" && !isAnyModalOpen()) {
-        syncFromGoogleSheets(true, { skipCooldown: true });
-      }
-    }, 60);
+  if (tabId === "attendance" && currentUser) {
+    if (!hasUnsyncedLocalChanges && !cloudPushInFlight) {
+      setTimeout(() => {
+        if (currentTab === "attendance" && !isAnyModalOpen()) {
+          syncFromGoogleSheets(true, { skipCooldown: true });
+        }
+      }, 60);
+    }
+    if (typeof canUserViewDeviceActivityPanel === "function" && canUserViewDeviceActivityPanel(currentUser)) {
+      setTimeout(() => {
+        if (currentTab === "attendance" && typeof fetchAttendanceDeviceTelemetry === "function") {
+          fetchAttendanceDeviceTelemetry(false);
+        }
+      }, 90);
+    }
   }
 
   if (typeof isTextEditMode !== "undefined" && isTextEditMode) {
@@ -38864,13 +38974,651 @@ function clearWeeklyAttendanceCell(userId, dateIso) {
   showToast(isIsoDateWeekend(dateIso) ? "Marca limpiada · El fin de semana vuelve a Libre (L)." : "Marca de asistencia limpiada.");
 }
 
+/* ============================================================================
+   v55.6: ACTIVIDAD DE LA APP Y DISPOSITIVOS (DEBAJO DE ASISTENCIA — SOLO GERENCIA)
+   - Presencia en vivo (En línea <= 5 min, Reciente 6-45 min, Entró hoy, Sin abrir hoy)
+   - Accesos hoy + detección de uso propio vs equipo de otra persona (cruce de cuentas)
+   - Identificación / Alias persistente por dispositivo físico (DEVICE_LABELS_JSON)
+   - Historial cronológico con filtros (Cuenta, Dispositivo, Solo hoy / Todo)
+   ============================================================================ */
+let deviceActivityState = {
+  loading: false,
+  error: "",
+  unsupported: false,
+  data: null,
+  lastFetchedTs: 0,
+  expanded: true,
+  activeSubTab: "usage", // "usage" | "devices" | "history"
+  historyUserFilter: "all",
+  historyDeviceFilter: "all",
+  historyOnlyToday: true
+};
+
+function canUserViewDeviceActivityPanel(user) {
+  const u = user || currentUser;
+  if (!u || !u.id_usuario) return false;
+  const rol = String(u.rol || "").toLowerCase().trim();
+  return rol === "admin" || rol === "jefe_taller" || rol === "gerencia";
+}
+
+function formatDeviceActivityTimeLabel(dateTimeStr, todayPrefix) {
+  const s = String(dateTimeStr || "").trim();
+  if (!s) return "Nunca ha ingresado";
+  const datePart = s.slice(0, 10);
+  const timePart = s.slice(11, 16);
+  const formattedTime = timePart ? formatAttendanceTime12h(timePart) : "";
+  if (todayPrefix && datePart === todayPrefix) {
+    return formattedTime ? `Hoy · ${formattedTime}` : "Hoy";
+  }
+  if (datePart.length === 10) {
+    const parts = datePart.split("-");
+    const shortDate = `${parts[2]}/${parts[1]}`;
+    return formattedTime ? `${shortDate} · ${formattedTime}` : shortDate;
+  }
+  return s;
+}
+
+function formatDevicePresenceMeta(presence, lastSeenAt, lastSeenTs, todayPrefix) {
+  if (presence === "online") {
+    return { cls: "is-online", dotCls: "is-online", label: "En línea" };
+  }
+  if (presence === "recent") {
+    const mins = lastSeenTs ? Math.max(1, Math.round((Date.now() - Number(lastSeenTs)) / 60000)) : 0;
+    return { cls: "is-recent", dotCls: "is-recent", label: mins > 0 && mins <= 60 ? `Hace ${mins} min` : "Reciente" };
+  }
+  if (presence === "today") {
+    const tStr = lastSeenAt ? formatAttendanceTime12h(String(lastSeenAt).slice(11, 16)) : "";
+    return { cls: "is-today", dotCls: "is-today", label: tStr ? `Hoy · ${tStr}` : "Entró hoy" };
+  }
+  return { cls: "is-absent", dotCls: "is-absent", label: "Sin abrir hoy" };
+}
+
+function formatShortAppVersionPill(ver) {
+  const s = String(ver || "").trim();
+  if (!s) return "";
+  const m = s.match(/(v\d+(?:\.\d+)*)/i);
+  return m ? m[1] : s.slice(0, 18);
+}
+
+function formatRoleFriendlyLabel(rol) {
+  const r = String(rol || "").toLowerCase().trim();
+  if (r === "admin") return "Admin";
+  if (r === "jefe_taller") return "Jefe de Taller";
+  if (r === "gerencia") return "Gerencia";
+  if (r === "recepcion") return "Recepción";
+  if (r === "inventario") return "Inventario";
+  if (r === "tecnico") return "Técnico";
+  return rol || "Personal";
+}
+
+function refreshDeviceActivityPanelInPlace() {
+  const host = document.getElementById("attendance-device-activity-root");
+  if (!host) return;
+  host.innerHTML = buildAttendanceDeviceActivityInnerHtml();
+}
+
+async function fetchAttendanceDeviceTelemetry(force = false) {
+  if (!canUserViewDeviceActivityPanel(currentUser)) return null;
+  if (!GAS_API_URL) return null;
+  if (deviceActivityState.loading) return deviceActivityState.data;
+  const age = Date.now() - (Number(deviceActivityState.lastFetchedTs) || 0);
+  if (!force && deviceActivityState.data && age < 20000) {
+    return deviceActivityState.data;
+  }
+
+  deviceActivityState.loading = true;
+  deviceActivityState.error = "";
+  deviceActivityState.unsupported = false;
+  refreshDeviceActivityPanelInPlace();
+
+  try {
+    const uid = String(currentUser.id_usuario || "");
+    const tok = getActiveSessionTokenForUser(uid);
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "get_device_telemetry",
+          sessionUserId: uid,
+          sessionToken: tok,
+          deviceId: getOrCreateDeviceId(),
+          appVersion: CURRENT_APP_VERSION
+        })
+      },
+      15000
+    );
+    const json = await res.json();
+    if (!res.ok || !json || !json.success) {
+      deviceActivityState.error = (json && json.error) || `No se pudo consultar actividad (${res.status}).`;
+      return null;
+    }
+    const payload = json.data;
+    if (!payload || !Array.isArray(payload.usersPresence) || !Array.isArray(payload.physicalDevices)) {
+      deviceActivityState.unsupported = true;
+      return null;
+    }
+    deviceActivityState.data = payload;
+    deviceActivityState.lastFetchedTs = Date.now();
+    return payload;
+  } catch (err) {
+    deviceActivityState.error = "Sin conexión con el servidor para consultar actividad de equipos.";
+    return null;
+  } finally {
+    deviceActivityState.loading = false;
+    refreshDeviceActivityPanelInPlace();
+  }
+}
+
+function setDeviceActivitySubTab(tabKey) {
+  deviceActivityState.activeSubTab = tabKey || "usage";
+  deviceActivityState.expanded = true;
+  refreshDeviceActivityPanelInPlace();
+}
+
+function toggleDeviceActivityPanelExpanded() {
+  deviceActivityState.expanded = !deviceActivityState.expanded;
+  refreshDeviceActivityPanelInPlace();
+  if (deviceActivityState.expanded && !deviceActivityState.data && !deviceActivityState.loading) {
+    fetchAttendanceDeviceTelemetry(false);
+  }
+}
+
+function setDeviceHistoryFilter(field, val) {
+  if (field === "user") deviceActivityState.historyUserFilter = String(val || "all");
+  else if (field === "device") deviceActivityState.historyDeviceFilter = String(val || "all");
+  else if (field === "onlyToday") deviceActivityState.historyOnlyToday = Boolean(val);
+  refreshDeviceActivityPanelInPlace();
+}
+
+function openDeviceLabelEditorModal(deviceId) {
+  if (!canUserViewDeviceActivityPanel(currentUser)) return;
+  const tl = deviceActivityState.data;
+  const phys = tl && Array.isArray(tl.physicalDevices)
+    ? tl.physicalDevices.find((p) => p && p.deviceId === deviceId)
+    : null;
+  const curLabel = (phys && phys.label) || "";
+  const curOwnerId = (phys && phys.ownerUserId) || "";
+  const hwLine = phys
+    ? [phys.deviceModel, phys.osLabel, phys.browserLabel].filter(Boolean).join(" · ")
+    : "";
+
+  const staffUsers = (db.usuarios || []).filter((u) => u && u.activo !== false && u.rol !== "outsourcing" && !u.es_externo);
+  const ownerOpts = [
+    `<option value="" ${!curOwnerId ? "selected" : ""}>— Sin dueño fijo / Equipo compartido —</option>`,
+    ...staffUsers.map((u) => `<option value="${escapeHtml(u.id_usuario)}" ${curOwnerId === u.id_usuario ? "selected" : ""}>${escapeHtml(u.nombre)} (${escapeHtml(formatRoleFriendlyLabel(u.rol))})</option>`)
+  ].join("");
+
+  openModal({
+    title: "Identificar / Nombrar Dispositivo",
+    icon: "fa-mobile-screen-button",
+    body: `
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div style="padding:10px 12px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-subtle); font-size:12px;">
+          <div style="font-weight:800; color:var(--text-main);">Equipo detectado: ${escapeHtml(hwLine || "Dispositivo registrado")}</div>
+          <div style="margin-top:3px; font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--text-muted);">ID: ${escapeHtml(deviceId)}</div>
+        </div>
+
+        <div class="form-field">
+          <label for="dev-label-input">Alias / Nombre del equipo (ej. Teléfono de Jesús, Moto e14 Rodolfo, PC Oficina)</label>
+          <input type="text" id="dev-label-input" maxlength="60" value="${escapeHtml(curLabel)}" placeholder="Ej: Teléfono de Jesús" />
+        </div>
+
+        <div class="form-field">
+          <label for="dev-owner-select">Dueño habitual del dispositivo</label>
+          <select id="dev-owner-select">${ownerOpts}</select>
+          <small style="color:var(--text-muted); font-size:11px; margin-top:4px; display:block;">
+            Si este equipo abre otra cuenta (por ejemplo, tu teléfono entrando a la cuenta de un técnico), el sistema lo señalará claramente en Uso Hoy e Historial.
+          </small>
+        </div>
+      </div>
+    `,
+    footer: `
+      ${(curLabel || curOwnerId) ? `<button type="button" class="btn btn--ghost" style="color:#f87171;" onclick="saveDeviceLabelFromModal('${escapeHtml(deviceId)}', true)"><i class="fas fa-eraser"></i> Quitar Alias</button>` : ""}
+      <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+      <button type="button" id="btn-save-dev-label" class="btn btn--gold" onclick="saveDeviceLabelFromModal('${escapeHtml(deviceId)}', false)">
+        <i class="fas fa-save"></i> Guardar Identificación
+      </button>
+    `
+  });
+}
+
+async function saveDeviceLabelFromModal(deviceId, clearAll = false) {
+  if (!canUserViewDeviceActivityPanel(currentUser) || !GAS_API_URL) return;
+  const labelVal = clearAll ? "" : String((document.getElementById("dev-label-input") && document.getElementById("dev-label-input").value) || "").trim();
+  const ownerId = clearAll ? "" : String((document.getElementById("dev-owner-select") && document.getElementById("dev-owner-select").value) || "").trim();
+  const ownerObj = ownerId ? (db.usuarios || []).find((u) => u && u.id_usuario === ownerId) : null;
+  const ownerName = ownerObj ? String(ownerObj.nombre || "") : "";
+
+  const btn = document.getElementById("btn-save-dev-label");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...';
+  }
+
+  try {
+    const uid = String(currentUser.id_usuario || "");
+    const tok = getActiveSessionTokenForUser(uid);
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "set_device_label",
+          sessionUserId: uid,
+          sessionToken: tok,
+          deviceId,
+          label: labelVal,
+          ownerUserId: ownerId,
+          ownerName
+        })
+      },
+      15000
+    );
+    const json = await res.json();
+    if (!res.ok || !json || !json.success) {
+      showToast((json && json.error) || "No se pudo guardar el alias del equipo.", "error");
+      if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Guardar Identificación'; }
+      return;
+    }
+    if (json.data && json.data.telemetry) {
+      deviceActivityState.data = json.data.telemetry;
+      deviceActivityState.lastFetchedTs = Date.now();
+    }
+    closeModal();
+    refreshDeviceActivityPanelInPlace();
+    showToast(clearAll ? "Identificación del equipo limpiada." : `Equipo identificado como "${labelVal || ownerName || deviceId}".`, "success");
+  } catch (err) {
+    showToast("Error de conexión al guardar la identificación del equipo.", "error");
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> Guardar Identificación'; }
+  }
+}
+
+async function purgeAnonymousDevicesFromPanel() {
+  if (!canUserViewDeviceActivityPanel(currentUser) || !GAS_API_URL) return;
+  let confirmed = true;
+  if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+    const res = await Swal.fire({
+      title: '¿Depurar filas "Sin nombre"?',
+      text: "Se eliminarán del registro histórico de dispositivos las filas anónimas viejas generadas antes del inicio de sesión. No afecta ninguna orden ni asistencia.",
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#182254",
+      confirmButtonText: "Sí, depurar",
+      cancelButtonText: "Cancelar"
+    });
+    confirmed = Boolean(res && res.isConfirmed);
+  }
+  if (!confirmed) return;
+
+  try {
+    const uid = String(currentUser.id_usuario || "");
+    const tok = getActiveSessionTokenForUser(uid);
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "purge_anon_devices",
+          sessionUserId: uid,
+          sessionToken: tok
+        })
+      },
+      15000
+    );
+    const json = await res.json();
+    if (!res.ok || !json || !json.success) {
+      showToast((json && json.error) || "No se pudo completar la depuración.", "error");
+      return;
+    }
+    if (json.data && json.data.telemetry) {
+      deviceActivityState.data = json.data.telemetry;
+      deviceActivityState.lastFetchedTs = Date.now();
+    }
+    refreshDeviceActivityPanelInPlace();
+    const totalDel = (json.data && json.data.purged && json.data.purged.totalDeleted) || 0;
+    showToast(`Depuración completada (${totalDel} fila(s) anónima(s) eliminada(s)).`, "success");
+  } catch (e) {
+    showToast("Error de conexión al depurar filas anónimas.", "error");
+  }
+}
+
+function buildDeviceActivityUsageTabHtml(tl) {
+  const users = Array.isArray(tl.usersPresence) ? tl.usersPresence : [];
+  const todayPrefix = tl.todayDate || "";
+  const activeUsers = users.filter((u) => u && u.presence !== "absent");
+  const absentUsers = users.filter((u) => u && u.presence === "absent");
+
+  const activeHtml = activeUsers.length
+    ? `
+      <div class="dev-act-block-title">
+        <i class="fas fa-signal" style="color:#22c55e;"></i>
+        En línea y activos hoy (${activeUsers.length})
+      </div>
+      <div class="dev-act-users-grid">
+        ${activeUsers.map((u) => {
+          const pm = formatDevicePresenceMeta(u.presence, u.lastSeenAt, u.lastSeenTs, todayPrefix);
+          const shortVer = formatShortAppVersionPill(u.lastAppVersion);
+          const devName = u.lastDeviceLabel
+            ? u.lastDeviceLabel
+            : ([u.lastDeviceModel, u.lastOsLabel].filter(Boolean).join(" · ") || "Equipo registrado");
+          const hwSub = u.lastDeviceLabel
+            ? [u.lastDeviceModel, u.lastOsLabel].filter(Boolean).join(" · ")
+            : (u.lastBrowserLabel || "");
+          const crossHtml = u.accessedViaOtherDevice
+            ? `
+              <div class="dev-act-cross-alert">
+                <i class="fas fa-repeat"></i>
+                <span>Entró desde: <strong>${escapeHtml(u.lastDeviceLabel || `Equipo de ${u.lastDeviceOwnerName}`)}</strong>${!u.ownActivityToday ? " · Sin uso desde su propio equipo hoy" : ""}</span>
+              </div>
+            `
+            : "";
+          return `
+            <div class="dev-act-user-card ${u.presence === "online" ? "is-online" : ""} ${u.accessedViaOtherDevice ? "is-cross" : ""}">
+              <div class="dev-act-card-top">
+                <div style="min-width:0;">
+                  <div class="dev-act-user-name">${escapeHtml(u.userName)}</div>
+                  <div class="dev-act-user-role">${escapeHtml(formatRoleFriendlyLabel(u.userRol))}</div>
+                </div>
+                <span class="dev-act-presence-pill ${pm.cls}">
+                  <span class="dev-presence-dot ${pm.dotCls}"></span>
+                  ${escapeHtml(pm.label)}
+                </span>
+              </div>
+              <div class="dev-act-meta-row">
+                <span class="dev-act-chip dev-act-chip--count"><i class="fas fa-door-open"></i> Accesos hoy: ${Number(u.todayAccessCount) || 1}</span>
+                <span class="dev-act-chip"><i class="fas fa-mobile-screen"></i> ${escapeHtml(devName)}</span>
+                ${shortVer ? `<span class="dev-act-chip ${u.versionStatus === "outdated" ? "dev-act-chip--ver-old" : "dev-act-chip--ver-ok"}">${escapeHtml(shortVer)}</span>` : ""}
+              </div>
+              ${hwSub || u.lastDeviceId ? `<div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(hwSub)}${hwSub && u.lastDeviceId ? " · " : ""}${u.lastDeviceId ? `<code>${escapeHtml(u.lastDeviceId)}</code>` : ""}</div>` : ""}
+              ${crossHtml}
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `
+    : `<div style="padding:12px; border-radius:10px; background:var(--bg-subtle); font-size:12px; color:var(--text-muted);">Aún no se registra actividad de usuarios en la app el día de hoy.</div>`;
+
+  const absentHtml = absentUsers.length
+    ? `
+      <div class="dev-act-absent-box">
+        <div class="dev-act-block-title" style="margin-bottom:8px;">
+          <span class="dev-presence-dot is-absent"></span>
+          Sin abrir la app hoy (${absentUsers.length})
+        </div>
+        <div class="dev-act-absent-list">
+          ${absentUsers.map((u) => `
+            <div class="dev-act-absent-item">
+              <span class="dev-presence-dot is-absent"></span>
+              <strong>${escapeHtml(u.userName)}</strong>
+              <span style="font-size:10.5px; color:var(--text-muted);">(${escapeHtml(formatRoleFriendlyLabel(u.userRol))})</span>
+              <span style="font-size:10.5px; color:var(--text-muted);">· ${escapeHtml(formatDeviceActivityTimeLabel(u.lastSeenAt, todayPrefix))}</span>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `
+    : `
+      <div class="dev-act-absent-box" style="border-color:rgba(34,197,94,0.38);">
+        <span style="font-size:12px; font-weight:700; color:#22c55e;"><i class="fas fa-check-circle"></i> Todo el personal activo ya abrió la app hoy.</span>
+      </div>
+    `;
+
+  return activeHtml + absentHtml;
+}
+
+function buildDeviceActivityDevicesTabHtml(tl) {
+  const phys = Array.isArray(tl.physicalDevices) ? tl.physicalDevices : [];
+  const todayPrefix = tl.todayDate || "";
+  if (!phys.length) {
+    return `<div style="padding:14px; text-align:center; font-size:12.5px; color:var(--text-muted);">Todavía no hay equipos físicos registrados.</div>`;
+  }
+
+  return `
+    <div class="dev-act-device-grid">
+      ${phys.map((p) => {
+        const pm = formatDevicePresenceMeta(p.presence, p.lastSeenAt, p.lastSeenTs, todayPrefix);
+        const hwParts = [p.deviceModel, p.osLabel, p.browserLabel].filter(Boolean).join(" · ");
+        const shortVer = formatShortAppVersionPill(p.appVersion);
+        const accountsHtml = (p.accountsUsed || []).map((a) => `
+          <span class="dev-act-chip">${escapeHtml(a.userName)}${a.todayCount > 0 ? ` · ${a.todayCount} hoy` : ""}</span>
+        `).join("");
+        const crossHtml = p.isCrossAccount
+          ? `
+            <div class="dev-act-cross-alert">
+              <i class="fas fa-triangle-exclamation"></i>
+              <span>Equipo de <strong>${escapeHtml(p.ownerName)}</strong> → en cuenta de <strong>${escapeHtml(p.lastUserName)}</strong></span>
+            </div>
+          `
+          : "";
+        return `
+          <div class="dev-act-device-card ${p.isCrossAccount ? "is-cross" : ""}">
+            <div class="dev-act-card-top">
+              <div style="min-width:0;">
+                <div class="dev-act-user-name">
+                  <i class="fas ${/^Windows|^macOS|^Linux|^ChromeOS/i.test(p.osLabel || "") ? "fa-laptop" : "fa-mobile-screen-button"}" style="color:#38bdf8; margin-right:5px;"></i>
+                  ${escapeHtml(p.label || "Equipo sin etiquetar")}
+                </div>
+                <div class="dev-act-user-role">
+                  ${p.ownerName ? `Dueño: ${escapeHtml(p.ownerName)} · ` : ""}${escapeHtml(hwParts || "Hardware detectado")}
+                </div>
+              </div>
+              <span class="dev-act-presence-pill ${pm.cls}">
+                <span class="dev-presence-dot ${pm.dotCls}"></span>
+                ${escapeHtml(pm.label)}
+              </span>
+            </div>
+
+            <div class="dev-act-meta-row">
+              ${p.deviceId ? `<span class="dev-act-chip" style="font-family:'JetBrains Mono',monospace;">${escapeHtml(p.deviceId)}</span>` : ""}
+              ${shortVer ? `<span class="dev-act-chip ${p.versionStatus === "outdated" ? "dev-act-chip--ver-old" : "dev-act-chip--ver-ok"}">${escapeHtml(shortVer)}${p.versionStatus === "outdated" ? " (vieja)" : ""}</span>` : ""}
+              <span class="dev-act-chip dev-act-chip--count">Accesos hoy: ${Number(p.todayAccessCount) || 0}</span>
+            </div>
+
+            <div style="font-size:11.5px; color:var(--text-main);">
+              <strong>Última sesión iniciada:</strong> ${escapeHtml(p.lastUserName || "-")}
+              <span style="color:var(--text-muted);">(${escapeHtml(formatDeviceActivityTimeLabel(p.lastSeenAt, todayPrefix))})</span>
+            </div>
+
+            ${crossHtml}
+
+            <div>
+              <div style="font-size:10.5px; font-weight:800; color:var(--text-muted); margin-bottom:4px;">Cuentas usadas en este equipo:</div>
+              <div class="dev-act-accounts-chips">${accountsHtml || `<span style="font-size:11px; color:var(--text-muted);">—</span>`}</div>
+            </div>
+
+            ${p.deviceId ? `
+              <div style="display:flex; justify-content:flex-end; margin-top:auto; padding-top:4px;">
+                <button type="button" class="btn btn--ghost btn--xs" onclick="openDeviceLabelEditorModal('${escapeHtml(p.deviceId)}')">
+                  <i class="fas fa-pen"></i> Nombrar / Identificar
+                </button>
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function buildDeviceActivityHistoryTabHtml(tl) {
+  const allLogs = Array.isArray(tl.logs) ? tl.logs : [];
+  const todayPrefix = tl.todayDate || "";
+  const users = Array.isArray(tl.usersPresence) ? tl.usersPresence : [];
+  const phys = Array.isArray(tl.physicalDevices) ? tl.physicalDevices : [];
+
+  const filtered = allLogs.filter((l) => {
+    if (!l) return false;
+    if (deviceActivityState.historyOnlyToday && !l.isToday) return false;
+    if (deviceActivityState.historyUserFilter !== "all" && l.userId !== deviceActivityState.historyUserFilter) return false;
+    if (deviceActivityState.historyDeviceFilter !== "all" && l.deviceId !== deviceActivityState.historyDeviceFilter) return false;
+    return true;
+  });
+
+  const userOpts = [
+    `<option value="all" ${deviceActivityState.historyUserFilter === "all" ? "selected" : ""}>Cuenta: Todas</option>`,
+    ...users.map((u) => `<option value="${escapeHtml(u.userId)}" ${deviceActivityState.historyUserFilter === u.userId ? "selected" : ""}>${escapeHtml(u.userName)}</option>`)
+  ].join("");
+
+  const devOpts = [
+    `<option value="all" ${deviceActivityState.historyDeviceFilter === "all" ? "selected" : ""}>Equipo: Todos</option>`,
+    ...phys.filter((p) => p && p.deviceId).map((p) => {
+      const lbl = p.label ? `${p.label} (${p.deviceModel || p.osLabel || p.deviceId})` : `${p.deviceModel || p.osLabel || "Equipo"} · ${p.deviceId}`;
+      return `<option value="${escapeHtml(p.deviceId)}" ${deviceActivityState.historyDeviceFilter === p.deviceId ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
+    })
+  ].join("");
+
+  const eventIcon = (type) => {
+    if (type === "login") return "fa-key";
+    if (type === "app_open") return "fa-mobile-screen-button";
+    if (type === "version_change") return "fa-arrow-up";
+    if (type === "activity") return "fa-floppy-disk";
+    return "fa-clock";
+  };
+
+  const rowsHtml = filtered.length
+    ? filtered.slice(0, 120).map((l) => {
+        const devLabel = l.deviceLabel
+          ? `${l.deviceLabel}${l.deviceModel ? ` · ${l.deviceModel}` : ""}`
+          : ([l.deviceModel, l.osLabel, l.browserLabel].filter(Boolean).join(" · ") || l.deviceId || "Equipo");
+        const crossTag = l.isCrossAccount
+          ? `<span class="dev-act-cross-alert" style="padding:2px 7px; font-size:10px;"><i class="fas fa-repeat"></i> Desde equipo de ${escapeHtml(l.deviceOwnerName)}</span>`
+          : "";
+        return `
+          <div class="dev-act-log-row ${l.isCrossAccount ? "is-cross" : ""}">
+            <div class="dev-act-log-top">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span class="dev-act-chip dev-act-chip--count"><i class="fas ${eventIcon(l.eventType)}"></i> ${escapeHtml(l.eventLabel || l.eventType)}</span>
+                <strong style="font-size:12.5px; color:var(--text-main);">${escapeHtml(l.userName)}</strong>
+                <span style="font-size:10.5px; color:var(--text-muted);">(${escapeHtml(formatRoleFriendlyLabel(l.userRol))})</span>
+              </div>
+              <span class="dev-act-log-time">${escapeHtml(formatDeviceActivityTimeLabel(l.createdAt, todayPrefix))}</span>
+            </div>
+            <div class="dev-act-log-meta">
+              <span><i class="fas fa-mobile-screen"></i> ${escapeHtml(devLabel)}</span>
+              ${l.appVersion ? `<span class="dev-act-chip">${escapeHtml(formatShortAppVersionPill(l.appVersion))}</span>` : ""}
+              ${crossTag}
+            </div>
+            ${l.detail ? `<div style="font-size:11px; color:var(--text-muted);">${escapeHtml(l.detail)}</div>` : ""}
+          </div>
+        `;
+      }).join("")
+    : `<div style="padding:16px; text-align:center; font-size:12px; color:var(--text-muted);">No hay eventos de sesión para los filtros seleccionados.</div>`;
+
+  return `
+    <div class="dev-act-history-filters">
+      <select aria-label="Filtrar por cuenta" onchange="setDeviceHistoryFilter('user', this.value)">${userOpts}</select>
+      <select aria-label="Filtrar por dispositivo" onchange="setDeviceHistoryFilter('device', this.value)">${devOpts}</select>
+      <div style="display:inline-flex; gap:4px;">
+        <button type="button" class="btn btn--xs ${deviceActivityState.historyOnlyToday ? "btn--primary" : "btn--ghost"}" onclick="setDeviceHistoryFilter('onlyToday', true)">Solo hoy</button>
+        <button type="button" class="btn btn--xs ${!deviceActivityState.historyOnlyToday ? "btn--primary" : "btn--ghost"}" onclick="setDeviceHistoryFilter('onlyToday', false)">Todo</button>
+      </div>
+    </div>
+    <div class="dev-act-history-list">${rowsHtml}</div>
+  `;
+}
+
+function buildAttendanceDeviceActivityInnerHtml() {
+  const tl = deviceActivityState.data;
+  const sm = (tl && tl.summary) || {};
+  const onlineCnt = Number(sm.onlineCount) || 0;
+  const activeCnt = Number(sm.activeUsersToday) || 0;
+  const absentCnt = Number(sm.absentUsersToday) || 0;
+  const anonPending = Number(sm.anonRowsPendingCleanup) || 0;
+
+  const summaryPillsHtml = tl
+    ? `
+      <span class="dev-act-summary-pill is-online"><span class="dev-presence-dot is-online"></span> ${onlineCnt} en línea</span>
+      <span class="dev-act-summary-pill is-today"><i class="fas fa-mobile-screen-button"></i> ${activeCnt} activos hoy</span>
+      <span class="dev-act-summary-pill is-absent"><span class="dev-presence-dot is-absent"></span> ${absentCnt} sin abrir hoy</span>
+    `
+    : (deviceActivityState.loading
+        ? `<span class="dev-act-summary-pill"><i class="fas fa-spinner fa-spin"></i> Consultando...</span>`
+        : "");
+
+  let bodyInner = "";
+  if (deviceActivityState.expanded) {
+    if (deviceActivityState.loading && !tl) {
+      bodyInner = `<div class="dev-act-body" style="text-align:center; padding:18px; color:var(--text-muted); font-size:12.5px;"><i class="fas fa-spinner fa-spin"></i> Cargando actividad de la app y dispositivos...</div>`;
+    } else if (deviceActivityState.unsupported) {
+      bodyInner = `<div class="dev-act-body" style="font-size:12px; color:var(--text-muted);">El servidor Cloudflare aún requiere actualización para activar este módulo en vivo de Actividad y Dispositivos.</div>`;
+    } else if (deviceActivityState.error && !tl) {
+      bodyInner = `<div class="dev-act-body" style="font-size:12px; color:#f87171;"><i class="fas fa-exclamation-triangle"></i> ${escapeHtml(deviceActivityState.error)}</div>`;
+    } else if (tl) {
+      const tab = deviceActivityState.activeSubTab || "usage";
+      const tabContent = tab === "devices"
+        ? buildDeviceActivityDevicesTabHtml(tl)
+        : tab === "history"
+          ? buildDeviceActivityHistoryTabHtml(tl)
+          : buildDeviceActivityUsageTabHtml(tl);
+      bodyInner = `
+        <div class="dev-act-body">
+          <div class="dev-act-tabs">
+            <button type="button" class="dev-act-tab-btn ${tab === "usage" ? "active" : ""}" onclick="setDeviceActivitySubTab('usage')">
+              <i class="fas fa-users"></i> Uso Hoy (${(tl.usersPresence || []).length})
+            </button>
+            <button type="button" class="dev-act-tab-btn ${tab === "devices" ? "active" : ""}" onclick="setDeviceActivitySubTab('devices')">
+              <i class="fas fa-mobile-screen-button"></i> Equipos e Identificación (${(tl.physicalDevices || []).length})
+            </button>
+            <button type="button" class="dev-act-tab-btn ${tab === "history" ? "active" : ""}" onclick="setDeviceActivitySubTab('history')">
+              <i class="fas fa-clock-rotate-left"></i> Historial de Sesiones (${(tl.logs || []).length})
+            </button>
+          </div>
+          ${tabContent}
+        </div>
+      `;
+    } else {
+      bodyInner = `<div class="dev-act-body" style="font-size:12px; color:var(--text-muted);">Pulsa <strong>Actualizar</strong> para consultar quién ha usado la app hoy.</div>`;
+    }
+  }
+
+  return `
+    <div class="dev-act-header">
+      <div class="dev-act-title-wrap">
+        <div class="dev-act-icon-box"><i class="fas fa-mobile-screen-button"></i></div>
+        <div style="min-width:0;">
+          <div class="dev-act-title">Actividad de la App y Dispositivos</div>
+          <div class="dev-act-subtitle">Presencia en vivo, accesos de hoy e identificación de teléfonos/PC (solo Gerencia)</div>
+        </div>
+      </div>
+      <div class="dev-act-header-right">
+        ${summaryPillsHtml}
+        ${anonPending > 0 ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#f59e0b; border-color:rgba(245,158,11,0.45);" onclick="purgeAnonymousDevicesFromPanel()" title="Depurar filas antiguas sin usuario"><i class="fas fa-broom"></i> Limpiar "Sin nombre" (${anonPending})</button>` : ""}
+        <button type="button" class="btn btn--ghost btn--xs" onclick="fetchAttendanceDeviceTelemetry(true)" ${deviceActivityState.loading ? "disabled" : ""} title="Actualizar actividad ahora">
+          <i class="fas fa-sync-alt ${deviceActivityState.loading ? "fa-spin" : ""}"></i> Actualizar
+        </button>
+        <button type="button" class="btn btn--ghost btn--xs" onclick="toggleDeviceActivityPanelExpanded()" title="${deviceActivityState.expanded ? "Contraer panel" : "Expandir panel"}">
+          <i class="fas ${deviceActivityState.expanded ? "fa-chevron-up" : "fa-chevron-down"}"></i>
+        </button>
+      </div>
+    </div>
+    ${bodyInner}
+  `;
+}
+
+function renderAttendanceDeviceActivitySection() {
+  if (!canUserViewDeviceActivityPanel(currentUser)) return "";
+  if (!deviceActivityState.loading && (!deviceActivityState.data || Date.now() - deviceActivityState.lastFetchedTs > 20000)) {
+    setTimeout(() => {
+      if (currentTab === "attendance" && canUserViewDeviceActivityPanel(currentUser)) {
+        fetchAttendanceDeviceTelemetry(false);
+      }
+    }, 30);
+  }
+  return `<section id="attendance-device-activity-root" class="dev-act-section">${buildAttendanceDeviceActivityInnerHtml()}</section>`;
+}
+
 function renderAttendanceScreen() {
   const isTechnician = currentUser && currentUser.rol === "tecnico";
   if (isTechnician) {
     return renderAttendanceMonitorWidget({ embeddedInDashboard: false });
   }
+  const devSectionHtml = renderAttendanceDeviceActivitySection();
   if (attendanceScreenViewMode === "sics_weekly") {
-    return renderSicsWeeklyAttendanceMatrix();
+    return `${renderSicsWeeklyAttendanceMatrix()}${devSectionHtml}`;
   }
   return `
     <div style="margin-bottom:12px; display:flex; justify-content:flex-end;">
@@ -38879,6 +39627,7 @@ function renderAttendanceScreen() {
       </button>
     </div>
     ${renderAttendanceMonitorWidget({ embeddedInDashboard: false })}
+    ${devSectionHtml}
   `;
 }
 
@@ -43791,7 +44540,7 @@ async function pollKioskAttendanceUpdatesFromCloud() {
         .map((u) => u.id_usuario)
     );
     const useSinceRev = hasSyncedFromCloudOnce && lastKnownCloudRevision > 0;
-    const kioskMetaQs = `&deviceId=${encodeURIComponent(getOrCreateDeviceId())}&appVersion=${encodeURIComponent(CURRENT_APP_VERSION)}`;
+    const kioskMetaQs = buildClientTelemetryQueryParams();
     const syncUrl = useSinceRev
       ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${kioskMetaQs}&t=${Date.now()}`
       : `${GAS_API_URL}?action=sync_all${kioskMetaQs}&t=${Date.now()}`;
