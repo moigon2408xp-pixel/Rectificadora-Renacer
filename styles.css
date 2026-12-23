@@ -11922,6 +11922,231 @@ html[data-theme="light"] .worker-inline-photo-chip {
   color: #0369a1;
 }
 
+/* ==================== V55.8: CHECKLIST PARCIAL POR TAREA Y CONTADOR X/Y ==================== */
+.assignee-progress-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.2px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.assignee-progress-pill--partial {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #34d399;
+}
+
+.assignee-progress-pill--await-photo {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.52);
+  color: #fbbf24;
+}
+
+.assignee-progress-pill--done {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #4ade80;
+}
+
+[data-theme="light"] .assignee-progress-pill {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+[data-theme="light"] .assignee-progress-pill--partial {
+  background: #d1fae5;
+  border-color: #34d399;
+  color: #047857;
+}
+
+[data-theme="light"] .assignee-progress-pill--await-photo {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #b45309;
+}
+
+[data-theme="light"] .assignee-progress-pill--done {
+  background: #dcfce7;
+  border-color: #4ade80;
+  color: #15803d;
+}
+
+.assignee-task-chip.is-partial-done {
+  background: rgba(16, 185, 129, 0.13);
+  border-color: rgba(16, 185, 129, 0.48);
+  color: var(--text-main);
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.assignee-task-chip.is-internal-open {
+  background: rgba(148, 163, 184, 0.08);
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.assignee-task-chip.is-internal-open:hover,
+.assignee-task-chip.is-partial-done:hover {
+  border-color: #10b981;
+}
+
+[data-theme="light"] .assignee-task-chip.is-partial-done {
+  background: #ecfdf5;
+  border-color: #34d399;
+  color: #065f46;
+}
+
+.task-mini-photo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  border-radius: 99px;
+  padding: 1px 6px;
+  margin-left: 4px;
+  font-size: 10px;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.task-mini-photo-btn:hover {
+  background: rgba(56, 189, 248, 0.25);
+}
+
+.task-mini-photo-btn--worker {
+  padding: 3px 7px;
+  font-size: 11px;
+  margin-left: 0;
+}
+
+[data-theme="light"] .task-mini-photo-btn {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #0369a1;
+}
+
+.worker-task-check-btn {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  border-radius: 7px;
+  border: 2px solid rgba(148, 163, 184, 0.55);
+  background: var(--bg-card);
+  color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  padding: 0;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.worker-task-check-btn:hover {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.worker-task-check-btn.is-checked {
+  background: linear-gradient(135deg, #10b981 0%, #16a34a 100%);
+  border-color: #22c55e;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(16, 185, 129, 0.35);
+}
+
+.worker-checklist-row.checklist-row--partial-done {
+  background: rgba(16, 185, 129, 0.08);
+  border-left: 3px solid #10b981;
+}
+
+.worker-checklist-row.checklist-row--partial-done .checklist-subtask-name-compact {
+  color: var(--text-main);
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.checklist-substate-pill.substate--partial {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #10b981;
+  font-weight: 800;
+}
+
+[data-theme="light"] .checklist-substate-pill.substate--partial {
+  background: #d1fae5;
+  border-color: #34d399;
+  color: #047857;
+}
+
+.worker-partial-note-inline {
+  font-size: 11px;
+  font-weight: 600;
+  color: #10b981;
+  margin-left: 5px;
+}
+
+.worker-comm-status-pill.comm-status--partial {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.48);
+  color: #10b981;
+}
+
+.worker-await-final-photo-banner {
+  margin: 0 12px 8px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.35;
+}
+
+.worker-await-final-photo-banner i {
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+  .worker-checklist-row--compact {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .checklist-row-left-compact {
+    min-width: 0;
+    flex: 1 1 180px;
+  }
+  .checklist-subtask-meta-compact {
+    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .worker-partial-note-inline {
+    display: block;
+    margin-left: 0;
+    margin-top: 2px;
+    font-size: 10.5px;
+  }
+}
+
 
 
 
