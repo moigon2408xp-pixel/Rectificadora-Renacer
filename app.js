@@ -561,7 +561,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.23.v55.7";
+const CURRENT_APP_VERSION = "2026.12.23.v55.8";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -2828,6 +2828,12 @@ function normalizeDatabaseSchema(d) {
     }
     if (s.updated_at === undefined) s.updated_at = 0;
     if (s.qc_reset_ts === undefined) s.qc_reset_ts = 0;
+    if (s.avance_parcial_check === undefined) s.avance_parcial_check = false;
+    if (s.avance_parcial_fecha === undefined) s.avance_parcial_fecha = "";
+    if (s.avance_parcial_por === undefined) s.avance_parcial_por = "";
+    if (s.avance_parcial_nota === undefined) s.avance_parcial_nota = "";
+    if (s.avance_parcial_foto === undefined) s.avance_parcial_foto = "";
+    if (s.avance_parcial_updated_at === undefined) s.avance_parcial_updated_at = 0;
     if (s.foto_terminado_url === undefined) s.foto_terminado_url = s.foto_evidencia_terminado || "";
     if (s.fecha_terminado) s.fecha_terminado = cleanDateISO(s.fecha_terminado, false);
     // Talleres Externos / Outsourcing y Repuestos Externos: adjudicación directa a liquidación, sin estados ni tiempos
@@ -3023,6 +3029,12 @@ function prepareSheetsPayload(sourceDb) {
         segundos_acumulados: savedSecs,
         updated_at: Number(s.updated_at) || 0,
         qc_reset_ts: Number(s.qc_reset_ts) || 0,
+        avance_parcial_check: Boolean(s.avance_parcial_check),
+        avance_parcial_fecha: String(s.avance_parcial_fecha || ""),
+        avance_parcial_por: String(s.avance_parcial_por || ""),
+        avance_parcial_nota: String(s.avance_parcial_nota || ""),
+        avance_parcial_foto: sanitizeSheetsCellStr(s.avance_parcial_foto || "", 44000),
+        avance_parcial_updated_at: Number(s.avance_parcial_updated_at) || 0,
         origen_servicio_cat_id: s.origen_servicio_cat_id || "",
         origen_servicio_nombre: s.origen_servicio_nombre || ""
       }
@@ -3704,6 +3716,12 @@ function hydrateDatabaseFromSheets(cloudData) {
       tiempo_neto_min: minVal,
       updated_at: Number(uMeta.updated_at) || 0,
       qc_reset_ts: Number(uMeta.qc_reset_ts) || 0,
+      avance_parcial_check: Boolean(uMeta.avance_parcial_check),
+      avance_parcial_fecha: String(uMeta.avance_parcial_fecha || ""),
+      avance_parcial_por: String(uMeta.avance_parcial_por || ""),
+      avance_parcial_nota: String(uMeta.avance_parcial_nota || ""),
+      avance_parcial_foto: String(uMeta.avance_parcial_foto || ""),
+      avance_parcial_updated_at: Number(uMeta.avance_parcial_updated_at) || 0,
       origen_servicio_cat_id: String(uMeta.origen_servicio_cat_id || ""),
       origen_servicio_nombre: String(uMeta.origen_servicio_nombre || ""),
       fecha_inicio: cleanDateISO(s.fecha_inicio, true),
@@ -4341,6 +4359,9 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
   if (typeof tempFinishSubtaskPhoto !== "undefined" && tempFinishSubtaskPhoto === oldDataUrl) {
     tempFinishSubtaskPhoto = newDriveUrl;
   }
+  if (typeof tempPartialCheckPhoto !== "undefined" && tempPartialCheckPhoto === oldDataUrl) {
+    tempPartialCheckPhoto = newDriveUrl;
+  }
 
   if (typeof tempEditFinancePhoto !== "undefined" && tempEditFinancePhoto === oldDataUrl) {
     tempEditFinancePhoto = newDriveUrl;
@@ -4410,6 +4431,7 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
     if (!s) return;
     if (s.foto_terminado_url === oldDataUrl) { s.foto_terminado_url = newDriveUrl; changedDb = true; }
     if (s.foto_evidencia_terminado === oldDataUrl) { s.foto_evidencia_terminado = newDriveUrl; changedDb = true; }
+    if (s.avance_parcial_foto === oldDataUrl) { s.avance_parcial_foto = newDriveUrl; changedDb = true; }
   });
   (db.bitacora || []).forEach((b) => {
     if (b && b.foto_adjunta_url === oldDataUrl) { b.foto_adjunta_url = newDriveUrl; changedDb = true; }
@@ -5424,6 +5446,41 @@ function mergeSubtaskRecordSmart(serverSub, localSub, actorIsAdmin) {
   out.checkin_externo_por = (winningState === "terminado" ? (lUpd >= sUpd ? (l.checkin_externo_por || s.checkin_externo_por) : (s.checkin_externo_por || l.checkin_externo_por)) : "") || "";
   out.checkin_externo_fecha = (winningState === "terminado" ? (lUpd >= sUpd ? (l.checkin_externo_fecha || s.checkin_externo_fecha) : (s.checkin_externo_fecha || l.checkin_externo_fecha)) : "") || "";
   out.checkin_externo_nota = (winningState === "terminado" ? (lUpd >= sUpd ? (l.checkin_externo_nota || s.checkin_externo_nota) : (s.checkin_externo_nota || l.checkin_externo_nota)) : "") || "";
+
+  // Resolución inteligente del checklist de avance parcial por tarea (v55.8):
+  // Respeta rechazos de Calidad más nuevos, y si no, gana el timestamp avance_parcial_updated_at más reciente
+  const sChkUpd = Number(s.avance_parcial_updated_at) || 0;
+  const lChkUpd = Number(l.avance_parcial_updated_at) || 0;
+  const maxChkUpd = Math.max(sChkUpd, lChkUpd);
+  if ((localHasNewerQcReset || serverHasNewerQcReset) && maxQcReset > maxChkUpd) {
+    out.avance_parcial_check = false;
+    out.avance_parcial_fecha = "";
+    out.avance_parcial_por = "";
+    out.avance_parcial_nota = "";
+    out.avance_parcial_foto = "";
+    out.avance_parcial_updated_at = maxQcReset;
+  } else {
+    const pickLocalChk =
+      lChkUpd > sChkUpd ||
+      (lChkUpd === sChkUpd && Boolean(l.avance_parcial_check) && !Boolean(s.avance_parcial_check));
+    const winChk = pickLocalChk ? l : s;
+    const altChk = pickLocalChk ? s : l;
+    out.avance_parcial_check = Boolean(winChk.avance_parcial_check);
+    out.avance_parcial_fecha = String(winChk.avance_parcial_fecha || (out.avance_parcial_check ? altChk.avance_parcial_fecha || "" : ""));
+    out.avance_parcial_por = String(winChk.avance_parcial_por || (out.avance_parcial_check ? altChk.avance_parcial_por || "" : ""));
+    out.avance_parcial_nota = String(winChk.avance_parcial_nota !== undefined ? winChk.avance_parcial_nota : (altChk.avance_parcial_nota || ""));
+    const winPhoto = String(winChk.avance_parcial_foto || "");
+    const altPhoto = String(altChk.avance_parcial_foto || "");
+    if (!winPhoto && out.avance_parcial_check && altPhoto && altChk.avance_parcial_check && sChkUpd === lChkUpd) {
+      out.avance_parcial_foto = altPhoto;
+    } else if (winPhoto.startsWith("data:") && altPhoto.startsWith("http") && out.avance_parcial_check) {
+      out.avance_parcial_foto = altPhoto;
+    } else {
+      out.avance_parcial_foto = winPhoto;
+    }
+    out.avance_parcial_updated_at = maxChkUpd;
+  }
+
   out.comision_pagada = Boolean(s.comision_pagada || l.comision_pagada);
   out.id_liquidacion = s.id_liquidacion || l.id_liquidacion || "";
   out.updated_at = Math.max(sUpd, lUpd);
@@ -8019,7 +8076,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.7 · Motor listo";
+      st.textContent = "v55.8 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -14098,6 +14155,7 @@ function renderHomeKanbanCardHtml(order, colIdx) {
     }
   });
   const doneSubs = subtasks.filter((s) => s.estado_subtarea === "terminado").length;
+  const checkedSubs = subtasks.filter((s) => s.estado_subtarea === "terminado" || Boolean(s.avance_parcial_check)).length;
   const totalSubs = subtasks.length;
   const techSummary = assignedTechNames.length
     ? `${assignedTechNames.slice(0, 2).join(", ")}${assignedTechNames.length > 2 ? ` +${assignedTechNames.length - 2}` : ""}`
@@ -14177,8 +14235,8 @@ function renderHomeKanbanCardHtml(order, colIdx) {
         </div>
 
         <div class="home-kanban-compact-status">
-          <span class="home-kanban-assign-tag ${isAssigned ? "is-assigned" : "is-unassigned"}" title="${escapeHtml(techSummary)}${totalSubs > 0 ? ` (${doneSubs}/${totalSubs})` : ""}">
-            <i class="fas ${isAssigned ? "fa-user-check" : "fa-user-clock"}"></i> ${isAssigned ? "Asignado" : "Sin asignar"}
+          <span class="home-kanban-assign-tag ${isAssigned ? "is-assigned" : "is-unassigned"}" title="${escapeHtml(techSummary)}${totalSubs > 0 ? ` (${checkedSubs}/${totalSubs}${checkedSubs > doneSubs ? ` · ${doneSubs} cerradas c/foto` : ""})` : ""}">
+            <i class="fas ${isAssigned ? "fa-user-check" : "fa-user-clock"}"></i> ${isAssigned ? (totalSubs > 0 && checkedSubs > 0 && doneSubs < totalSubs ? `Asignado ${checkedSubs}/${totalSubs}` : "Asignado") : "Sin asignar"}
           </span>
           ${hideFinance
             ? ""
@@ -14227,9 +14285,9 @@ function renderHomeKanbanCardHtml(order, colIdx) {
           <i class="fas fa-user"></i>
           <span>${escapeHtml(order.nombre_cliente || "Sin cliente")}</span>
         </div>
-        <div class="home-kanban-meta-row ${!assignedTechNames.length && colIdx >= 3 ? "is-warn" : ""}" title="${escapeHtml(techSummary)}">
+        <div class="home-kanban-meta-row ${!assignedTechNames.length && colIdx >= 3 ? "is-warn" : ""}" title="${escapeHtml(techSummary)}${totalSubs > 0 ? ` · Avance: ${checkedSubs}/${totalSubs}${checkedSubs > doneSubs ? ` (${doneSubs} cerradas c/foto)` : ""}` : ""}">
           <i class="fas fa-wrench"></i>
-          <span>${escapeHtml(techSummary)}${totalSubs > 0 ? ` <strong>(${doneSubs}/${totalSubs})</strong>` : ""}</span>
+          <span>${escapeHtml(techSummary)}${totalSubs > 0 ? ` <strong style="${checkedSubs > doneSubs ? "color:#10b981;" : ""}">(${checkedSubs}/${totalSubs})</strong>` : ""}</span>
         </div>
         <div class="home-kanban-meta-row">
           <i class="far fa-calendar-alt"></i>
@@ -17685,6 +17743,11 @@ function renderOrderCardTelegramStyle(order) {
       estado: String(s.estado_subtarea || "pendiente"),
       es_repuesto_externo: Boolean(s.es_repuesto_externo),
       foto_terminado_url: String(s.foto_terminado_url || s.foto_evidencia_terminado || ""),
+      avance_parcial_check: Boolean(s.avance_parcial_check),
+      avance_parcial_fecha: String(s.avance_parcial_fecha || ""),
+      avance_parcial_por: String(s.avance_parcial_por || ""),
+      avance_parcial_nota: String(s.avance_parcial_nota || ""),
+      avance_parcial_foto: String(s.avance_parcial_foto || ""),
       comision_pagada: Boolean(s.comision_pagada),
       checkin_externo_por: String(s.checkin_externo_por || "")
     });
@@ -17711,17 +17774,61 @@ function renderOrderCardTelegramStyle(order) {
         const pausedCount = t.items.filter((it) => it.estado === "pausado").length;
 
         if (!t.isExternal) {
+          const checkedCount = t.items.filter((it) => it.estado === "terminado" || it.avance_parcial_check).length;
+          const allCheckedAwaitPhoto = totalItems > 0 && doneCount < totalItems && checkedCount === totalItems;
+
           if (totalItems > 0 && doneCount === totalItems) {
             statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Foto general subida y trabajo terminado"><i class="fas fa-check-circle"></i> Listo</span>`;
-          } else if (activeCount > 0 || doneCount > 0) {
-            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Trabajador inició el troquel en taller"><i class="fas fa-play-circle"></i> En proceso</span>`;
+          } else if (activeCount > 0 || doneCount > 0 || checkedCount > 0) {
+            statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--exec" title="Trabajador en progreso en taller"><i class="fas fa-play-circle"></i> En proceso</span>`;
           } else if (pausedCount > 0) {
             statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--wait" title="Trabajo pausado con novedad"><i class="fas fa-pause-circle"></i> Pausado</span>`;
           } else {
             statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--pend" title="Asignado · aún sin iniciar por el técnico"><i class="fas fa-clock"></i> No iniciado</span>`;
           }
 
-          tasksLineHtml = `<span><i class="fas fa-tasks" style="font-size:10px; margin-right:4px; opacity:0.75;"></i>${t.items.map((it) => escapeHtml(it.label)).join(", ")}</span>`;
+          if (totalItems > 0) {
+            if (doneCount === totalItems) {
+              statusPillHtml += ` <span class="assignee-progress-pill assignee-progress-pill--done" title="${totalItems} de ${totalItems} tareas terminadas con foto final"><i class="fas fa-check"></i> ${totalItems}/${totalItems}</span>`;
+            } else if (allCheckedAwaitPhoto) {
+              statusPillHtml += ` <span class="assignee-progress-pill assignee-progress-pill--await-photo" title="Todas las tareas (${checkedCount}/${totalItems}) marcadas en avance parcial · Falta subir Foto Final Obligatoria para cerrar el troquel"><i class="fas fa-check"></i> ${checkedCount}/${totalItems} · Falta foto</span>`;
+            } else if (checkedCount > 0) {
+              statusPillHtml += ` <span class="assignee-progress-pill assignee-progress-pill--partial" title="${checkedCount} de ${totalItems} tareas marcadas como listas por el técnico (sin cerrar troquel aún)"><i class="fas fa-check"></i> ${checkedCount}/${totalItems}</span>`;
+            } else {
+              statusPillHtml += ` <span class="assignee-progress-pill" title="0 de ${totalItems} tareas marcadas en avance">${checkedCount}/${totalItems}</span>`;
+            }
+          }
+
+          const canClickTaskChip = Boolean(canManage && order.estado_actual !== "anulado" && !isArchivedOrLocked);
+          tasksLineHtml = t.items
+            .map((it) => {
+              const isDoneItem = it.estado === "terminado";
+              const isPartialItem = !isDoneItem && Boolean(it.avance_parcial_check);
+              const safeSubId = escapeHtml(it.id_subtarea).replace(/'/g, "\\'");
+              const photoBtnHtml = it.avance_parcial_foto
+                ? `<button type="button" class="task-mini-photo-btn" onclick="event.stopPropagation(); openPhotoLightbox('${escapeHtml(it.avance_parcial_foto).replace(/'/g, "\\'")}', '${escapeHtml(`Avance: ${it.label} · ${t.nombre} · #${order.codigo_troquel}`).replace(/'/g, "\\'")}')" title="Ver foto opcional de esta tarea"><i class="fas fa-camera"></i></button>`
+                : "";
+              const tipParts = [it.label];
+              if (isDoneItem) tipParts.push("Terminada con foto final");
+              else if (isPartialItem) {
+                tipParts.push("Avance marcado por el técnico (falta foto final del troquel)");
+                if (it.avance_parcial_fecha) tipParts.push(it.avance_parcial_fecha);
+                if (it.avance_parcial_nota) tipParts.push(`"${it.avance_parcial_nota}"`);
+              } else {
+                tipParts.push(canClickTaskChip ? "Pendiente · clic para registrar o ver avance" : "Pendiente");
+              }
+              const chipCls = isDoneItem ? "is-done" : (isPartialItem ? "is-partial-done" : "is-internal-open");
+              const iconHtml = isDoneItem
+                ? `<i class="fas fa-check-circle" style="color:#22c55e; font-size:10px;"></i>`
+                : (isPartialItem
+                    ? `<i class="fas fa-check" style="color:#16a34a; font-size:10px;"></i>`
+                    : `<i class="far fa-circle" style="font-size:9px; opacity:0.6;"></i>`);
+              const clickAttr = canClickTaskChip && !isDoneItem
+                ? ` onclick="openSubtaskPartialCheckModal('${safeSubId}')" style="cursor:pointer;"`
+                : "";
+              return `<span class="assignee-task-chip ${chipCls}" title="${escapeHtml(tipParts.join(" · "))}"${clickAttr}>${iconHtml} <span>${escapeHtml(it.label)}</span>${photoBtnHtml}</span>`;
+            })
+            .join("");
         } else {
           const pendingExtCount = totalItems - doneCount;
           const hasUnpaidDone = t.items.some((it) => it.estado === "terminado" && !it.comision_pagada);
@@ -19094,6 +19201,324 @@ function revertExternalSubtaskCheckIn(subtaskId, orderId) {
     openExternalCheckInModal(orderId, extId, { reopenWorkerProfile: reopenProf });
   }
   showToast(`"${formatSubtaskDisplayLabel(sub)}" devuelto a Pendiente entrega.${wasInQc ? " La orden volvió a 4. Servicio." : ""}`, "info");
+}
+
+/* ============================================================================
+   CHECKLIST DE AVANCE PARCIAL POR TAREA CON FOTO OPCIONAL (v55.8)
+   Permite al técnico (o Gerencia) marcar tareas individuales como avanzadas/listas
+   sin cerrar el troquel ni liberar comisión: la Foto Final Obligatoria del troquel
+   sigue siendo requisito indispensable para pasar a 5. Control de Calidad.
+   ============================================================================ */
+let tempPartialCheckPhoto = "";
+let tempPartialCheckFallback = "";
+let tempPartialCheckUploadPromise = null;
+let tempPartialCheckSubtaskId = "";
+let tempPartialCheckRemovePhoto = false;
+
+function isSubtaskPartiallyChecked(sub) {
+  return Boolean(sub && (sub.estado_subtarea === "terminado" || sub.avance_parcial_check));
+}
+
+function canUserToggleSubtaskPartialCheck(sub, order) {
+  if (!sub || !order || !currentUser) return false;
+  if (isSubtaskExternal(sub)) return false;
+  if (sub.estado_subtarea === "terminado") return false;
+  if (order.estado_actual === "anulado" || order.estado_actual === "archivado" || order.estado_actual === "entregado") {
+    return false;
+  }
+  if (currentUser.rol === "admin" || currentUser.rol === "jefe_taller") return true;
+  if (currentUser.rol === "tecnico") {
+    const scopeIds = getWorkerPanelScopeIds(currentUser.id_usuario);
+    return scopeIds.includes(sub.tecnico_id);
+  }
+  return false;
+}
+
+function openSubtaskPartialCheckModal(subtaskId) {
+  const sub = (db.subtareas || []).find((s) => String(s.id_subtarea) === String(subtaskId));
+  if (!sub) return;
+  const order = (db.ordenes || []).find((o) => o.id_orden === sub.orden_id);
+  if (!order) return;
+
+  if (currentUser && currentUser.rol === "tecnico" && isWorkerBlockedByAttendanceGate()) {
+    showToast("Debes escanear tu asistencia presencial de hoy antes de reportar avances.", "warning");
+    openTechnicianQrScanModal();
+    return;
+  }
+
+  if (!canUserToggleSubtaskPartialCheck(sub, order)) {
+    if (sub.estado_subtarea === "terminado") {
+      showToast("Esta tarea ya está cerrada con su foto final.", "info");
+    } else {
+      showToast("No tienes permiso para modificar el avance de esta tarea.", "warning");
+    }
+    return;
+  }
+
+  const techSubs = (db.subtareas || []).filter(
+    (s) => s.orden_id === order.id_orden && String(s.tecnico_id || "") === String(sub.tecnico_id || "") && !isSubtaskExternal(s)
+  );
+  const totalTechSubs = techSubs.length;
+  const checkedTechSubs = techSubs.filter((s) => isSubtaskPartiallyChecked(s)).length;
+  const isAlreadyChecked = Boolean(sub.avance_parcial_check);
+  const existingPhoto = String(sub.avance_parcial_foto || "");
+  const existingNote = String(sub.avance_parcial_nota || "");
+  const safeSubId = escapeHtml(sub.id_subtarea).replace(/'/g, "\\'");
+
+  tempPartialCheckPhoto = existingPhoto;
+  tempPartialCheckFallback = existingPhoto;
+  tempPartialCheckUploadPromise = null;
+  tempPartialCheckSubtaskId = String(sub.id_subtarea);
+  tempPartialCheckRemovePhoto = false;
+
+  const existingPhotoPreviewHtml = existingPhoto
+    ? `
+      <div style="display:inline-flex; align-items:flex-start; gap:8px;">
+        <img src="${escapeHtml(existingPhoto)}" alt="Foto opcional de avance" style="max-height:110px; border-radius:9px; border:2px solid #22c55e; object-fit:cover; cursor:pointer;" onclick="openPhotoLightbox('${escapeHtml(existingPhoto).replace(/'/g, "\\'")}', '${escapeHtml(`Avance: ${formatSubtaskDisplayLabel(sub)} · #${order.codigo_troquel}`).replace(/'/g, "\\'")}')" />
+        <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444;" onclick="clearPartialCheckPhoto()" title="Quitar foto opcional">
+          <i class="fas fa-times"></i> Quitar
+        </button>
+      </div>
+    `
+    : "";
+
+  const statusInfoHtml = isAlreadyChecked
+    ? `
+      <div style="background:rgba(34,197,94,0.12); border:1.5px solid rgba(34,197,94,0.45); border-radius:11px; padding:10px 13px; margin-bottom:12px; font-size:12.5px;">
+        <div style="font-weight:900; color:#16a34a; display:flex; align-items:center; gap:6px;">
+          <i class="fas fa-check-circle"></i> Tarea marcada como avanzada
+        </div>
+        <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">
+          ${sub.avance_parcial_por ? `Por <strong>${escapeHtml(sub.avance_parcial_por)}</strong>` : "Registrado"}
+          ${sub.avance_parcial_fecha ? ` · ${escapeHtml(formatDateHuman(sub.avance_parcial_fecha, true))}` : ""}
+        </div>
+      </div>
+    `
+    : "";
+
+  openModal({
+    title: isAlreadyChecked
+      ? `Avance de Tarea — Troquel #${order.codigo_troquel}`
+      : `Marcar Avance de Tarea — Troquel #${order.codigo_troquel}`,
+    icon: "fa-check-square",
+    body: `
+      <div style="background:rgba(16,185,129,0.09); border:1.5px solid rgba(16,185,129,0.4); border-radius:12px; padding:11px 14px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div style="min-width:0; flex:1;">
+          <div style="font-weight:900; font-size:14.5px; color:var(--text-main);">
+            <i class="fas fa-wrench" style="color:#10b981; margin-right:5px;"></i>${escapeHtml(formatSubtaskDisplayLabel(sub))}
+          </div>
+          <div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">
+            Troquel <strong>#${escapeHtml(order.codigo_troquel)}</strong> · ${formatVehicleModelFirstHtml(order.datos_motor, "inline")} · Técnico: <strong>${escapeHtml(sub.nombre_tecnico || "")}</strong>
+          </div>
+        </div>
+        <span class="assignee-progress-pill ${checkedTechSubs > 0 ? "assignee-progress-pill--partial" : ""}">
+          <i class="fas fa-tasks"></i> ${checkedTechSubs}/${totalTechSubs} tareas
+        </span>
+      </div>
+
+      ${statusInfoHtml}
+
+      <div class="form-field" style="margin-bottom:12px;">
+        <label><i class="fas fa-comment-dots"></i> Nota breve del avance (Opcional)</label>
+        <input type="text" id="partial-check-note" value="${escapeHtml(existingNote)}" placeholder="Ej: Calibración lista en la tapa, falta el block..." />
+      </div>
+
+      <div class="form-section-box" style="margin-bottom:12px; border-color:rgba(56,189,248,0.4);">
+        <div class="form-section-title" style="color:#38bdf8; margin-bottom:8px;">
+          <i class="fas fa-camera"></i> Fotografía de esta tarea (Opcional)
+        </div>
+        <input type="file" id="partial-check-photo-cam" accept="image/*" capture="environment" style="display:none;" onchange="handlePartialCheckPhotoUpload(this)" />
+        <input type="file" id="partial-check-photo-gal" accept="image/*" style="display:none;" onchange="handlePartialCheckPhotoUpload(this)" />
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn--gold btn--sm" onclick="document.getElementById('partial-check-photo-cam').click()">
+            <i class="fas fa-camera"></i> Tomar Foto
+          </button>
+          <button type="button" class="btn btn--ghost btn--sm" onclick="document.getElementById('partial-check-photo-gal').click()">
+            <i class="fas fa-images"></i> Galería
+          </button>
+          <span id="partial-check-photo-status" style="font-size:11.5px; color:var(--text-muted); font-style:italic;">
+            ${existingPhoto ? '<span style="color:#16a34a; font-style:normal; font-weight:800;"><i class="fas fa-check-circle"></i> Foto adjunta</span>' : "Opcional — puedes marcar la tarea lista sin foto"}
+          </span>
+        </div>
+        <div id="partial-check-photo-preview" style="margin-top:8px;">${existingPhotoPreviewHtml}</div>
+      </div>
+
+      <div style="font-size:11.5px; color:var(--text-muted); background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.32); border-radius:10px; padding:8px 11px; line-height:1.4;">
+        <i class="fas fa-info-circle" style="color:#f59e0b;"></i> Este check informa tu avance individual a Gerencia. <strong>No cierra el troquel</strong> ni pasa a Control de Calidad hasta que al finalizar todas tus tareas subas tu <strong>Foto Final Obligatoria</strong>.
+      </div>
+    `,
+    footer: isAlreadyChecked
+      ? `
+        <button type="button" class="btn btn--ghost" style="color:#ef4444; border-color:rgba(239,68,68,0.4);" onclick="saveSubtaskPartialCheck('${safeSubId}', false)">
+          <i class="fas fa-rotate-left"></i> Desmarcar
+        </button>
+        <button type="button" id="btn-confirm-partial-check" class="btn btn--success" onclick="saveSubtaskPartialCheck('${safeSubId}', true)">
+          <i class="fas fa-save"></i> Guardar Cambios
+        </button>
+      `
+      : `
+        <button type="button" class="btn btn--ghost" onclick="closeModal()">Cancelar</button>
+        <button type="button" id="btn-confirm-partial-check" class="btn btn--success btn--lg" onclick="saveSubtaskPartialCheck('${safeSubId}', true)">
+          <i class="fas fa-check"></i> Marcar Tarea Lista
+        </button>
+      `
+  });
+}
+
+async function handlePartialCheckPhotoUpload(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const statusEl = document.getElementById("partial-check-photo-status");
+  const prevEl = document.getElementById("partial-check-photo-preview");
+  if (statusEl) statusEl.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Procesando fotografía...';
+
+  let previewUrl = "";
+  let drivePayload = "";
+  try {
+    if (typeof compressImageFastLocal === "function") {
+      const local = await compressImageFastLocal(file, 1080, 220000);
+      if (local && local.driveDataUrl) {
+        previewUrl = local.getFallback();
+        drivePayload = local.driveDataUrl;
+      }
+    }
+    if (!previewUrl) {
+      previewUrl = await compressImageForSheets(file, 800, 38000);
+      drivePayload = previewUrl;
+    }
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "Error al leer la imagen. Intenta con otra foto.";
+    return;
+  }
+
+  tempPartialCheckPhoto = previewUrl;
+  tempPartialCheckFallback = previewUrl;
+  tempPartialCheckRemovePhoto = false;
+  if (statusEl) {
+    statusEl.innerHTML = `<span style="color:#16a34a; font-style:normal; font-weight:800;"><i class="fas fa-check-circle"></i> Foto lista (${escapeHtml(file.name)})</span>`;
+  }
+  if (prevEl) {
+    prevEl.innerHTML = `
+      <div style="display:inline-flex; align-items:flex-start; gap:8px;">
+        <img src="${previewUrl}" alt="Foto opcional de avance" style="max-height:110px; border-radius:9px; border:2px solid #22c55e; object-fit:cover;" />
+        <button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444;" onclick="clearPartialCheckPhoto()" title="Quitar foto opcional">
+          <i class="fas fa-times"></i> Quitar
+        </button>
+      </div>
+    `;
+  }
+
+  const sub = (db.subtareas || []).find((s) => String(s.id_subtarea) === String(tempPartialCheckSubtaskId));
+  const order = sub ? (db.ordenes || []).find((o) => o.id_orden === sub.orden_id) : null;
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    const localRef = previewUrl;
+    tempPartialCheckUploadPromise = uploadImageDataUrlToDrive(drivePayload, "avance_tarea", 15000, {
+      orderFolder: order ? buildOrderDriveFolderName(order) : "General_Pedidos",
+      category: "avance_tarea"
+    })
+      .then((driveUrl) => {
+        if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
+          if (tempPartialCheckPhoto === localRef) tempPartialCheckPhoto = driveUrl;
+          replacePhotoDataUrlEverywhere(localRef, driveUrl);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function clearPartialCheckPhoto() {
+  tempPartialCheckPhoto = "";
+  tempPartialCheckFallback = "";
+  tempPartialCheckUploadPromise = null;
+  tempPartialCheckRemovePhoto = true;
+  const statusEl = document.getElementById("partial-check-photo-status");
+  const prevEl = document.getElementById("partial-check-photo-preview");
+  if (statusEl) statusEl.textContent = "Opcional — puedes marcar la tarea lista sin foto";
+  if (prevEl) prevEl.innerHTML = "";
+}
+
+async function saveSubtaskPartialCheck(subtaskId, checkedBool) {
+  const sub = (db.subtareas || []).find((s) => String(s.id_subtarea) === String(subtaskId));
+  if (!sub) return;
+  const order = (db.ordenes || []).find((o) => o.id_orden === sub.orden_id);
+  if (!order) return;
+
+  if (!canUserToggleSubtaskPartialCheck(sub, order)) {
+    showToast("Esta tarea ya no puede modificarse.", "warning");
+    return;
+  }
+
+  const btn = document.getElementById("btn-confirm-partial-check");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Guardando...';
+  }
+
+  if (checkedBool && tempPartialCheckUploadPromise) {
+    try {
+      await Promise.race([
+        tempPartialCheckUploadPromise,
+        new Promise((r) => setTimeout(r, 8000))
+      ]);
+    } catch (e) {}
+  }
+
+  const noteVal = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("partial-check-note")) || "").trim();
+  const nowTs = Math.max(
+    Date.now(),
+    (Number(sub.updated_at) || 0) + 1,
+    (Number(sub.avance_parcial_updated_at) || 0) + 1,
+    (Number(sub.qc_reset_ts) || 0) + 1
+  );
+  const nowStr = getLocalIsoDateTime();
+  const actorName = currentUser ? currentUser.nombre : (sub.nombre_tecnico || "Técnico");
+
+  // REGLA ESTRICTA: jamás cambiar estado_subtarea a "terminado" aquí.
+  // La foto final obligatoria del troquel sigue siendo la única forma de terminar y cobrar el lote.
+  if (checkedBool) {
+    sub.avance_parcial_check = true;
+    sub.avance_parcial_fecha = sub.avance_parcial_fecha || nowStr;
+    sub.avance_parcial_por = sub.avance_parcial_por || actorName;
+    sub.avance_parcial_nota = noteVal;
+    sub.avance_parcial_foto = tempPartialCheckRemovePhoto
+      ? ""
+      : (tempPartialCheckPhoto || tempPartialCheckFallback || "");
+    sub.avance_parcial_updated_at = nowTs;
+    sub.updated_at = nowTs;
+  } else {
+    sub.avance_parcial_check = false;
+    sub.avance_parcial_fecha = "";
+    sub.avance_parcial_por = "";
+    sub.avance_parcial_nota = "";
+    sub.avance_parcial_foto = "";
+    sub.avance_parcial_updated_at = nowTs;
+    sub.updated_at = nowTs;
+  }
+
+  const techSubs = (db.subtareas || []).filter(
+    (s) => s.orden_id === order.id_orden && String(s.tecnico_id || "") === String(sub.tecnico_id || "") && !isSubtaskExternal(s)
+  );
+  const checkedCount = techSubs.filter((s) => isSubtaskPartiallyChecked(s)).length;
+  const totalCount = techSubs.length;
+
+  saveDatabase(`Avance tarea #${order.codigo_troquel}: ${formatSubtaskDisplayLabel(sub)}`);
+  flushCloudPush(true, {
+    reason: `Avance parcial #${order.codigo_troquel} (${checkedCount}/${totalCount})`,
+    actorRole: currentUser ? currentUser.rol : null
+  }).catch(() => {});
+
+  closeModal();
+  renderApp();
+
+  if (checkedBool) {
+    if (checkedCount === totalCount && totalCount > 0) {
+      showToast(`✓ Todas las tareas chequeadas (${checkedCount}/${totalCount}). Pulsa "Terminar (Foto)" para cerrar el troquel con tu foto final.`, "success");
+    } else {
+      showToast(`✓ Avance marcado: ${formatSubtaskDisplayLabel(sub)} (${checkedCount}/${totalCount})`, "success");
+    }
+  } else {
+    showToast(`Avance desmarcado: ${formatSubtaskDisplayLabel(sub)} (${checkedCount}/${totalCount})`, "info");
+  }
 }
 
 /* ============================================================================
@@ -20802,25 +21227,33 @@ function quickViewOrderDetails(orderId) {
           ? subtasks.map(s => {
               const isExtSub = isSubtaskExternal(s);
               const isDoneSub = s.estado_subtarea === "terminado";
+              const isPartialSub = !isExtSub && !isDoneSub && Boolean(s.avance_parcial_check);
               const canCheckInQuick = Boolean(isExtSub && !isDoneSub && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller") && order.estado_actual !== "anulado");
+              const canPartialQuick = !isExtSub && canUserToggleSubtaskPartialCheck(s, order);
               const subPhoto = String(s.foto_terminado_url || s.foto_evidencia_terminado || "");
+              const partialPhoto = String(s.avance_parcial_foto || "");
+              const safeSubId = escapeHtml(s.id_subtarea).replace(/'/g, "\\'");
               return `
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; background:rgba(255,255,255,0.03); border-radius:8px; margin-bottom:5px; border:1px solid var(--border-subtle);">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; background:${isPartialSub ? "rgba(16,185,129,0.08)" : "rgba(255,255,255,0.03)"}; border-radius:8px; margin-bottom:5px; border:1px solid ${isPartialSub ? "rgba(16,185,129,0.42)" : "var(--border-subtle)"};">
                 <div>
                   <strong style="font-size:12.5px;">
                     ${isExtSub ? `<span class="badge-external" style="margin-right:4px; font-size:9.5px;"><i class="fas fa-handshake"></i> EXTERNO</span>` : ""}
+                    ${isDoneSub ? `<i class="fas fa-check-circle" style="color:#22c55e; margin-right:4px;"></i>` : (isPartialSub ? `<i class="fas fa-check" style="color:#16a34a; margin-right:4px;"></i>` : "")}
                     ${escapeHtml(formatSubtaskDisplayLabel(s))}
                   </strong>
                   <div style="font-size:11px; color:var(--text-muted);">
                     <i class="fas fa-user-circle"></i> ${escapeHtml(s.nombre_tecnico || "Sin asignar")}${isExtSub ? (isDoneSub ? (s.checkin_externo_por ? ` · Listo (${escapeHtml(s.checkin_externo_por)})` : " · Listo") : " · En proceso") : ` · ⏱️ ${formatMinutes(getSubtaskEffectiveElapsedMinutes(s, order))}${!isDoneSub && s.tecnico_id ? " (desde asignación)" : ""}`}
+                    ${isPartialSub && s.avance_parcial_nota ? ` · <span style="color:#10b981; font-weight:700;">"${escapeHtml(s.avance_parcial_nota)}"</span>` : ""}
                   </div>
                 </div>
                 <div style="text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <span style="font-size:11px; font-weight:800; ${isDoneSub ? 'color:#22c55e;' : 'color:#38bdf8;'}">
-                      ${isDoneSub ? 'Listo' : 'En proceso'}
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+                    <span style="font-size:11px; font-weight:800; ${isDoneSub ? 'color:#22c55e;' : (isPartialSub ? 'color:#10b981;' : 'color:#38bdf8;')}">
+                      ${isDoneSub ? 'Listo' : (isPartialSub ? '✓ Avanzada (falta foto)' : 'En proceso')}
                     </span>
-                    ${subPhoto ? `<button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px;" onclick="openPhotoLightbox('${escapeHtml(subPhoto).replace(/'/g, "\\'")}', '${escapeHtml(s.descripcion_servicio || "Evidencia").replace(/'/g, "\\'")}')" title="Ver foto"><i class="fas fa-camera"></i></button>` : ""}
+                    ${partialPhoto && !isDoneSub ? `<button type="button" class="btn-clean-link" style="color:#10b981; font-size:11px;" onclick="openPhotoLightbox('${escapeHtml(partialPhoto).replace(/'/g, "\\'")}', '${escapeHtml(`Avance: ${s.descripcion_servicio || "Tarea"}`).replace(/'/g, "\\'")}')" title="Ver foto opcional de avance"><i class="fas fa-camera"></i></button>` : ""}
+                    ${subPhoto ? `<button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px;" onclick="openPhotoLightbox('${escapeHtml(subPhoto).replace(/'/g, "\\'")}', '${escapeHtml(s.descripcion_servicio || "Evidencia").replace(/'/g, "\\'")}')" title="Ver foto final"><i class="fas fa-camera"></i></button>` : ""}
+                    ${canPartialQuick ? `<button type="button" class="btn btn--ghost btn--xs" style="padding:2px 7px; font-size:10.5px; ${isPartialSub ? "border-color:rgba(16,185,129,0.5); color:#10b981;" : ""}" onclick="openSubtaskPartialCheckModal('${safeSubId}')" title="${isPartialSub ? "Ver o editar avance de esta tarea" : "Marcar avance parcial de esta tarea"}"><i class="fas fa-check"></i> ${isPartialSub ? "Avance" : "Check"}</button>` : ""}
                     ${canCheckInQuick ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(s.tecnico_id)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}' })"><i class="fas fa-flag-checkered"></i> Terminar</button>` : ""}
                   </div>
                   ${(currentUser && (currentUser.rol === 'admin' || currentUser.rol === 'jefe_taller')) ? `<div style="font-family:'JetBrains Mono',monospace; font-size:11.5px; font-weight:800; color:${isExtSub && !isDoneSub ? '#0284c7' : '#16a34a'};">${isExtSub ? 'Costo' : 'Destajo'}: $${Number(s.comision_base_tecnico || 0).toFixed(2)}</div>` : ''}
@@ -26439,6 +26872,8 @@ function rejectQualityControlAndReturn(orderId) {
     const subResetTs = Math.max(nowTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
     s.estado_subtarea = "pendiente";
     s.inicio_activo_ts = null;
+    s.avance_parcial_check = false;
+    s.avance_parcial_updated_at = subResetTs;
     s.qc_reset_ts = subResetTs;
     s.updated_at = subResetTs;
   });
@@ -27193,6 +27628,25 @@ function getOrderFinishedPhotos(order, overrideSubtasks, overrideBitacora) {
       shortLabel,
       tooltip: tooltipParts.join(" · "),
       source: g.source,
+      isVideo: false
+    });
+  });
+
+  // Fotos opcionales de avance parcial por tarea (v55.8) que no coincidan con la foto final
+  orderSubs.forEach((s) => {
+    const url = String(s.avance_parcial_foto || "").trim();
+    if (!isRealWaShareImageUrl(url) || seen.has(url)) return;
+    seen.add(url);
+    const taskName = String(s.descripcion_servicio || "Tarea").trim();
+    const techShort = getShortWorkerFirstName(s.nombre_tecnico || "");
+    const taskCompact = shortenWaPhotoChipText(taskName, techShort ? 14 : 20);
+    const shortLabel = techShort ? `${taskCompact} (av.) · ${techShort}` : `${taskCompact} (avance)`;
+    items.push({
+      url,
+      label: techShort ? `${taskName} (avance) · ${techShort}` : `${taskName} (avance)`,
+      shortLabel,
+      tooltip: `${taskName} (avance parcial)${s.nombre_tecnico ? ` · ${s.nombre_tecnico}` : ""}${s.avance_parcial_fecha ? ` · ${String(s.avance_parcial_fecha).slice(0, 16)}` : ""}`,
+      source: "avance_parcial",
       isVideo: false
     });
   });
@@ -31555,14 +32009,16 @@ function renderWorkerPanelScreen() {
     const mySubtasks = group.subtasks;
     const totalTasks = mySubtasks.length;
     const completedTasks = mySubtasks.filter((s) => s.estado_subtarea === "terminado").length;
+    const checkedTasks = mySubtasks.filter((s) => isSubtaskPartiallyChecked(s)).length;
     const isAllDone = totalTasks > 0 && completedTasks === totalTasks;
+    const allCheckedAwaitPhoto = totalTasks > 0 && !isAllDone && checkedTasks === totalTasks;
     const totalWorkerCommission = mySubtasks.reduce((sum, s) => sum + (Number(s.comision_base_tecnico) || 0), 0);
     const earnedCommission = mySubtasks
       .filter((s) => s.estado_subtarea === "terminado")
       .reduce((sum, s) => sum + (Number(s.comision_base_tecnico) || 0), 0);
 
     const otherTasks = db.subtareas.filter((s) => s.orden_id === ord.id_orden && !activeScopeIds.includes(s.tecnico_id));
-    const progressPercent = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+    const progressPercent = totalTasks > 0 ? Math.round((checkedTasks / totalTasks) * 100) : 0;
 
     const pendingSubtasks = mySubtasks.filter((s) => s.estado_subtarea !== "terminado");
     const doneSubtasks = mySubtasks.filter((s) => s.estado_subtarea === "terminado");
@@ -31579,27 +32035,44 @@ function renderWorkerPanelScreen() {
 
     const renderCompactRow = (sub, idx) => {
       const isTerminado = sub.estado_subtarea === "terminado";
+      const isPartialDone = !isTerminado && Boolean(sub.avance_parcial_check);
+      const canToggleCheck = !isTerminado && canUserToggleSubtaskPartialCheck(sub, ord);
+      const safeSubId = escapeHtml(sub.id_subtarea).replace(/'/g, "\\'");
+      const partialPhotoUrl = String(sub.avance_parcial_foto || "");
+      const partialPhotoBtn = partialPhotoUrl
+        ? `<button type="button" class="task-mini-photo-btn task-mini-photo-btn--worker" onclick="event.stopPropagation(); openPhotoLightbox('${escapeHtml(partialPhotoUrl).replace(/'/g, "\\'")}', '${escapeHtml(`Avance: ${formatSubtaskDisplayLabel(sub)} · Troquel #${ord.codigo_troquel}`).replace(/'/g, "\\'")}')" title="Ver foto opcional adjunta a esta tarea"><i class="fas fa-camera"></i></button>`
+        : "";
+
+      const leftControlHtml = isTerminado
+        ? `<span class="checklist-index-badge checklist-index-badge--compact badge--done" title="Terminada con foto final">✓</span>`
+        : (canToggleCheck
+            ? `<button type="button" class="worker-task-check-btn ${isPartialDone ? "is-checked" : ""}" onclick="openSubtaskPartialCheckModal('${safeSubId}')" title="${isPartialDone ? "Avance marcado · clic para ver, adjuntar foto opcional o desmarcar" : "Marcar esta tarea como lista (foto opcional)"}">
+                 ${isPartialDone ? '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 8.5 6.5 12 13 4.5"></polyline></svg>' : ""}
+               </button>`
+            : `<span class="checklist-index-badge checklist-index-badge--compact ${isPartialDone ? "badge--done" : "badge--active"}">${isPartialDone ? "✓" : `#${idx + 1}`}</span>`);
 
       return `
-        <div class="worker-checklist-row worker-checklist-row--compact ${isTerminado ? "checklist-row--done" : "checklist-row--active"}">
+        <div class="worker-checklist-row worker-checklist-row--compact ${isTerminado ? "checklist-row--done" : (isPartialDone ? "checklist-row--partial-done" : "checklist-row--active")}">
           <div class="checklist-row-left-compact">
-            <span class="checklist-index-badge checklist-index-badge--compact ${isTerminado ? "badge--done" : "badge--active"}">
-              ${isTerminado ? "✓" : `#${idx + 1}`}
-            </span>
-            <span class="checklist-subtask-name-compact">
+            ${leftControlHtml}
+            <span class="checklist-subtask-name-compact"${canToggleCheck ? ` onclick="openSubtaskPartialCheckModal('${safeSubId}')" style="cursor:pointer;"` : ""}>
               ${escapeHtml(formatSubtaskDisplayLabel(sub))}
               ${Number(sub.cantidad) > 1 ? `<span class="unit-mode-pill" style="margin-left:4px; font-size:9.5px; padding:1px 5px;"><i class="fas fa-layer-group"></i> x${Number(sub.cantidad)}</span>` : ""}
+              ${isPartialDone && sub.avance_parcial_nota ? `<span class="worker-partial-note-inline" title="${escapeHtml(sub.avance_parcial_nota)}">· ${escapeHtml(sub.avance_parcial_nota)}</span>` : ""}
             </span>
           </div>
           <div class="checklist-subtask-meta-compact">
+            ${partialPhotoBtn}
             <span class="checklist-comm-tag">+$${Number(sub.comision_base_tecnico).toFixed(2)}</span>
-            <span class="checklist-substate-pill substate--${isTerminado ? "terminado" : "empezado"}">
+            <span class="checklist-substate-pill substate--${isTerminado ? "terminado" : (isPartialDone ? "partial" : "empezado")}"${canToggleCheck ? ` onclick="openSubtaskPartialCheckModal('${safeSubId}')" style="cursor:pointer;"` : ""}>
               ${
                 isTerminado
                   ? '<i class="fas fa-check-circle"></i> Listo'
-                  : (ord.devuelto_calidad
-                      ? '<i class="fas fa-rotate-left"></i> Corrección QC'
-                      : '<i class="fas fa-wrench"></i> En proceso')
+                  : (isPartialDone
+                      ? '<i class="fas fa-check"></i> Lista'
+                      : (ord.devuelto_calidad
+                          ? '<i class="fas fa-rotate-left"></i> Corrección QC'
+                          : '<i class="fas fa-wrench"></i> En proceso'))
               }
             </span>
           </div>
@@ -31677,8 +32150,12 @@ function renderWorkerPanelScreen() {
           </div>
 
           <div class="worker-tapa-right-compact">
-            <span class="worker-comm-status-pill ${isAllDone ? "comm-status--full" : ""}" style="margin-top:0; font-size:11px;">
-              ${isAllDone ? `<i class="fas fa-check-circle"></i> ${completedTasks}/${totalTasks} · +$${earnedCommission.toFixed(2)}` : `${completedTasks}/${totalTasks} · $${totalWorkerCommission.toFixed(2)}`}
+            <span class="worker-comm-status-pill ${isAllDone ? "comm-status--full" : (checkedTasks > 0 ? "comm-status--partial" : "")}" style="margin-top:0; font-size:11px;">
+              ${isAllDone
+                ? `<i class="fas fa-check-circle"></i> ${completedTasks}/${totalTasks} · +$${earnedCommission.toFixed(2)}`
+                : (allCheckedAwaitPhoto
+                    ? `<i class="fas fa-check"></i> ${checkedTasks}/${totalTasks} · Falta foto · $${totalWorkerCommission.toFixed(2)}`
+                    : `${checkedTasks}/${totalTasks} · $${totalWorkerCommission.toFixed(2)}`)}
             </span>
           </div>
         </div>
@@ -31705,13 +32182,20 @@ function renderWorkerPanelScreen() {
 
         <!-- BARRA FINA DE PROGRESO -->
         <div class="worker-progress-track" style="height:4px; border-radius:0;">
-          <div class="worker-progress-fill" style="width:${progressPercent}%; background:${isAllDone ? "#22c55e" : "#38bdf8"}; border-radius:0;"></div>
+          <div class="worker-progress-fill" style="width:${progressPercent}%; background:${isAllDone ? "#22c55e" : (checkedTasks > 0 ? "#10b981" : "#38bdf8")}; border-radius:0;"></div>
         </div>
 
         <!-- LISTA COMPACTA DE TAREAS EN UNA SOLA LÍNEA CADA UNA -->
         <div class="worker-subtasks-checklist worker-subtasks-checklist--compact">
           ${orderedRows.map((s, idx) => renderCompactRow(s, idx)).join("")}
         </div>
+        ${
+          allCheckedAwaitPhoto
+            ? `<div class="worker-await-final-photo-banner">
+                 <i class="fas fa-camera"></i> Todas tus tareas están marcadas (${checkedTasks}/${totalTasks}) — pulsa <strong>Terminar (Foto)</strong> y sube la foto final obligatoria para cerrar el troquel.
+               </div>`
+            : ""
+        }
 
         <!-- PIE COMPACTO: BOTONERA ÚNICA + FOTOS + BITÁCORA CON CONTADOR -->
         <div class="worker-tapa-footer worker-tapa-footer--compact">
@@ -32996,7 +33480,7 @@ function openCompleteWorkerTroquelModal(orderId, workerId, opts = {}) {
   savePendingFinishModalIntent(orderId, targetWorkerId, "modal_open");
 
   const tasksSummaryHtml = pendingSubs
-    .map((s) => `<li style="margin-bottom:3px;"><strong>${escapeHtml(formatSubtaskDisplayLabel(s))}</strong> <span style="color:#22c55e;">(+$${Number(s.comision_base_tecnico || 0).toFixed(2)})</span></li>`)
+    .map((s) => `<li style="margin-bottom:3px;">${s.avance_parcial_check ? '<i class="fas fa-check" style="color:#16a34a; margin-right:4px;"></i>' : ""}<strong>${escapeHtml(formatSubtaskDisplayLabel(s))}</strong> <span style="color:#22c55e;">(+$${Number(s.comision_base_tecnico || 0).toFixed(2)})</span></li>`)
     .join("");
 
   const recoveredBannerHtml = opts && opts.recoveredAfterReload
@@ -33197,6 +33681,10 @@ async function confirmCompleteWorkerTroquelWithPhoto(orderId, workerId) {
     s.tiempo_neto_min = Number(s.minutos_acumulados) || 0;
     s.estado_subtarea = "terminado";
     s.inicio_activo_ts = null;
+    s.avance_parcial_check = true;
+    if (!s.avance_parcial_fecha) s.avance_parcial_fecha = getLocalIsoDateTime();
+    if (!s.avance_parcial_por) s.avance_parcial_por = currentUser ? currentUser.nombre : (s.nombre_tecnico || "Técnico");
+    s.avance_parcial_updated_at = Math.max(nowTs, (Number(s.avance_parcial_updated_at) || 0) + 1);
     s.foto_terminado_url = finalPhotoUrl;
     s.foto_evidencia_terminado = finalPhotoUrl;
     s.fecha_terminado = todayIso;
@@ -44380,6 +44868,8 @@ function saveEditedCompleteOrder(orderId) {
       const subTs = Math.max(reopenOrdTs, (Number(s.updated_at) || 0) + 1, (Number(s.qc_reset_ts) || 0) + 1);
       s.estado_subtarea = "pendiente";
       s.inicio_activo_ts = null;
+      s.avance_parcial_check = false;
+      s.avance_parcial_updated_at = subTs;
       s.qc_reset_ts = subTs;
       s.updated_at = subTs;
     });
