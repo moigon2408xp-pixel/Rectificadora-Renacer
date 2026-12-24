@@ -561,7 +561,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.24.v55.9";
+const CURRENT_APP_VERSION = "2026.12.24.v56.0";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -7719,7 +7719,7 @@ function resetDemoDatabase() {
   });
 }
 
-function showToast(msg, type = "success") {
+function showToast(msg, type = "success", durationMs = 0) {
   const el = document.getElementById("toast");
   if (!el) return;
   el.textContent = msg;
@@ -7727,9 +7727,12 @@ function showToast(msg, type = "success") {
   const safeType = ["error", "warning", "info", "success"].includes(type) ? type : "success";
   el.classList.add(`renacer-toast--${safeType}`);
   clearTimeout(window.__toastTimer);
+  const timeoutMs = Number(durationMs) > 0
+    ? Number(durationMs)
+    : (safeType === "error" || safeType === "warning" ? 4800 : 3600);
   window.__toastTimer = setTimeout(() => {
     el.classList.add("hidden");
-  }, safeType === "error" || safeType === "warning" ? 4800 : 3600);
+  }, timeoutMs);
 }
 
 /* ---------- Manejo de Tema Claro / Oscuro ---------- */
@@ -8076,7 +8079,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.9 · Motor listo";
+      st.textContent = "v56.0 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -9053,6 +9056,9 @@ function loginSuccess(user) {
       releaseCloudUserSession(prevUserId, prevToken);
       setActiveSessionTokenForUser(prevUserId, "");
     }
+    if (prevUserId !== user.id_usuario && typeof resetLiveAccessAlertsState === "function") {
+      resetLiveAccessAlertsState();
+    }
     const newSessionToken = buildFreshSessionToken(user.id_usuario);
     pendingLoginClaimUserId = String(user.id_usuario);
     pendingLoginClaimToken = newSessionToken;
@@ -9116,6 +9122,17 @@ function loginSuccess(user) {
           if (currentUser && currentUser.id_usuario === user.id_usuario && !hasUnsyncedLocalChanges && !cloudPushInFlight) {
             syncFromGoogleSheets(true, { forceFull: true, skipCooldown: true });
           }
+          if (currentUser && currentUser.id_usuario === user.id_usuario && canUserViewDeviceActivityPanel(currentUser)) {
+            setTimeout(() => pollLiveAccessAlertsSilently(true), 1200);
+          }
+        });
+    } else if (canUserViewDeviceActivityPanel(user)) {
+      Promise.resolve(claimPromise)
+        .catch(() => false)
+        .then(() => {
+          if (currentUser && currentUser.id_usuario === user.id_usuario && canUserViewDeviceActivityPanel(currentUser)) {
+            setTimeout(() => pollLiveAccessAlertsSilently(true), 1200);
+          }
         });
     }
   } catch (err) {
@@ -9129,6 +9146,7 @@ function loginSuccess(user) {
 }
 
 function logout() {
+  closeMobileDockMenu();
   // Asegurar que cualquier cambio pendiente del perfil saliente se despache antes de cerrar sesión
   const outgoingUser = currentUser;
   const outgoingToken = outgoingUser ? getActiveSessionTokenForUser(outgoingUser.id_usuario) : "";
@@ -9146,6 +9164,9 @@ function logout() {
     setActiveSessionTokenForUser(outgoingUser.id_usuario, "");
   }
   currentUser = null;
+  if (typeof resetLiveAccessAlertsState === "function") {
+    resetLiveAccessAlertsState();
+  }
   if (typeof deviceActivityState !== "undefined" && deviceActivityState) {
     deviceActivityState.data = null;
     deviceActivityState.lastFetchedTs = 0;
@@ -9383,6 +9404,480 @@ function setDateFilterCurrentWeek() {
   renderScreen();
 }
 
+let mobileDockMenuOpen = false;
+
+function setMobileDockMenuOpen(nextState) {
+  const nav = document.getElementById("mobile-bottom-nav");
+  const backdrop = document.getElementById("mobile-dock-backdrop");
+  const fabBtn = document.getElementById("mobile-dock-fab-btn");
+  const wantOpen = Boolean(nextState);
+  mobileDockMenuOpen = wantOpen;
+  if (wantOpen) {
+    toggleSidebarMenu(false);
+  }
+  if (nav) nav.classList.toggle("is-fab-open", wantOpen);
+  if (backdrop) {
+    backdrop.classList.toggle("is-open", wantOpen);
+    backdrop.setAttribute("aria-hidden", wantOpen ? "false" : "true");
+  }
+  if (fabBtn) {
+    fabBtn.setAttribute("aria-expanded", wantOpen ? "true" : "false");
+    fabBtn.setAttribute("aria-label", wantOpen ? "Cerrar accesos rápidos" : "Abrir accesos rápidos");
+  }
+}
+
+function toggleMobileDockMenu(ev) {
+  if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+  setMobileDockMenuOpen(!mobileDockMenuOpen);
+}
+
+function closeMobileDockMenu() {
+  if (mobileDockMenuOpen) {
+    setMobileDockMenuOpen(false);
+    return;
+  }
+  const nav = document.getElementById("mobile-bottom-nav");
+  const backdrop = document.getElementById("mobile-dock-backdrop");
+  const fabBtn = document.getElementById("mobile-dock-fab-btn");
+  if (nav) nav.classList.remove("is-fab-open");
+  if (backdrop) {
+    backdrop.classList.remove("is-open");
+    backdrop.setAttribute("aria-hidden", "true");
+  }
+  if (fabBtn) fabBtn.setAttribute("aria-expanded", "false");
+}
+
+function toggleMobileDockSidebar() {
+  closeMobileDockMenu();
+  toggleSidebarMenu();
+}
+
+function runMobileDockAction(actionKey) {
+  closeMobileDockMenu();
+  if (!currentUser) return;
+  const isTech = currentUser.rol === "tecnico";
+  const isJavier = isJavierRestrictedUser(currentUser);
+  const isEnrique = isEnriqueAdminUser(currentUser);
+  const isRecep = currentUser.rol === "recepcion";
+
+  switch (actionKey) {
+    case "new_order":
+      if (isTech || isJavier) {
+        showToast("Acceso restringido para tu perfil.", "warning");
+        return;
+      }
+      openNewOrderModal();
+      break;
+    case "shopping_insumos":
+      if (isTech || isRecep || isEnrique) {
+        showToast("Acceso restringido para tu perfil.", "warning");
+        return;
+      }
+      openQuickShoppingListFromHome("insumos");
+      break;
+    case "shopping_repuestos":
+      if (isTech || isRecep || isEnrique) {
+        showToast("Acceso restringido para tu perfil.", "warning");
+        return;
+      }
+      openQuickShoppingListFromHome("repuestos");
+      break;
+    case "attendance":
+      if (isJavier) {
+        showToast("Acceso restringido para tu perfil.", "warning");
+        return;
+      }
+      navigateTab("attendance");
+      break;
+    case "kiosk_qr":
+      if (isTech || isJavier) {
+        showToast("Acceso restringido para tu perfil.", "warning");
+        return;
+      }
+      openAttendanceKioskModal();
+      break;
+    case "tech_qr_scan":
+      openTechnicianQrScanModal();
+      break;
+    case "sync_cloud":
+      syncFromGoogleSheets(false, { forceFull: true });
+      break;
+    case "my_profile":
+      openInteractiveProfileModal();
+      break;
+    case "commissions_hr":
+      if (isTech || isRecep) {
+        showToast("Acceso restringido para tu perfil.", "warning");
+        return;
+      }
+      navigateTab("commissions_hr");
+      break;
+    default:
+      break;
+  }
+}
+
+function getMobileDockConfig(user) {
+  if (!user) return null;
+  const activeOrdersCount = (db.ordenes || []).filter(
+    (o) => o && o.estado_actual !== "archivado" && o.estado_actual !== "anulado"
+  ).length;
+  const readyDeliveryCount = (db.ordenes || []).filter(
+    (o) => o && (o.estado_actual === "entrega" || o.estado_actual === "entregado")
+  ).length;
+
+  // 1. Perfil técnico — ESTRICTAMENTE limitado a vistas y acciones de técnico
+  if (user.rol === "tecnico") {
+    const myTasks = (db.subtareas || []).filter(
+      (s) => s.tecnico_id === user.id_usuario && s.estado_subtarea !== "terminado"
+    ).length;
+    const isMenuTab = currentTab === "tech_insumos";
+    return {
+      left: [
+        {
+          id: "worker_panel",
+          label: "Mi Mesa",
+          icon: "fa-hammer",
+          badge: myTasks || 0,
+          active: currentTab === "worker_panel",
+          onclick: "navigateTab('worker_panel')"
+        },
+        {
+          id: "attendance",
+          label: "Asistencia",
+          icon: "fa-calendar-check",
+          active: currentTab === "attendance",
+          onclick: "navigateTab('attendance')"
+        }
+      ],
+      centerActions: [
+        { key: "tech_qr_scan", label: "Escanear QR", icon: "fa-qrcode", tone: "gold" },
+        { key: "sync_cloud", label: "Sincronizar", icon: "fa-rotate", tone: "emerald" },
+        { key: "my_profile", label: "Mi Perfil", icon: "fa-user-shield", tone: "sky" }
+      ],
+      right: [
+        {
+          id: "worker_earnings",
+          label: "Mis Pagos",
+          icon: "fa-wallet",
+          active: currentTab === "worker_earnings",
+          onclick: "navigateTab('worker_earnings')"
+        },
+        {
+          id: "menu",
+          label: "Menú",
+          icon: "fa-bars",
+          active: isMenuTab,
+          onclick: "toggleMobileDockSidebar()"
+        }
+      ]
+    };
+  }
+
+  // 2. Perfil Javier Andrade (restringido a Inventario, Informes, Personal, Cobrar)
+  if (isJavierRestrictedUser(user)) {
+    const isMenuTab = currentTab === "commissions_hr";
+    return {
+      left: [
+        {
+          id: "inventario",
+          label: "Inventario",
+          icon: "fa-boxes-stacked",
+          active: currentTab === "inventario",
+          onclick: "navigateTab('inventario')"
+        },
+        {
+          id: "reports_center",
+          label: "Informes",
+          icon: "fa-chart-pie",
+          active: currentTab === "reports_center",
+          onclick: "navigateTab('reports_center')"
+        }
+      ],
+      centerActions: [
+        { key: "shopping_repuestos", label: "Lista Compras", icon: "fa-cart-shopping", tone: "gold" },
+        { key: "commissions_hr", label: "Personal", icon: "fa-user-check", tone: "emerald" },
+        { key: "sync_cloud", label: "Sincronizar", icon: "fa-rotate", tone: "sky" }
+      ],
+      right: [
+        {
+          id: "accounts_receivable",
+          label: "Cobrar",
+          icon: "fa-file-invoice-dollar",
+          active: currentTab === "accounts_receivable",
+          onclick: "navigateTab('accounts_receivable')"
+        },
+        {
+          id: "menu",
+          label: "Menú",
+          icon: "fa-bars",
+          active: isMenuTab,
+          onclick: "toggleMobileDockSidebar()"
+        }
+      ]
+    };
+  }
+
+  // 3. Perfil Sr. Enrique Andrade (Administración + Mi Mesa destacada)
+  if (isEnriqueAdminUser(user)) {
+    const enrScopeIds = getWorkerPanelScopeIds(user.id_usuario);
+    const myTasks = (db.subtareas || []).filter(
+      (s) => enrScopeIds.includes(s.tecnico_id) && s.estado_subtarea !== "terminado"
+    ).length;
+    const isMenuTab = !["worker_panel", "pipeline", "finances_ledger"].includes(currentTab);
+    return {
+      left: [
+        {
+          id: "worker_panel",
+          label: "Mi Mesa",
+          icon: "fa-hammer",
+          badge: myTasks || 0,
+          featured: true,
+          active: currentTab === "worker_panel",
+          onclick: "navigateTab('worker_panel')"
+        },
+        {
+          id: "pipeline",
+          label: "Taller",
+          icon: "fa-wrench",
+          badge: activeOrdersCount || 0,
+          active: currentTab === "pipeline",
+          onclick: "navigateTab('pipeline')"
+        }
+      ],
+      centerActions: [
+        { key: "new_order", label: "Nueva Orden", icon: "fa-file-circle-plus", tone: "gold" },
+        { key: "kiosk_qr", label: "Kiosco QR", icon: "fa-qrcode", tone: "emerald" },
+        { key: "attendance", label: "Asistencia", icon: "fa-user-check", tone: "sky" }
+      ],
+      right: [
+        {
+          id: "finances_ledger",
+          label: "Finanzas",
+          icon: "fa-chart-line",
+          active: currentTab === "finances_ledger",
+          onclick: "navigateTab('finances_ledger')"
+        },
+        {
+          id: "menu",
+          label: "Menú",
+          icon: "fa-bars",
+          active: isMenuTab,
+          onclick: "toggleMobileDockSidebar()"
+        }
+      ]
+    };
+  }
+
+  // 4. Recepción (Inicio, Taller, + FAB, Entrega, Menú)
+  if (user.rol === "recepcion") {
+    const isDeliveryFilterActive = currentTab === "pipeline" && (currentPhaseFilter === "entrega" || currentPhaseFilter === "entregado");
+    const isMenuTab = !["dashboard", "pipeline"].includes(currentTab);
+    return {
+      left: [
+        {
+          id: "dashboard",
+          label: "Inicio",
+          icon: "fa-columns",
+          active: currentTab === "dashboard",
+          onclick: "navigateTab('dashboard')"
+        },
+        {
+          id: "pipeline",
+          label: "Taller",
+          icon: "fa-wrench",
+          active: currentTab === "pipeline" && !isDeliveryFilterActive,
+          onclick: "setPhaseFilter('all')"
+        }
+      ],
+      centerActions: [
+        { key: "new_order", label: "Nueva Orden", icon: "fa-file-circle-plus", tone: "gold" },
+        { key: "kiosk_qr", label: "Kiosco QR", icon: "fa-qrcode", tone: "emerald" },
+        { key: "attendance", label: "Asistencia", icon: "fa-user-check", tone: "sky" }
+      ],
+      right: [
+        {
+          id: "delivery",
+          label: "Entrega",
+          icon: "fa-handshake",
+          badge: readyDeliveryCount || 0,
+          active: isDeliveryFilterActive,
+          onclick: "setPhaseFilter('entrega')"
+        },
+        {
+          id: "menu",
+          label: "Menú",
+          icon: "fa-bars",
+          active: isMenuTab,
+          onclick: "toggleMobileDockSidebar()"
+        }
+      ]
+    };
+  }
+
+  // 5. Inventario
+  if (user.rol === "inventario") {
+    return {
+      left: [
+        {
+          id: "inventario",
+          label: "Inventario",
+          icon: "fa-boxes-stacked",
+          active: currentTab === "inventario",
+          onclick: "navigateTab('inventario')"
+        },
+        {
+          id: "pipeline",
+          label: "Taller",
+          icon: "fa-wrench",
+          active: currentTab === "pipeline",
+          onclick: "navigateTab('pipeline')"
+        }
+      ],
+      centerActions: [
+        { key: "new_order", label: "Nueva Orden", icon: "fa-file-circle-plus", tone: "gold" },
+        { key: "shopping_insumos", label: "Lista Compras", icon: "fa-cart-shopping", tone: "emerald" },
+        { key: "sync_cloud", label: "Sincronizar", icon: "fa-rotate", tone: "sky" }
+      ],
+      right: [
+        {
+          id: "profile",
+          label: "Perfil",
+          icon: "fa-user-circle",
+          active: false,
+          onclick: "runMobileDockAction('my_profile')"
+        },
+        {
+          id: "menu",
+          label: "Menú",
+          icon: "fa-bars",
+          active: false,
+          onclick: "toggleMobileDockSidebar()"
+        }
+      ]
+    };
+  }
+
+  // 6. Gerencia / Jefe de Taller / Admin (Moisés, Jesús Andrade)
+  const isMenuTab = !["dashboard", "pipeline", "finances_ledger"].includes(currentTab);
+  return {
+    left: [
+      {
+        id: "dashboard",
+        label: "Inicio",
+        icon: "fa-columns",
+        active: currentTab === "dashboard" || currentTab === "enrique_hub",
+        onclick: "navigateTab('dashboard')"
+      },
+      {
+        id: "pipeline",
+        label: "Taller",
+        icon: "fa-wrench",
+        badge: activeOrdersCount || 0,
+        active: currentTab === "pipeline",
+        onclick: "navigateTab('pipeline')"
+      }
+    ],
+    centerActions: [
+      { key: "new_order", label: "Nueva Orden", icon: "fa-file-circle-plus", tone: "gold" },
+      { key: "shopping_insumos", label: "Lista Compras", icon: "fa-cart-shopping", tone: "emerald" },
+      { key: "attendance", label: "Asistencia", icon: "fa-user-check", tone: "sky" }
+    ],
+    right: [
+      {
+        id: "finances_ledger",
+        label: "Finanzas",
+        icon: "fa-chart-line",
+        active: currentTab === "finances_ledger",
+        onclick: "navigateTab('finances_ledger')"
+      },
+      {
+        id: "menu",
+        label: "Menú",
+        icon: "fa-bars",
+        active: isMenuTab,
+        onclick: "toggleMobileDockSidebar()"
+      }
+    ]
+  };
+}
+
+function renderMobileBottomDockHtml(user) {
+  const cfg = getMobileDockConfig(user);
+  if (!cfg) return "";
+
+  const renderSlotBtn = (item) => {
+    const badgeNum = Number(item.badge || 0);
+    const badgeHtml = badgeNum > 0
+      ? `<span class="mobile-dock-badge">${badgeNum > 99 ? "99+" : badgeNum}</span>`
+      : "";
+    return `
+      <button
+        type="button"
+        class="bottom-nav-item mobile-dock-slot ${item.featured ? "bottom-nav-item--featured" : ""} ${item.active ? "active" : ""}"
+        data-dock-slot="${escapeHtml(item.id)}"
+        onclick="closeMobileDockMenu(); ${item.onclick}"
+      >
+        <span class="mobile-dock-icon-wrap">
+          <i class="fas ${item.icon}"></i>
+          ${badgeHtml}
+        </span>
+        <span class="mobile-dock-label">${escapeHtml(item.label)}</span>
+      </button>
+    `;
+  };
+
+  const fanItemsHtml = (cfg.centerActions || []).slice(0, 3).map((act, idx) => `
+    <button
+      type="button"
+      class="mobile-dock-fan-item mobile-dock-fan-item--${idx} mobile-dock-fan-item--${act.tone || "gold"}"
+      data-dock-action="${escapeHtml(act.key)}"
+      onclick="runMobileDockAction('${escapeHtml(act.key)}')"
+      aria-label="${escapeHtml(act.label)}"
+    >
+      <span class="mobile-dock-fan-orb">
+        <i class="fas ${act.icon}"></i>
+      </span>
+      <span class="mobile-dock-fan-caption">${escapeHtml(act.label)}</span>
+    </button>
+  `).join("");
+
+  return `
+    <div class="mobile-dock-shell">
+      <div class="mobile-dock-bar">
+        ${cfg.left.map(renderSlotBtn).join("")}
+        <div class="mobile-dock-fab-wrap">
+          <div class="mobile-dock-fan-arc" role="menu" aria-label="Accesos rápidos">
+            ${fanItemsHtml}
+          </div>
+          <button
+            type="button"
+            id="mobile-dock-fab-btn"
+            class="mobile-dock-fab"
+            onclick="toggleMobileDockMenu(event)"
+            aria-expanded="false"
+            aria-haspopup="menu"
+            aria-label="Abrir accesos rápidos"
+            title="Accesos rápidos"
+          >
+            <i class="fas fa-plus mobile-dock-fab-icon" aria-hidden="true"></i>
+          </button>
+        </div>
+        ${cfg.right.map(renderSlotBtn).join("")}
+      </div>
+    </div>
+  `;
+}
+
+if (typeof document !== "undefined" && !window.__renacerMobileDockKeyBound) {
+  window.__renacerMobileDockKeyBound = true;
+  document.addEventListener("keydown", function (ev) {
+    if (ev && ev.key === "Escape" && mobileDockMenuOpen) {
+      closeMobileDockMenu();
+    }
+  });
+}
+
 function toggleSidebarMenu(forceState) {
   const sb = document.getElementById("renacer-sidebar");
   const backdrop = document.getElementById("sidebar-mobile-backdrop");
@@ -9394,10 +9889,14 @@ function toggleSidebarMenu(forceState) {
   } else {
     openNow = sb.classList.toggle("mobile-open");
   }
+  if (openNow) {
+    closeMobileDockMenu();
+  }
   if (backdrop) backdrop.classList.toggle("active", openNow);
 }
 
-function navigateTab(tabId) {
+function navigateTab(tabId, navOpts) {
+  closeMobileDockMenu();
   if (isJavierRestrictedUser(currentUser)) {
     const allowedForJavier = ["inventario", "reports_center", "commissions_hr", "accounts_receivable", "default"];
     if (!allowedForJavier.includes(tabId)) {
@@ -9438,7 +9937,9 @@ function navigateTab(tabId) {
   currentTab = tabId;
   toggleSidebarMenu(false);
   renderApp();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (!(navOpts && navOpts.skipScrollTop)) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   // v52.6: Al entrar a Asistencia Semanal, sincronizar al instante para mostrar marcas QR recientes sin esperar 20s
   if (tabId === "attendance" && currentUser) {
@@ -9606,91 +10107,14 @@ function renderApp() {
 
   const mobileNav = document.getElementById("mobile-bottom-nav");
   if (mobileNav) {
-    if (isJavierRestrictedUser(currentUser)) {
-      mobileNav.innerHTML = `
-        <button type="button" class="bottom-nav-item ${currentTab === "inventario" ? "active" : ""}" onclick="navigateTab('inventario')">
-          <i class="fas fa-boxes-stacked"></i>
-          <span>Inventario</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "reports_center" ? "active" : ""}" onclick="navigateTab('reports_center')">
-          <i class="fas fa-chart-pie"></i>
-          <span>Informes</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "commissions_hr" ? "active" : ""}" onclick="navigateTab('commissions_hr')">
-          <i class="fas fa-user-check"></i>
-          <span>Personal</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "accounts_receivable" ? "active" : ""}" onclick="navigateTab('accounts_receivable')">
-          <i class="fas fa-file-invoice-dollar"></i>
-          <span>Cobrar</span>
-        </button>
-      `;
-    } else if (isEnriqueAdminUser(currentUser)) {
-      mobileNav.innerHTML = `
-        <button type="button" class="bottom-nav-item bottom-nav-item--featured ${currentTab === "worker_panel" ? "active" : ""}" onclick="navigateTab('worker_panel')">
-          <i class="fas fa-hammer"></i>
-          <span>MI MESA</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "pipeline" ? "active" : ""}" onclick="navigateTab('pipeline')">
-          <i class="fas fa-clipboard-list"></i>
-          <span>Órdenes</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "accounts_receivable" ? "active" : ""}" onclick="navigateTab('accounts_receivable')">
-          <i class="fas fa-file-invoice-dollar"></i>
-          <span>Cobrar</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "finances_ledger" ? "active" : ""}" onclick="navigateTab('finances_ledger')">
-          <i class="fas fa-chart-line"></i>
-          <span>Finanzas</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "commissions_hr" ? "active" : ""}" onclick="navigateTab('commissions_hr')">
-          <i class="fas fa-user-check"></i>
-          <span>Personal</span>
-        </button>
-      `;
-    } else if (currentUser.rol === "tecnico") {
-      mobileNav.innerHTML = `
-        <button type="button" class="bottom-nav-item ${currentTab === "worker_panel" ? "active" : ""}" onclick="navigateTab('worker_panel')">
-          <i class="fas fa-hammer"></i>
-          <span>Trabajos</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "tech_insumos" ? "active" : ""}" onclick="navigateTab('tech_insumos')">
-          <i class="fas fa-oil-can"></i>
-          <span>Insumos</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "worker_earnings" ? "active" : ""}" onclick="navigateTab('worker_earnings')">
-          <i class="fas fa-wallet"></i>
-          <span>Ganancias</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "attendance" ? "active" : ""}" onclick="navigateTab('attendance')">
-          <i class="fas fa-calendar-check"></i>
-          <span>Días</span>
-        </button>
-      `;
-    } else {
-      mobileNav.innerHTML = `
-        <button type="button" class="bottom-nav-item ${currentTab === "dashboard" ? "active" : ""}" onclick="navigateTab('dashboard')">
-          <i class="fas fa-home"></i>
-          <span>Inicio</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "pipeline" ? "active" : ""}" onclick="navigateTab('pipeline')">
-          <i class="fas fa-clipboard-list"></i>
-          <span>Órdenes</span>
-        </button>
-        <button type="button" class="bottom-nav-item bottom-nav-item--center" onclick="openNewOrderModal()" title="Registrar Nueva Orden">
-          <i class="fas fa-plus"></i>
-          <span>+ Orden</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "accounts_receivable" ? "active" : ""}" onclick="navigateTab('accounts_receivable')">
-          <i class="fas fa-file-invoice-dollar"></i>
-          <span>Cobrar</span>
-        </button>
-        <button type="button" class="bottom-nav-item ${currentTab === "finances_ledger" ? "active" : ""}" onclick="navigateTab('finances_ledger')">
-          <i class="fas fa-chart-line"></i>
-          <span>Finanzas</span>
-        </button>
-      `;
+    mobileDockMenuOpen = false;
+    mobileNav.classList.remove("is-fab-open");
+    const dockBackdrop = document.getElementById("mobile-dock-backdrop");
+    if (dockBackdrop) {
+      dockBackdrop.classList.remove("is-open");
+      dockBackdrop.setAttribute("aria-hidden", "true");
     }
+    mobileNav.innerHTML = renderMobileBottomDockHtml(currentUser);
   }
 
   renderBitacoraBellBadge();
@@ -14217,6 +14641,10 @@ function renderHomeKanbanCardHtml(order, colIdx) {
   const showStageBadge = arguments.length > 2 ? Boolean(arguments[2]) : false;
   const colMeta = HOME_KANBAN_COLUMNS[colIdx] || HOME_KANBAN_COLUMNS[0];
   const isAssigned = assignedTechNames.length > 0;
+  const canJumpToPipeline = Boolean(currentUser && currentUser.rol !== "tecnico" && !isJavierRestrictedUser(currentUser));
+  const jumpTargetBtnHtml = canJumpToPipeline
+    ? `<button type="button" class="home-kanban-icon-btn is-jump" onclick="event.stopPropagation(); jumpToOrderInPipeline('${order.id_orden}')" title="Ir directo a la Orden en Taller" aria-label="Ir directo a la Orden en Taller"><i class="fas fa-crosshairs"></i></button>`
+    : "";
 
   if (homeKanbanDensity !== "detailed") {
     return `
@@ -14261,9 +14689,9 @@ function renderHomeKanbanCardHtml(order, colIdx) {
         <div class="home-kanban-card__actions home-kanban-card__actions--compact">
           <div class="home-kanban-icon-group">
             ${colIdx > 0 && canManage
-              ? `<button type="button" class="home-kanban-icon-btn" onclick="moveKanbanOrderStep('${order.id_orden}', -1)" title="Devolver a la etapa anterior"><i class="fas fa-arrow-left"></i></button>`
+              ? `<button type="button" class="home-kanban-icon-btn" onclick="event.stopPropagation(); moveKanbanOrderStep('${order.id_orden}', -1)" title="Devolver a la etapa anterior"><i class="fas fa-arrow-left"></i></button>`
               : ""}
-            <button type="button" class="home-kanban-icon-btn" onclick="quickViewOrderDetails('${order.id_orden}')" title="Ver ficha completa"><i class="fas fa-eye"></i></button>
+            ${jumpTargetBtnHtml}
           </div>
           ${primaryCtaHtml}
         </div>
@@ -14323,19 +14751,20 @@ function renderHomeKanbanCardHtml(order, colIdx) {
       <div class="home-kanban-card__actions">
         <div class="home-kanban-icon-group">
           ${colIdx > 0 && canManage
-            ? `<button type="button" class="home-kanban-icon-btn" onclick="moveKanbanOrderStep('${order.id_orden}', -1)" title="Devolver a la etapa anterior"><i class="fas fa-arrow-left"></i></button>`
+            ? `<button type="button" class="home-kanban-icon-btn" onclick="event.stopPropagation(); moveKanbanOrderStep('${order.id_orden}', -1)" title="Devolver a la etapa anterior"><i class="fas fa-arrow-left"></i></button>`
             : ""}
-          <button type="button" class="home-kanban-icon-btn" onclick="openDualGalleryInspector('${order.id_orden}')" title="Fotos (${photoCount})">
+          ${jumpTargetBtnHtml}
+          <button type="button" class="home-kanban-icon-btn" onclick="event.stopPropagation(); openDualGalleryInspector('${order.id_orden}')" title="Fotos (${photoCount})">
             <i class="fas fa-camera"></i>${photoCount > 0 ? `<span class="home-kanban-icon-cnt">${photoCount}</span>` : ""}
           </button>
-          <button type="button" class="home-kanban-icon-btn is-wa" onclick="openWhatsAppBudgetTextModal('${order.id_orden}')" title="Enviar mensaje por WhatsApp">
+          <button type="button" class="home-kanban-icon-btn is-wa" onclick="event.stopPropagation(); openWhatsAppBudgetTextModal('${order.id_orden}')" title="Enviar mensaje por WhatsApp">
             <i class="fab fa-whatsapp"></i>
           </button>
-          <button type="button" class="home-kanban-icon-btn" onclick="printOrderExcelSheet('${order.id_orden}')" title="Abrir Nota de Entrega PDF">
+          <button type="button" class="home-kanban-icon-btn" onclick="event.stopPropagation(); printOrderExcelSheet('${order.id_orden}')" title="Abrir Nota de Entrega PDF">
             <i class="fas fa-file-pdf"></i>
           </button>
           ${!hideFinance && saldoNum > 0.01
-            ? `<button type="button" class="home-kanban-icon-btn is-pay" onclick="${payActionFn}" title="Registrar Abono / Pago"><i class="fas fa-hand-holding-usd"></i></button>`
+            ? `<button type="button" class="home-kanban-icon-btn is-pay" onclick="event.stopPropagation(); ${payActionFn}" title="Registrar Abono / Pago"><i class="fas fa-hand-holding-usd"></i></button>`
             : ""}
         </div>
         ${primaryCtaHtml}
@@ -14501,8 +14930,8 @@ function buildHomeKanbanBoardData() {
                     `}
                     <td>
                       <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-                        ${cIdx > 0 && canManageTbl ? `<button type="button" class="home-kanban-icon-btn" onclick="moveKanbanOrderStep('${ord.id_orden}', -1)" title="Etapa anterior"><i class="fas fa-arrow-left"></i></button>` : ""}
-                        <button type="button" class="home-kanban-icon-btn" onclick="quickViewOrderDetails('${ord.id_orden}')" title="Ver ficha"><i class="fas fa-eye"></i></button>
+                        ${cIdx > 0 && canManageTbl ? `<button type="button" class="home-kanban-icon-btn" onclick="event.stopPropagation(); moveKanbanOrderStep('${ord.id_orden}', -1)" title="Etapa anterior"><i class="fas fa-arrow-left"></i></button>` : ""}
+                        ${currentUser && currentUser.rol !== "tecnico" && !isJavierRestrictedUser(currentUser) ? `<button type="button" class="home-kanban-icon-btn is-jump" onclick="event.stopPropagation(); jumpToOrderInPipeline('${ord.id_orden}')" title="Ir directo a la Orden en Taller" aria-label="Ir directo a la Orden en Taller"><i class="fas fa-crosshairs"></i></button>` : ""}
                         <button type="button" class="home-kanban-cta home-kanban-cta--next" onclick="${cIdx === 4 ? `openQualityAndDeliveryModal('${ord.id_orden}')` : (cIdx === 5 ? `openDeliverAndArchiveModal('${ord.id_orden}')` : `moveKanbanOrderStep('${ord.id_orden}', 1)`)}" style="padding:4px 8px;">
                           ${cIdx === 5 ? "Entregar" : "Avanzar →"}
                         </button>
@@ -17504,7 +17933,7 @@ function renderOrdersCompactTable(orders) {
       }
 
       return `
-        <tr>
+        <tr id="order-card-${o.id_orden}" data-order-id="${o.id_orden}">
           <td>
             <div style="font-family:'JetBrains Mono',monospace; font-weight:900; font-size:14px; color:var(--gold-readable);">
               TROQUEL #${o.codigo_troquel}
@@ -21157,6 +21586,7 @@ function requestCloseActiveModal() {
 }
 
 function openModal({ title, icon = "fa-cogs", body, footer = "", wide = false, lockBackdrop = false }) {
+  closeMobileDockMenu();
   const root = document.getElementById("modal-root");
   if (!root) return;
   activeModalBackdropLocked = Boolean(lockBackdrop);
@@ -21583,7 +22013,8 @@ function quickViewOrderDetails(orderId) {
 }
 
 function jumpToOrderInPipeline(orderId) {
-  if (currentUser && currentUser.rol === "tecnico") {
+  closeMobileDockMenu();
+  if (!currentUser || currentUser.rol === "tecnico" || isJavierRestrictedUser(currentUser)) {
     closeModal();
     return;
   }
@@ -21599,16 +22030,31 @@ function jumpToOrderInPipeline(orderId) {
     showToast(`No se encontró la orden en el taller.`, "warning");
     return;
   }
-  currentPhaseFilter = "all";
-  navigateTab("pipeline");
+  searchQuery = "";
+  pipelineDateFrom = "";
+  pipelineDateTo = "";
+  pipelineDatePreset = "";
+  pipelineOnlyActiveWarranties = false;
+  pipelineIncludeAllHistory = false;
+  if (order.estado_actual === "archivado") {
+    currentPhaseFilter = "archivado";
+    pipelineWarrantySubfilter = "all";
+  } else if (order.estado_actual === "anulado") {
+    currentPhaseFilter = "anulado";
+  } else {
+    currentPhaseFilter = "all";
+  }
+  navigateTab("pipeline", { skipScrollTop: true });
   setTimeout(() => {
     const el = document.getElementById(`order-card-${order.id_orden}`) || document.querySelector(`[data-order-id="${order.id_orden}"]`);
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.remove("highlight-pulse");
+      void el.offsetWidth;
       el.classList.add("highlight-pulse");
-      setTimeout(() => el.classList.remove("highlight-pulse"), 3800);
+      setTimeout(() => el.classList.remove("highlight-pulse"), 2200);
     }
-  }, 350);
+  }, 140);
 }
 
 /* ============================================================================
@@ -39871,6 +40317,212 @@ function canUserViewDeviceActivityPanel(user) {
   return rol === "admin" || rol === "jefe_taller" || rol === "gerencia";
 }
 
+const LIVE_ACCESS_ALERTS_STORAGE_KEY = "RENACER_LIVE_ACCESS_ALERTS_V1";
+const LIVE_ACCESS_ALERT_EVENT_TYPES = new Set(["login", "app_open", "first_seen", "session_refresh"]);
+const liveAccessAlertsState = {
+  initializedForUserId: "",
+  lastSeenLogId: 0,
+  lastPollTs: 0,
+  inFlight: false,
+  lastNotifiedByUserTs: {},
+  queue: [],
+  queueTimer: null
+};
+
+function isLiveAccessAlertsEnabled() {
+  try {
+    const raw = localStorage.getItem(LIVE_ACCESS_ALERTS_STORAGE_KEY);
+    if (raw === null || raw === "") return true; // Activado por defecto para Gerencia
+    return raw !== "0" && raw !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function resetLiveAccessAlertsState() {
+  liveAccessAlertsState.initializedForUserId = "";
+  liveAccessAlertsState.lastSeenLogId = 0;
+  liveAccessAlertsState.lastPollTs = 0;
+  liveAccessAlertsState.inFlight = false;
+  liveAccessAlertsState.lastNotifiedByUserTs = {};
+  liveAccessAlertsState.queue = [];
+  if (liveAccessAlertsState.queueTimer) {
+    clearTimeout(liveAccessAlertsState.queueTimer);
+    liveAccessAlertsState.queueTimer = null;
+  }
+}
+
+function toggleLiveAccessAlerts() {
+  if (!canUserViewDeviceActivityPanel(currentUser)) return;
+  const next = !isLiveAccessAlertsEnabled();
+  try {
+    localStorage.setItem(LIVE_ACCESS_ALERTS_STORAGE_KEY, next ? "1" : "0");
+  } catch {}
+  if (!next) {
+    liveAccessAlertsState.queue = [];
+    if (liveAccessAlertsState.queueTimer) {
+      clearTimeout(liveAccessAlertsState.queueTimer);
+      liveAccessAlertsState.queueTimer = null;
+    }
+    showToast("Alertas en vivo de accesos silenciadas.", "info");
+  } else {
+    liveAccessAlertsState.initializedForUserId = "";
+    liveAccessAlertsState.lastPollTs = 0;
+    showToast("Alertas en vivo de accesos activadas: te avisaré cuando alguien entre a la app.", "success");
+    setTimeout(() => pollLiveAccessAlertsSilently(true), 400);
+  }
+  refreshDeviceActivityPanelInPlace();
+}
+
+function drainLiveAccessAlertQueue() {
+  if (liveAccessAlertsState.queueTimer) return;
+  if (!liveAccessAlertsState.queue.length) return;
+  if (!canUserViewDeviceActivityPanel(currentUser) || !isLiveAccessAlertsEnabled()) {
+    liveAccessAlertsState.queue = [];
+    return;
+  }
+  const nextMsg = liveAccessAlertsState.queue.shift();
+  if (nextMsg) {
+    showToast(nextMsg, "success", 5000);
+  }
+  if (liveAccessAlertsState.queue.length > 0) {
+    liveAccessAlertsState.queueTimer = setTimeout(() => {
+      liveAccessAlertsState.queueTimer = null;
+      drainLiveAccessAlertQueue();
+    }, 5300);
+  }
+}
+
+function formatLiveAccessToastMessage(log) {
+  const who = String((log && log.userName) || (log && log.userId) || "Un usuario").trim();
+  const evType = String((log && log.eventType) || "").toLowerCase();
+  const actionVerb = (evType === "login" || evType === "first_seen") ? "inició sesión" : "entró a la app";
+  const devLabel = String((log && log.deviceLabel) || "").trim();
+  const hwLabel = String((log && log.deviceModel) || (log && log.osLabel) || (log && log.browserLabel) || "").trim();
+  if (log && log.isCrossAccount && log.deviceOwnerName) {
+    return `🟢 ${who} ${actionVerb} · Desde equipo de ${log.deviceOwnerName}`;
+  }
+  const where = devLabel || hwLabel;
+  return where ? `🟢 ${who} ${actionVerb} · ${where}` : `🟢 ${who} ${actionVerb}`;
+}
+
+function processLiveAccessAlertsFromTelemetry(payload) {
+  if (!payload || !Array.isArray(payload.logs)) return;
+  if (!canUserViewDeviceActivityPanel(currentUser)) return;
+
+  const myUserId = String(currentUser.id_usuario || "").trim();
+  const myDeviceId = String(getOrCreateDeviceId() || "").trim();
+  const logs = payload.logs;
+  let maxId = Number(liveAccessAlertsState.lastSeenLogId) || 0;
+  for (let i = 0; i < logs.length; i++) {
+    const lid = Number(logs[i] && logs[i].id) || 0;
+    if (lid > maxId) maxId = lid;
+  }
+
+  // Primera lectura de la sesión: fijar línea base sin disparar alertas históricas
+  if (liveAccessAlertsState.initializedForUserId !== myUserId) {
+    liveAccessAlertsState.initializedForUserId = myUserId;
+    liveAccessAlertsState.lastSeenLogId = maxId;
+    return;
+  }
+
+  const prevMaxId = Number(liveAccessAlertsState.lastSeenLogId) || 0;
+  if (maxId > prevMaxId) {
+    liveAccessAlertsState.lastSeenLogId = maxId;
+  }
+  if (!isLiveAccessAlertsEnabled() || maxId <= prevMaxId) return;
+
+  // Filtrar solo eventos nuevos de ingreso/sesión en orden cronológico (más antiguo primero)
+  const freshEntries = logs
+    .filter((l) => {
+      if (!l) return false;
+      const lid = Number(l.id) || 0;
+      if (lid <= prevMaxId) return false;
+      const evType = String(l.eventType || "").toLowerCase();
+      if (!LIVE_ACCESS_ALERT_EVENT_TYPES.has(evType)) return false;
+      const lUid = String(l.userId || "").trim();
+      const lDev = String(l.deviceId || "").trim();
+      // Ignorar el acceso de este mismo usuario en esta misma pantalla/dispositivo
+      if (lUid && lUid === myUserId && (!lDev || lDev === myDeviceId)) return false;
+      return true;
+    })
+    .sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+
+  if (!freshEntries.length) return;
+
+  const nowMs = Date.now();
+  let queued = 0;
+  for (let i = 0; i < freshEntries.length; i++) {
+    const entry = freshEntries[i];
+    const dedupeKey = `${entry.userId || entry.userName}::${entry.deviceId || ""}`;
+    const lastTs = Number(liveAccessAlertsState.lastNotifiedByUserTs[dedupeKey]) || 0;
+    if (nowMs - lastTs < 60000) continue; // Anti-spam: 1 alerta por usuario/equipo cada 60s
+    liveAccessAlertsState.lastNotifiedByUserTs[dedupeKey] = nowMs;
+    liveAccessAlertsState.queue.push(formatLiveAccessToastMessage(entry));
+    queued++;
+    if (queued >= 4) break;
+  }
+
+  if (queued > 0) {
+    drainLiveAccessAlertQueue();
+  }
+}
+
+async function pollLiveAccessAlertsSilently(force = false) {
+  if (!canUserViewDeviceActivityPanel(currentUser)) return;
+  if (!isLiveAccessAlertsEnabled()) return;
+  if (!GAS_API_URL || navigator.onLine === false) return;
+  if (typeof document !== "undefined" && document.hidden && !force) return;
+  if (liveAccessAlertsState.inFlight || deviceActivityState.loading) return;
+
+  const nowMs = Date.now();
+  const minGapMs = liveAccessAlertsState.initializedForUserId === String(currentUser.id_usuario || "") ? 22000 : 2500;
+  if (!force && liveAccessAlertsState.lastPollTs && (nowMs - liveAccessAlertsState.lastPollTs) < minGapMs) {
+    return;
+  }
+
+  liveAccessAlertsState.inFlight = true;
+  liveAccessAlertsState.lastPollTs = nowMs;
+  try {
+    const uid = String(currentUser.id_usuario || "");
+    const tok = getActiveSessionTokenForUser(uid);
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "get_device_telemetry",
+          sessionUserId: uid,
+          sessionToken: tok,
+          deviceId: getOrCreateDeviceId(),
+          appVersion: CURRENT_APP_VERSION
+        })
+      },
+      12000
+    );
+    if (!res.ok) return;
+    const json = await res.json();
+    if (!json || !json.success || !json.data) return;
+    const payload = json.data;
+    if (!Array.isArray(payload.logs)) return;
+
+    // Aprovechar también los datos frescos para mantener al día el panel de Dispositivos
+    if (Array.isArray(payload.usersPresence) && Array.isArray(payload.physicalDevices)) {
+      deviceActivityState.data = payload;
+      deviceActivityState.lastFetchedTs = Date.now();
+      if (currentTab === "attendance") {
+        refreshDeviceActivityPanelInPlace();
+      }
+    }
+    processLiveAccessAlertsFromTelemetry(payload);
+  } catch {
+    // Silencioso en segundo plano: nunca interrumpir al usuario si falla la red
+  } finally {
+    liveAccessAlertsState.inFlight = false;
+  }
+}
+
 function formatDeviceActivityTimeLabel(dateTimeStr, todayPrefix) {
   const s = String(dateTimeStr || "").trim();
   if (!s) return "Nunca ha ingresado";
@@ -39971,6 +40623,7 @@ async function fetchAttendanceDeviceTelemetry(force = false) {
     }
     deviceActivityState.data = payload;
     deviceActivityState.lastFetchedTs = Date.now();
+    processLiveAccessAlertsFromTelemetry(payload);
     return payload;
   } catch (err) {
     deviceActivityState.error = "Sin conexión con el servidor para consultar actividad de equipos.";
@@ -40511,6 +41164,9 @@ function buildAttendanceDeviceActivityInnerHtml() {
       </div>
       <div class="dev-act-header-right">
         ${summaryPillsHtml}
+        <button type="button" class="btn btn--ghost btn--xs" onclick="toggleLiveAccessAlerts()" title="Mostrar o silenciar los avisos verdes en vivo cuando un trabajador entra a la app" style="${isLiveAccessAlertsEnabled() ? "color:#10b981; border-color:rgba(16,185,129,0.45); background:rgba(16,185,129,0.08);" : "color:var(--text-muted);"}">
+          <i class="fas ${isLiveAccessAlertsEnabled() ? "fa-bell" : "fa-bell-slash"}"></i> Alertas en vivo: ${isLiveAccessAlertsEnabled() ? "ON" : "OFF"}
+        </button>
         ${outdatedCnt > 0
           ? `<button type="button" class="btn btn--gold btn--xs" onclick="triggerRemoteUpdateForAll()" title="Enviar actualización automática obligatoria a todos los equipos con versión anterior"><i class="fas fa-rocket"></i> Actualizar Equipos (${outdatedCnt})</button>`
           : `<button type="button" class="btn btn--ghost btn--xs" onclick="triggerRemoteUpdateForAll()" title="Enviar actualización automática obligatoria a todos los equipos conectados"><i class="fas fa-rocket" style="color:var(--renacer-gold);"></i> Forzar Actualización</button>`}
@@ -47044,6 +47700,10 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // Sincronización automática de fondo: cada 5s en Asistencia Semanal (zero-cost sinceRev) y cada 20s en el resto
   setInterval(() => {
+    // Alertas verdes en vivo de ingreso a la app (solo Gerencia): corren incluso con modales abiertos sin tocar el DOM del modal
+    if (canUserViewDeviceActivityPanel(currentUser)) {
+      pollLiveAccessAlertsSilently(false);
+    }
     if (isAnyModalOpen()) return;
     if (hasUnsyncedLocalChanges && !cloudPushInFlight && !cloudPushDebounceTimer && navigator.onLine !== false) {
       _executeSingleCloudPush(true);
@@ -47069,6 +47729,9 @@ window.addEventListener("DOMContentLoaded", () => {
         syncFromGoogleSheets(true);
       } else {
         checkServerUpdateSignalPing();
+      }
+      if (canUserViewDeviceActivityPanel(currentUser)) {
+        setTimeout(() => pollLiveAccessAlertsSilently(false), 1200);
       }
     }
   });
@@ -47138,6 +47801,9 @@ window.addEventListener("DOMContentLoaded", () => {
       });
     }
     await syncFromGoogleSheets(true);
+    if (currentUser && canUserViewDeviceActivityPanel(currentUser)) {
+      setTimeout(() => pollLiveAccessAlertsSilently(true), 1500);
+    }
     if (currentUser && typeof checkAndRecoverPendingFinishModal === "function") {
       checkAndRecoverPendingFinishModal();
     }
