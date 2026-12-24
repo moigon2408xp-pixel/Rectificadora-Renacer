@@ -5662,25 +5662,46 @@ body {
   border-color: #f5c400;
 }
 
-/* Resaltado interactivo de tarjeta al saltar desde Ficha/Troquel */
+/* Resaltado interactivo de tarjeta al saltar desde Kanban / Ficha / Troquel (v56.0) */
+.renacer-order-card,
+.order-clean-card {
+  scroll-margin-top: 90px;
+  scroll-margin-bottom: 112px;
+}
+
 .highlight-pulse {
-  animation: renacerOrderPulse 1.2s ease-in-out 3;
-  border-color: var(--renacer-gold, #f5c400) !important;
-  box-shadow: 0 0 25px rgba(245, 196, 0, 0.6) !important;
+  position: relative;
+  z-index: 6;
+  animation: renacerOrderPulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) 1;
+  border-color: var(--renacer-gold, #f5df00) !important;
+  outline: 2.5px solid rgba(245, 223, 0, 0.92);
+  outline-offset: 2px;
+}
+
+tr.highlight-pulse {
+  background: rgba(245, 223, 0, 0.16) !important;
 }
 
 @keyframes renacerOrderPulse {
   0% {
-    transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(245, 196, 0, 0.7);
+    transform: scale(0.992);
+    box-shadow: 0 0 0 0 rgba(245, 223, 0, 0.88), 0 0 0 0 rgba(245, 158, 11, 0.55);
   }
-  50% {
-    transform: scale(1.02);
-    box-shadow: 0 0 25px 6px rgba(245, 196, 0, 0.85);
+  22% {
+    transform: scale(1.016);
+    box-shadow: 0 0 0 8px rgba(245, 223, 0, 0.36), 0 14px 36px rgba(245, 196, 0, 0.55);
+  }
+  52% {
+    transform: scale(1.005);
+    box-shadow: 0 0 0 14px rgba(245, 223, 0, 0.08), 0 10px 28px rgba(245, 196, 0, 0.38);
+  }
+  74% {
+    transform: scale(1.01);
+    box-shadow: 0 0 0 6px rgba(245, 223, 0, 0.28), 0 12px 30px rgba(245, 196, 0, 0.42);
   }
   100% {
     transform: scale(1);
-    box-shadow: 0 0 0 0 rgba(245, 196, 0, 0);
+    box-shadow: 0 0 0 0 rgba(245, 223, 0, 0), 0 4px 16px rgba(245, 196, 0, 0.12);
   }
 }
 
@@ -12224,6 +12245,456 @@ html[data-theme="light"] .worker-inline-photo-chip {
   .btn-assignee-photo-quick--compact {
     padding: 2px 6px;
     font-size: 10px;
+  }
+}
+
+/* ============================================================================
+   V56.0: 1) BOTÓN MIRITA DIRECTO EN KANBAN (.is-jump)
+          2) BARRA INFERIOR MÓVIL ESTILO #03 — BOTÓN CENTRAL DESPLEGABLE ESCALONADO
+             (SOLO MÓVIL <= 768px · 100% OCULTO EN ESCRITORIO >= 769px)
+   ============================================================================ */
+
+/* 1) Botón directo "La Mirita" (fa-crosshairs) en tarjetas Kanban y Tabla de Inicio */
+.home-kanban-icon-btn.is-jump {
+  background: rgba(245, 223, 0, 0.14);
+  border-color: rgba(245, 223, 0, 0.52);
+  color: #f5df00;
+  box-shadow: 0 1px 6px rgba(245, 223, 0, 0.16);
+}
+.home-kanban-icon-btn.is-jump:hover {
+  background: #f5df00;
+  border-color: #f5df00;
+  color: #0f172a;
+  transform: translateY(-1px) scale(1.06);
+  box-shadow: 0 4px 12px rgba(245, 223, 0, 0.42);
+}
+.home-kanban-icon-btn.is-jump:active {
+  transform: scale(0.96);
+}
+[data-theme="light"] .home-kanban-icon-btn.is-jump {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(217, 119, 6, 0.5);
+  color: #b45309;
+  box-shadow: 0 1px 4px rgba(217, 119, 6, 0.12);
+}
+[data-theme="light"] .home-kanban-icon-btn.is-jump:hover {
+  background: #f5df00;
+  border-color: #ca8a04;
+  color: #182254;
+  box-shadow: 0 4px 10px rgba(234, 179, 8, 0.34);
+}
+
+/* 2) Barra inferior móvil Estilo #03 — Oculta estrictamente en escritorio (>= 769px) */
+.mobile-dock-backdrop {
+  display: none;
+}
+
+@media (min-width: 769px) {
+  #mobile-bottom-nav,
+  .mobile-bottom-nav,
+  #mobile-dock-backdrop,
+  .mobile-dock-backdrop {
+    display: none !important;
+  }
+}
+
+@media (max-width: 768px) {
+  /* Espacio inferior seguro para que el dock flotante nunca tape tarjetas ni botones */
+  .main-workspace {
+    padding: 10px 8px calc(98px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .cloud-sync-floating-pill {
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 9300 !important;
+  }
+
+  .renacer-toast {
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important;
+    right: 12px !important;
+    left: 12px !important;
+    max-width: none !important;
+  }
+
+  /* El menú lateral completo siempre abre por encima del dock inferior */
+  .sidebar-mobile-backdrop {
+    z-index: 11500 !important;
+  }
+  .renacer-sidebar {
+    z-index: 12000 !important;
+  }
+
+  /* Fondo atenuado al desplegar el abanico central */
+  .mobile-dock-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 9400;
+    background: rgba(5, 10, 28, 0.56);
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.24s ease;
+  }
+  .mobile-dock-backdrop.is-open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* Contenedor flotante del dock Estilo #03 */
+  .mobile-bottom-nav {
+    display: block !important;
+    position: fixed !important;
+    left: 10px !important;
+    right: 10px !important;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    max-width: 500px !important;
+    margin: 0 auto !important;
+    height: 64px !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    z-index: 9500 !important;
+    overflow: visible !important;
+    box-sizing: border-box !important;
+  }
+
+  /* Cápsula dark-glass flotante */
+  .mobile-dock-shell {
+    position: relative;
+    width: 100%;
+    height: 64px;
+    border-radius: 24px;
+    background: rgba(12, 19, 48, 0.88);
+    backdrop-filter: blur(18px) saturate(165%);
+    -webkit-backdrop-filter: blur(18px) saturate(165%);
+    border: 1px solid rgba(245, 223, 0, 0.28);
+    box-shadow:
+      0 14px 34px rgba(2, 6, 23, 0.54),
+      0 2px 10px rgba(0, 0, 0, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    overflow: visible;
+  }
+
+  [data-theme="light"] .mobile-dock-shell {
+    background: rgba(18, 28, 68, 0.92);
+    border-color: rgba(245, 223, 0, 0.38);
+    box-shadow:
+      0 12px 28px rgba(15, 23, 42, 0.34),
+      0 2px 8px rgba(15, 23, 42, 0.18),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  }
+
+  /* Grid 5 columnas: 2 izq + centro + 2 der */
+  .mobile-dock-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 66px minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    height: 100%;
+    padding: 0 4px;
+    position: relative;
+  }
+
+  /* 4 slots laterales de navegación */
+  .mobile-bottom-nav .mobile-dock-slot {
+    position: relative !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 2px !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    padding: 6px 2px 4px !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: 16px !important;
+    background: transparent !important;
+    color: rgba(203, 213, 225, 0.78) !important;
+    cursor: pointer !important;
+    -webkit-tap-highlight-color: transparent;
+    transition: color 0.18s ease, transform 0.14s ease !important;
+  }
+
+  .mobile-bottom-nav .mobile-dock-slot::before {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 50%;
+    width: 22px;
+    height: 2.5px;
+    border-radius: 99px;
+    background: var(--renacer-gold, #f5df00);
+    box-shadow: 0 0 10px rgba(245, 223, 0, 0.85);
+    transform: translateX(-50%) scaleX(0);
+    opacity: 0;
+    transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease;
+  }
+
+  .mobile-bottom-nav .mobile-dock-slot:active {
+    transform: scale(0.94);
+  }
+
+  .mobile-bottom-nav .mobile-dock-slot.active {
+    color: #f5df00 !important;
+    background: transparent !important;
+  }
+
+  .mobile-bottom-nav .mobile-dock-slot.active::before {
+    transform: translateX(-50%) scaleX(1);
+    opacity: 1;
+  }
+
+  .mobile-dock-icon-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 28px;
+    border-radius: 12px;
+    transition: background 0.2s ease, transform 0.2s ease;
+  }
+
+  .mobile-bottom-nav .mobile-dock-slot.active .mobile-dock-icon-wrap {
+    background: rgba(245, 223, 0, 0.16);
+    transform: translateY(-1px);
+  }
+
+  .mobile-bottom-nav .mobile-dock-slot i {
+    font-size: 16px !important;
+    line-height: 1;
+  }
+
+  .mobile-dock-label {
+    font-size: 10px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.01em;
+    line-height: 1.15;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-bottom-nav .mobile-dock-slot.active .mobile-dock-label {
+    font-weight: 800 !important;
+    color: #fef08a !important;
+  }
+
+  .mobile-dock-badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #f43f5e, #e11d48);
+    color: #ffffff;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9px;
+    font-weight: 900;
+    line-height: 16px;
+    text-align: center;
+    border: 1.5px solid #0e1639;
+    box-shadow: 0 2px 6px rgba(225, 29, 72, 0.45);
+  }
+
+  /* Columna central del FAB + abanico escalonado */
+  .mobile-dock-fab-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    overflow: visible;
+  }
+
+  .mobile-dock-fab {
+    position: relative;
+    z-index: 3;
+    width: 56px;
+    height: 56px;
+    margin-top: -26px;
+    border-radius: 50%;
+    border: 3.5px solid #0d1432;
+    background: linear-gradient(135deg, #f5df00 0%, #f59e0b 62%, #e11d48 150%);
+    color: #0f172a;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    box-shadow:
+      0 10px 26px rgba(245, 196, 0, 0.46),
+      0 0 0 1px rgba(245, 223, 0, 0.42),
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.55);
+    transition:
+      transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1),
+      background 0.25s ease,
+      box-shadow 0.25s ease,
+      color 0.2s ease;
+  }
+
+  .mobile-dock-fab:active {
+    transform: scale(0.92);
+  }
+
+  .mobile-dock-fab-icon {
+    font-size: 21px;
+    font-weight: 900;
+    transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  /* Estado abierto del botón central: rota + -> × (45deg) y cambia a acento carmesí luminoso */
+  .mobile-bottom-nav.is-fab-open .mobile-dock-fab {
+    background: linear-gradient(135deg, #f43f5e 0%, #be123c 100%);
+    color: #ffffff;
+    box-shadow:
+      0 10px 28px rgba(225, 29, 72, 0.58),
+      0 0 0 2px rgba(251, 113, 133, 0.48),
+      inset 0 1px 1px rgba(255, 255, 255, 0.32);
+    transform: scale(1.04);
+  }
+
+  .mobile-bottom-nav.is-fab-open .mobile-dock-fab-icon {
+    transform: rotate(45deg);
+  }
+
+  /* Contenedor del arco desplegable de 3 burbujas flotantes */
+  .mobile-dock-fan-arc {
+    position: absolute;
+    left: 50%;
+    top: 18px;
+    width: 0;
+    height: 0;
+    z-index: 2;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .mobile-dock-fan-item {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, -10px) scale(0.3);
+    transition:
+      transform 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+      opacity 0.18s ease;
+  }
+
+  /* Delays inversos al cerrar */
+  .mobile-dock-fan-item--0 { transition-delay: 70ms; }
+  .mobile-dock-fan-item--1 { transition-delay: 35ms; }
+  .mobile-dock-fan-item--2 { transition-delay: 0ms; }
+
+  /* Estado abierto: spring escalonado 0ms / 55ms / 110ms en arco simétrico */
+  .mobile-bottom-nav.is-fab-open .mobile-dock-fan-item {
+    opacity: 1;
+    pointer-events: auto;
+    transition:
+      transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1),
+      opacity 0.22s ease;
+  }
+
+  .mobile-bottom-nav.is-fab-open .mobile-dock-fan-item--0 {
+    transition-delay: 0ms;
+    transform: translate(calc(-50% - 108px), -106px) scale(1);
+  }
+
+  .mobile-bottom-nav.is-fab-open .mobile-dock-fan-item--1 {
+    transition-delay: 55ms;
+    transform: translate(-50%, -158px) scale(1);
+  }
+
+  .mobile-bottom-nav.is-fab-open .mobile-dock-fan-item--2 {
+    transition-delay: 110ms;
+    transform: translate(calc(-50% + 108px), -106px) scale(1);
+  }
+
+  .mobile-dock-fan-orb {
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 19px;
+    color: #ffffff;
+    border: 2px solid rgba(255, 255, 255, 0.28);
+    box-shadow: 0 10px 24px rgba(2, 6, 23, 0.52);
+    transition: transform 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .mobile-dock-fan-item:active .mobile-dock-fan-orb {
+    transform: scale(0.92);
+  }
+
+  .mobile-dock-fan-item--gold .mobile-dock-fan-orb {
+    background: linear-gradient(135deg, #f5df00 0%, #eab308 100%);
+    color: #10173e;
+    border-color: rgba(254, 240, 138, 0.85);
+    box-shadow: 0 10px 24px rgba(245, 196, 0, 0.45);
+  }
+
+  .mobile-dock-fan-item--emerald .mobile-dock-fan-orb {
+    background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+    border-color: rgba(167, 243, 208, 0.5);
+    box-shadow: 0 10px 24px rgba(16, 185, 129, 0.42);
+  }
+
+  .mobile-dock-fan-item--sky .mobile-dock-fan-orb {
+    background: linear-gradient(135deg, #38bdf8 0%, #2563eb 100%);
+    border-color: rgba(186, 230, 253, 0.5);
+    box-shadow: 0 10px 24px rgba(37, 99, 235, 0.44);
+  }
+
+  .mobile-dock-fan-caption {
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(10, 16, 42, 0.94);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  }
+
+  /* Pantallas ultra-compactas (<= 340px) ajustan suavemente el arco */
+  @media (max-width: 340px) {
+    .mobile-bottom-nav.is-fab-open .mobile-dock-fan-item--0 {
+      transform: translate(calc(-50% - 94px), -102px) scale(1);
+    }
+    .mobile-bottom-nav.is-fab-open .mobile-dock-fan-item--2 {
+      transform: translate(calc(-50% + 94px), -102px) scale(1);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-dock-fab,
+  .mobile-dock-fab-icon,
+  .mobile-dock-fan-item,
+  .mobile-dock-backdrop {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }
 
