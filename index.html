@@ -62,7 +62,7 @@
           var st = document.getElementById('login-boot-status');
           if (st) {
             st.style.color = '#fca5a5';
-            st.textContent = 'v55.9 · Error de carga (toca Recargar)';
+            st.textContent = 'v56.0 · Error de carga (toca Recargar)';
           }
         } catch (e) {}
       };
@@ -82,7 +82,7 @@
         var finishReload = function () {
           try {
             var base = window.location.origin + window.location.pathname;
-            window.location.replace(base + '?v=5590_' + new Date().getTime());
+            window.location.replace(base + '?v=5600_' + new Date().getTime());
           } catch (e) {
             try { window.location.reload(true); } catch (e2) { window.location.reload(); }
           }
@@ -128,9 +128,9 @@
       };
     })();
   </script>
-  <script src="./qrcode.min.js?v=20261224_v55_9" defer></script>
-  <script src="./html5-qrcode.min.js?v=20261224_v55_9" defer></script>
-  <link rel="stylesheet" href="./styles.css?v=20261224_v55_9" />
+  <script src="./qrcode.min.js?v=20261224_v56_0" defer></script>
+  <script src="./html5-qrcode.min.js?v=20261224_v56_0" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=20261224_v56_0" />
   <title>Rectificadora Renacer — Sistema de Taller y Producción (Job 8:7)</title>
 </head>
 <body>
@@ -230,7 +230,7 @@
           </button>
 
           <div style="margin-top:12px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.12); display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:#94a3b8;">
-            <span id="login-boot-status" style="font-weight:700;">v55.9 · Cargando motor...</span>
+            <span id="login-boot-status" style="font-weight:700;">v56.0 · Cargando motor...</span>
             <button type="button" onclick="window.__renacerHardReset()" style="background:none; border:1px solid rgba(148,163,184,0.35); color:#cbd5e1; border-radius:8px; padding:4px 8px; font-size:11px; font-weight:700; cursor:pointer;">
               <i class="fas fa-sync-alt"></i> Recargar / Limpiar Caché
             </button>
@@ -410,8 +410,9 @@
         <main id="screen" class="main-workspace" aria-live="polite"></main>
       </div>
 
-      <!-- NAVEGACIÓN INFERIOR MÓVIL (PANTALLAS PEQUEÑAS) -->
-      <nav id="mobile-bottom-nav" class="mobile-bottom-nav"></nav>
+      <!-- NAVEGACIÓN INFERIOR MÓVIL — ESTILO #03 (BOTÓN CENTRAL DESPLEGABLE ESCALONADO · SOLO <=768px) -->
+      <div id="mobile-dock-backdrop" class="mobile-dock-backdrop" onclick="closeMobileDockMenu()" aria-hidden="true"></div>
+      <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Navegación rápida móvil"></nav>
     </section>
 
     <!-- CONTENEDOR DE MODALES Y NOTIFICACIONES -->
@@ -421,7 +422,7 @@
 
   </div>
 
-  <script src="./app.js?v=20261224_v55_9"></script>
+  <script src="./app.js?v=20261224_v56_0"></script>
   <script>
     if (typeof window.handleManualLogin !== 'function') {
       var errDetail = (window.__renacerBootErrors && window.__renacerBootErrors.length) ? (' [' + window.__renacerBootErrors[0] + ']') : '';
@@ -436,7 +437,7 @@
       var st = document.getElementById('login-boot-status');
       if (st) {
         st.style.color = '#fca5a5';
-        st.textContent = 'v55.9 · Motor no iniciado';
+        st.textContent = 'v56.0 · Motor no iniciado';
       }
     }
   </script>
