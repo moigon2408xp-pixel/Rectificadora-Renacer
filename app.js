@@ -561,7 +561,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.23.v55.8";
+const CURRENT_APP_VERSION = "2026.12.24.v55.9";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -1807,7 +1807,7 @@ async function forceLogoutAllOtherUsers() {
     Swal.fire({
       icon: "success",
       title: "Sesiones Cerradas Remotamente",
-      html: `Se envió el cierre de sesión a <strong>${targetUsers.length} usuario(s)</strong> (${kickedServerCount} bloqueados en vivo en servidor${pushOk ? " + señal global en Google Sheets" : ""}).<br/><br/>Tu sesión (<strong>${escapeHtml(triggeredByName)}</strong>) sigue activa sin interrupciones.`,
+      html: `Se envió el cierre de sesión a <strong>${targetUsers.length} usuario(s)</strong> (${kickedServerCount} bloqueados en vivo en servidor${pushOk ? " + señal global en Nube Cloudflare" : ""}).<br/><br/>Tu sesión (<strong>${escapeHtml(triggeredByName)}</strong>) sigue activa sin interrupciones.`,
       confirmButtonColor: "#182254"
     });
   } else {
@@ -4167,7 +4167,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 28000) {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (err) {
     if (err && err.name === "AbortError") {
-      throw new Error(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al conectar con Google Sheets`);
+      throw new Error(`Tiempo de espera agotado (${Math.round(timeoutMs / 1000)}s) al conectar con Nube Cloudflare`);
     }
     throw err;
   } finally {
@@ -4474,7 +4474,7 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
   });
 
   if (changedDb) {
-    saveDatabase("URL Drive respaldada");
+    saveDatabase("URL en la Nube respaldada");
   }
   return changedDb;
 }
@@ -4525,7 +4525,7 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
     const firstUrl = await sendAttempt(dataUrl, effectiveTimeout);
     if (firstUrl) return firstUrl;
   } catch (err) {
-    console.warn("Primer intento de subida a Drive falló (reintentando con versión ligera):", err);
+    console.warn("Primer intento de subida a la Nube falló (reintentando con versión ligera):", err);
   }
 
   // Reintento automático único (con imagen ligera si está disponible) para redes móviles lentas / teléfonos antiguos
@@ -4539,7 +4539,7 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
     const retryUrl = await sendAttempt(retryPayload, Math.max(20000, effectiveTimeout));
     if (retryUrl) return retryUrl;
   } catch (err2) {
-    console.warn("Subida directa a Drive no disponible tras reintento (se usará copia local comprimida):", err2);
+    console.warn("Subida directa a la Nube no disponible tras reintento (se usará copia local comprimida):", err2);
   }
   return dataUrl;
 }
@@ -4903,7 +4903,7 @@ function formatDriveStorageBarHtml(info) {
   const free = Math.max(0, Number((limit - used).toFixed(2)));
   const pct = Math.min(100, Math.max(0, Number(info.storageUsedPct || (limit > 0 ? (used / limit) * 100 : 0))));
   const barColor = pct >= 85 ? "#ef4444" : (pct >= 65 ? "#f59e0b" : "#22c55e");
-  const storageLabel = info.provider === "cloudflare_r2" ? "Nube Renacer (Cloudflare R2)" : "Google Drive";
+  const storageLabel = info.provider === "cloudflare_r2" ? "Nube Cloudflare (R2)" : "Nube Cloudflare";
   return `
     <div style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(15,23,42,0.35); border:1px solid rgba(148,163,184,0.22);">
       <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:800; margin-bottom:4px; gap:8px; flex-wrap:wrap;">
@@ -4934,7 +4934,7 @@ async function fetchDriveFoldersInfo(timeoutMs = 12000) {
 async function runOrganizeDrivePhotosByOrder(interactive = true) {
   if (!GAS_API_URL || photoMigrationInProgress) return false;
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    if (interactive) showToast("Sin conexión a internet para organizar fotos en Google Drive.", "error");
+    if (interactive) showToast("Sin conexión a internet para organizar fotos en Nube Cloudflare.", "error");
     return false;
   }
   photoMigrationInProgress = true;
@@ -4944,7 +4944,7 @@ async function runOrganizeDrivePhotosByOrder(interactive = true) {
   let lastInfo = null;
   try {
     if (interactive) {
-      showToast("Organizando y respaldando fotos por pedido en Google Drive...", "info");
+      showToast("Organizando y respaldando fotos por pedido en Nube Cloudflare...", "info");
     }
     for (let round = 0; round < 15; round++) {
       const res = await fetchWithTimeout(
@@ -4989,13 +4989,13 @@ async function runOrganizeDrivePhotosByOrder(interactive = true) {
     if (interactive) {
       const detail = totalUploaded > 0 || totalMoved > 0
         ? `Listo: ${totalUploaded} foto(s) respaldadas y ${totalMoved} foto(s) organizadas en sus carpetas por pedido.`
-        : "Todas las fotografías ya están respaldadas y organizadas por pedido en Google Drive.";
+        : "Todas las fotografías ya están respaldadas y organizadas por pedido en Nube Cloudflare.";
       showToast(detail, "success");
     }
     return true;
   } catch (err) {
-    console.warn("Error organizando fotos en Drive:", err);
-    if (interactive) showToast("No se pudo completar la organización en Drive (verifica que Code.gs v48 esté implementado).", "warning");
+    console.warn("Error organizando fotos en la Nube:", err);
+    if (interactive) showToast("No se pudo completar la organización de fotos en Nube Cloudflare.", "warning");
     return false;
   } finally {
     photoMigrationInProgress = false;
@@ -5021,7 +5021,7 @@ function updateCloudSyncBadge(state, detailText) {
     if (btnEl) btnEl.style.borderColor = "rgba(245,196,0,0.65)";
     if (floatEl) {
       floatEl.className = "cloud-sync-floating-pill cloud-sync-floating-pill--syncing";
-      floatEl.innerHTML = `<i class="fas fa-sync fa-spin"></i> Guardando cambios en Google Sheets...`;
+      floatEl.innerHTML = `<i class="fas fa-sync fa-spin"></i> Guardando cambios en Nube Cloudflare...`;
     }
   } else if (state === "pending" || state === "error") {
     const showRealAlert = isOffline || cloudPushConsecutiveFailures >= 1 || (!cloudPushInFlight && !cloudPushDebounceTimer && !cloudPushPending);
@@ -5031,7 +5031,7 @@ function updateCloudSyncBadge(state, detailText) {
       if (btnEl) btnEl.style.borderColor = "rgba(245,196,0,0.65)";
       if (floatEl) {
         floatEl.className = "cloud-sync-floating-pill cloud-sync-floating-pill--syncing";
-        floatEl.innerHTML = `<i class="fas fa-sync fa-spin"></i> Guardando cambios en Google Sheets...`;
+        floatEl.innerHTML = `<i class="fas fa-sync fa-spin"></i> Guardando cambios en Nube Cloudflare...`;
       }
       return;
     }
@@ -5042,11 +5042,11 @@ function updateCloudSyncBadge(state, detailText) {
       floatEl.className = "cloud-sync-floating-pill cloud-sync-floating-pill--pending";
       floatEl.innerHTML = hasUnsyncedLocalChanges
         ? `<i class="fas fa-cloud-arrow-up"></i> Cambios guardados localmente · Reintentando nube...`
-        : `<i class="fas fa-wifi"></i> Sin conexión a Google Sheets (reintentando...)`;
+        : `<i class="fas fa-wifi"></i> Sin conexión a Nube Cloudflare (reintentando...)`;
     }
   } else {
     if (iconEl) iconEl.className = "fas fa-cloud";
-    if (badgeEl) badgeEl.textContent = "Sheets Conectado";
+    if (badgeEl) badgeEl.textContent = "Nube Conectada";
     if (btnEl) btnEl.style.borderColor = "rgba(34,197,94,0.65)";
     if (floatEl) {
       if (hasUnsyncedLocalChanges) {
@@ -6054,7 +6054,7 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
           }
         } catch (preErr) {}
         if (!hasSyncedFromCloudOnce && Object.keys(lastSyncedRecordDigests || {}).length === 0) {
-          throw new Error("Sincronizando base inicial desde Google Sheets antes de guardar cambios");
+          throw new Error("Sincronizando base inicial desde Nube Cloudflare antes de guardar cambios");
         }
       }
     }
@@ -6288,12 +6288,12 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
           showToast(`Respaldo guardado en la nube (${stamp} · ${(lastCloudPushDurationMs / 1000).toFixed(1)}s)`);
         }
       } else {
-        throw new Error((json && json.error) || "Respuesta no válida de Sheets");
+        throw new Error((json && json.error) || "Respuesta no válida de la Nube");
       }
     } while (cloudPushPending);
     return lastOk;
   } catch (err) {
-    console.warn("Aviso al sincronizar hacia Google Sheets:", err);
+    console.warn("Aviso al sincronizar hacia Nube Cloudflare:", err);
     cloudPushConsecutiveFailures++;
     lastCloudSyncError = String(err && err.message ? err.message : err || "Error de red");
     // CONSERVAR SIEMPRE la bandera dirty para que el pull de fondo JAMÁS sobrescriba los cambios locales
@@ -6634,7 +6634,7 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
           }
         }
 
-        if (!silent) showToast(`Sincronizado desde Google Sheets (${db.ordenes.length} órdenes activas).`);
+        if (!silent) showToast(`Sincronizado desde Nube Cloudflare (${db.ordenes.length} órdenes activas).`);
         return true;
       } else {
         // BLINDAJE ANTI-BORRADO (v46.1): Solo sembrar si es una respuesta completa confirmada de hoja 100% virgen (revision === 0).
@@ -6653,11 +6653,11 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
         return false;
       }
     }
-    throw new Error((json && json.error) || "Error al leer Google Sheets");
+    throw new Error((json && json.error) || "Error al leer desde Nube Cloudflare");
   } catch (err) {
-    console.warn("Aviso al leer desde Google Sheets:", err);
+    console.warn("Aviso al leer desde Nube Cloudflare:", err);
     updateCloudSyncBadge(hasUnsyncedLocalChanges ? "pending" : "error");
-    if (!silent) showToast("Trabajando con base local (sin respuesta de Google Sheets).", "error");
+    if (!silent) showToast("Trabajando con base local (sin respuesta de Nube Cloudflare).", "error");
     return false;
   } finally {
     if (inFlightCloudPullPromise === pullPromise) {
@@ -6701,7 +6701,7 @@ async function createCloudBackupNow() {
     }
   } catch (e) {}
   saveLocalSafetyBackup("Respaldo local de seguridad");
-  showToast("Cambios guardados en Google Sheets y copia de seguridad local creada. (Actualiza Code.gs para historial en Google Drive).", "info");
+  showToast("Cambios guardados en Nube Cloudflare y copia de seguridad local creada.", "info");
 }
 
 async function openCloudBackupsModal() {
@@ -6714,7 +6714,7 @@ async function openCloudBackupsModal() {
       <div id="cloud-backups-container" style="min-height:120px;">
         <div style="text-align:center; padding:24px; color:var(--text-muted);">
           <i class="fas fa-spinner fa-spin" style="font-size:20px; color:var(--renacer-gold);"></i>
-          <div style="margin-top:8px;">Consultando historial de respaldos en Google Sheets / Drive...</div>
+          <div style="margin-top:8px;">Consultando historial de respaldos en Nube Cloudflare...</div>
         </div>
       </div>
 
@@ -6745,7 +6745,7 @@ async function openCloudBackupsModal() {
     `,
     footer: `
       <button type="button" class="btn btn--warning" onclick="openRecycleBinModal()"><i class="fas fa-trash-restore"></i> Papelera (${(db.papelera_respaldo || []).length})</button>
-      <button type="button" class="btn btn--ghost" onclick="openPdfArchiveAndExportModal()"><i class="fas fa-file-pdf"></i> Archivo PDFs (Drive)</button>
+      <button type="button" class="btn btn--ghost" onclick="openPdfArchiveAndExportModal()"><i class="fas fa-file-pdf"></i> Archivo PDFs (Nube)</button>
       <button type="button" class="btn btn--ghost" onclick="exportFullBackupJson()"><i class="fas fa-download"></i> Descargar Archivo JSON</button>
       <button type="button" class="btn btn--gold" onclick="createCloudBackupNow()"><i class="fas fa-shield-halved"></i> Crear Respaldo Ahora</button>
       <button type="button" class="btn btn--ghost" onclick="closeModal()">Cerrar</button>
@@ -6771,7 +6771,7 @@ async function openCloudBackupsModal() {
       }
       container.innerHTML = `
         <div style="font-size:12px; font-weight:900; color:var(--renacer-gold); text-transform:uppercase; margin-bottom:8px;">
-          <i class="fas fa-cloud"></i> Respaldos Históricos en Google Drive / Sheets (${list.length})
+          <i class="fas fa-cloud"></i> Respaldos Históricos en Nube Cloudflare (${list.length})
         </div>
         <div style="max-height:280px; overflow-y:auto; padding-right:4px;">
           ${list
@@ -6781,7 +6781,7 @@ async function openCloudBackupsModal() {
                 <div>
                   <div style="font-weight:900; font-size:12.5px;">
                     ${escapeHtml(b.fecha_hora)} · <span style="color:var(--renacer-gold);">Rev #${b.revision}</span>
-                    ${b.en_drive ? '<span class="state-badge state-badge--done" style="font-size:9.5px; margin-left:4px;">Google Drive</span>' : ""}
+                    ${b.en_drive ? '<span class="state-badge state-badge--done" style="font-size:9.5px; margin-left:4px;">Nube R2</span>' : ""}
                   </div>
                   <div style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(b.motivo)} · Por: ${escapeHtml(b.autor)}</div>
                   <div style="font-size:11px; color:#38bdf8; font-family:'JetBrains Mono',monospace; margin-top:2px;">${escapeHtml(b.resumen)}</div>
@@ -6789,7 +6789,7 @@ async function openCloudBackupsModal() {
                 ${
                   b.recuperable
                     ? `<div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                         ${b.archivo_drive_url ? `<a href="${escapeHtml(b.archivo_drive_url)}" target="_blank" rel="noopener" class="btn btn--ghost btn--xs" title="Abrir archivo JSON del respaldo en Google Drive"><i class="fab fa-google-drive"></i> Drive</a>` : ""}
+                         ${b.archivo_drive_url ? `<a href="${escapeHtml(b.archivo_drive_url)}" target="_blank" rel="noopener" class="btn btn--ghost btn--xs" title="Abrir archivo JSON del respaldo en la Nube"><i class="fas fa-cloud"></i> Nube</a>` : ""}
                          <button type="button" class="btn btn--primary btn--xs" onclick="openSelectiveRescueBackupModal('${escapeHtml(b.id_respaldo)}')" title="Comparar contra la base actual y rescatar SOLO órdenes/datos faltantes sin sobrescribir nada de hoy">
                            <i class="fas fa-magnifying-glass-plus"></i> Rescatar Faltantes
                          </button>
@@ -6808,7 +6808,7 @@ async function openCloudBackupsModal() {
     } else {
       container.innerHTML = `
         <div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); border-radius:10px; padding:12px; font-size:12.5px;">
-          <strong>Aviso:</strong> El historial automático en Google Drive se activará en cuanto actualices <code>Code.gs</code> a la versión v38 en Google Apps Script. Mientras tanto, tus datos siguen guardándose en Google Sheets y en tus respaldos locales / JSON.
+          <strong>Aviso:</strong> El historial automático en la Nube no devolvió registros en este momento. Tus datos siguen protegidos en Nube Cloudflare y en tus respaldos locales / JSON.
         </div>
       `;
     }
@@ -6823,7 +6823,7 @@ async function openCloudBackupsModal() {
 async function restoreCloudBackupById(backupId) {
   const conf = await Swal.fire({
     title: "¿Restaurar este respaldo de la nube?",
-    text: `Se restaurará el estado guardado (${backupId}) en Google Sheets y en todos los equipos. El estado actual se respaldará automáticamente antes de restaurar.`,
+    text: `Se restaurará el estado guardado (${backupId}) en Nube Cloudflare y en todos los equipos. El estado actual se respaldará automáticamente antes de restaurar.`,
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#182254",
@@ -6873,7 +6873,7 @@ async function openSelectiveRescueBackupModal(backupId) {
       <div id="selective-rescue-body" style="min-height:140px;">
         <div style="text-align:center; padding:26px; color:var(--text-muted);">
           <i class="fas fa-spinner fa-spin" style="font-size:22px; color:var(--renacer-gold);"></i>
-          <div style="margin-top:8px;">Comparando respaldo <strong>${escapeHtml(backupId)}</strong> con Google Sheets en vivo...</div>
+          <div style="margin-top:8px;">Comparando respaldo <strong>${escapeHtml(backupId)}</strong> con Nube Cloudflare en vivo...</div>
         </div>
       </div>
     `,
@@ -6897,7 +6897,7 @@ async function openSelectiveRescueBackupModal(backupId) {
     const box = document.getElementById("selective-rescue-body");
     if (!box) return;
     if (!json || !json.success || !json.data) {
-      throw new Error((json && json.error) || "Actualiza Code.gs a v53 para usar Rescate Selectivo en la nube.");
+      throw new Error((json && json.error) || "No se pudo ejecutar el Rescate Selectivo en la Nube en este momento.");
     }
     const d = json.data;
     const mOrd = Array.isArray(d.missingOrders) ? d.missingOrders : [];
@@ -7086,7 +7086,7 @@ async function restoreLocalSafetyBackup(localId) {
   if (!found || !found.snapshot) return;
   const conf = await Swal.fire({
     title: "¿Restaurar copia local y subirla a la nube?",
-    text: `Se restaurará la copia del ${found.fecha} (${found.counts}) y se sincronizará a Google Sheets.`,
+    text: `Se restaurará la copia del ${found.fecha} (${found.counts}) y se sincronizará con Nube Cloudflare.`,
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#182254",
@@ -7148,7 +7148,7 @@ function triggerImportBackupJson() {
         }
         const conf = await Swal.fire({
           title: "¿Importar y restaurar este respaldo JSON?",
-          text: `Contiene ${(importedDb.usuarios || []).length} usuarios, ${(importedDb.catalogo_servicios || []).length} servicios, ${(importedDb.clientes || []).length} clientes y ${(importedDb.ordenes || []).length} órdenes. Se subirá inmediatamente a Google Sheets.`,
+          text: `Contiene ${(importedDb.usuarios || []).length} usuarios, ${(importedDb.catalogo_servicios || []).length} servicios, ${(importedDb.clientes || []).length} clientes y ${(importedDb.ordenes || []).length} órdenes. Se subirá inmediatamente a Nube Cloudflare.`,
           icon: "warning",
           showCancelButton: true,
           confirmButtonColor: "#182254",
@@ -7200,7 +7200,7 @@ function openRecycleBinModal() {
     wide: true,
     body: `
       <div style="background:rgba(34,197,94,0.1); border:1px solid rgba(34,197,94,0.35); border-radius:12px; padding:11px 14px; margin-bottom:12px; font-size:12.5px;">
-        <strong><i class="fas fa-shield-halved" style="color:#22c55e;"></i> Protección Total v43:</strong> Cada registro eliminado en la aplicación queda archivado aquí y en la pestaña <code>Papelera_Respaldo</code> de Google Sheets para poder recuperarlo en cualquier momento con 1 clic.
+        <strong><i class="fas fa-shield-halved" style="color:#22c55e;"></i> Protección Total:</strong> Cada registro eliminado en la aplicación queda archivado aquí y en la <code>Papelera_Respaldo</code> de Nube Cloudflare para poder recuperarlo en cualquier momento con 1 clic.
       </div>
       ${
         items.length
@@ -7250,7 +7250,7 @@ async function restoreFromRecycleBin(delId) {
   }
   const conf = await Swal.fire({
     title: `¿Recuperar "${entry.etiqueta}"?`,
-    text: "El registro se restaurará de inmediato a su módulo original y se sincronizará con Google Sheets.",
+    text: "El registro se restaurará de inmediato a su módulo original y se sincronizará con Nube Cloudflare.",
     icon: "question",
     showCancelButton: true,
     confirmButtonColor: "#182254",
@@ -7387,7 +7387,7 @@ async function restoreFromRecycleBin(delId) {
   populateLoginSelect();
   openRecycleBinModal();
   renderApp();
-  showToast(`"${entry.etiqueta}" recuperado con éxito y respaldado en Google Sheets.`);
+  showToast(`"${entry.etiqueta}" recuperado con éxito y respaldado en Nube Cloudflare.`);
 }
 
 function openCloudSyncModal() {
@@ -7410,10 +7410,10 @@ function openCloudSyncModal() {
   const statusColor = hasUnsyncedLocalChanges ? "#f87171" : "#15803d";
   const inlinePhotoStats = countInlineBase64PhotosInDb(db);
   const speedText = lastCloudPushDurationMs > 0
-    ? `${(lastCloudPushDurationMs / 1000).toFixed(1)}s · ${lastCloudPayloadKb} KB · ${lastCloudWrittenTabsCount} hoja(s)`
+    ? `${(lastCloudPushDurationMs / 1000).toFixed(1)}s · ${lastCloudPayloadKb} KB · ${lastCloudWrittenTabsCount} tabla(s)`
     : (cloudTurboSyncSupported ? "Motor Turbo Delta activo" : "Estándar");
   openModal({
-    title: "Respaldo en la Nube (Google Sheets & Drive) — Cero Pérdida de Datos",
+    title: "Respaldo en Nube Cloudflare — Cero Pérdida de Datos",
     icon: "fa-cloud",
     wide: true,
     body: `
@@ -7421,14 +7421,14 @@ function openCloudSyncModal() {
         <div>
           <div style="font-size:13.5px; font-weight:900; color:${statusColor};">
             <i class="fas ${hasUnsyncedLocalChanges ? "fa-exclamation-triangle" : "fa-check-circle"}"></i>
-            ${hasUnsyncedLocalChanges ? "Hay cambios locales esperando conexión para subir a la nube" : "Conectado y Respaldado en Google Sheets"}
+            ${hasUnsyncedLocalChanges ? "Hay cambios locales esperando conexión para subir a la nube" : "Conectado y Respaldado en Nube Cloudflare"}
           </div>
           <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
             Última sincronización: <strong>${lastCloudSyncTime}</strong> · Rev: <strong>#${lastKnownCloudRevision}</strong> · Órdenes: <strong>${db.ordenes.length}</strong> · Lista A: <strong>${(db.catalogo_servicios || []).length}</strong> · Lista B: <strong>${(db.catalogo_destajo || []).length}</strong> · Papelera: <strong>${(db.papelera_respaldo || []).length}</strong>
           </div>
           <div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">
             <i class="fas fa-bolt" style="color:var(--renacer-gold);"></i> Velocidad: <strong>${speedText}</strong> ·
-            Fotos en Sheets sin migrar: <strong style="color:${inlinePhotoStats.count > 0 ? "#f59e0b" : "#22c55e"};">${inlinePhotoStats.count > 0 ? `${inlinePhotoStats.count} (${inlinePhotoStats.totalKb} KB)` : "0 (100% en Drive ✅)"}</strong>
+            Fotos pendientes de optimizar: <strong style="color:${inlinePhotoStats.count > 0 ? "#f59e0b" : "#22c55e"};">${inlinePhotoStats.count > 0 ? `${inlinePhotoStats.count} (${inlinePhotoStats.totalKb} KB)` : "0 (100% en Nube Cloudflare ✅)"}</strong>
           </div>
           ${lastCloudSyncError && hasUnsyncedLocalChanges ? `<div style="font-size:11px; color:#fca5a5; margin-top:4px;"><i class="fas fa-circle-info"></i> Último aviso: ${escapeHtml(lastCloudSyncError)}</div>` : ""}
         </div>
@@ -7439,10 +7439,10 @@ function openCloudSyncModal() {
       <div style="background:rgba(245,196,0,0.09); border:1.5px solid rgba(245,196,0,0.45); border-radius:12px; padding:10px 14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
         <div style="font-size:12px; color:var(--text-main); line-height:1.4;">
           <strong style="color:var(--renacer-gold);"><i class="fas fa-rocket"></i> Aceleración Disponible:</strong>
-          Hay <strong>${inlinePhotoStats.count} foto(s) antigua(s) (${inlinePhotoStats.totalKb} KB)</strong> guardadas dentro de Sheets. Moverlas a Google Drive hace que la app sincronice hasta <strong>10× más rápido</strong> sin avisos de "Pendiente de Subir".
+          Hay <strong>${inlinePhotoStats.count} foto(s) (${inlinePhotoStats.totalKb} KB)</strong> guardadas en formato local. Moverlas a Nube Cloudflare (R2) hace que la app sincronice hasta <strong>10× más rápido</strong> sin avisos de "Pendiente de Subir".
         </div>
         <button type="button" class="btn btn--gold btn--sm" onclick="closeModal(); runCloudPhotoMigration(true);">
-          <i class="fas fa-bolt"></i> Optimizar Fotos a Drive
+          <i class="fas fa-bolt"></i> Optimizar Fotos a la Nube
         </button>
       </div>` : ""}
 
@@ -7550,7 +7550,7 @@ function openCloudSyncModal() {
     const sumEl = document.getElementById("cloud-drive-info-summary");
     const linkEl = document.getElementById("btn-open-drive-photos-folder");
     if (sumEl && info.rootFolderUrl) {
-      sumEl.innerHTML = `Carpeta raíz: <strong>${escapeHtml(info.rootFolderName || "Rectificadora_Renacer_Evidencias")}</strong>${info.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(info.ownerEmail)}</strong>` : ""}${info.orderFoldersCount !== undefined ? ` · <strong>${info.orderFoldersCount}</strong> subcarpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda en Drive dentro de <code>Pedido_#Troquel_Modelo_Cliente</code> y solo su enlace liviano queda en Sheets.${formatDriveStorageBarHtml(info)}`;
+      sumEl.innerHTML = `Almacén exclusivo: <strong>${escapeHtml(info.rootFolderName || "renacer-media")}</strong>${info.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(info.ownerEmail)}</strong>` : ""}${info.orderFoldersCount !== undefined ? ` · <strong>${info.orderFoldersCount}</strong> carpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda catalogado por pedido en <strong>Nube Cloudflare (R2)</strong> y solo su enlace liviano queda en la base de datos.${formatDriveStorageBarHtml(info)}`;
     }
     if (linkEl && info.rootFolderUrl) {
       linkEl.href = info.rootFolderUrl;
@@ -8076,7 +8076,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v55.8 · Motor listo";
+      st.textContent = "v55.9 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -8879,7 +8879,7 @@ function openInteractiveProfileModal(userId) {
             <div style="background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.4); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
               <div>
                 <strong style="font-size:13px; color:#38bdf8;"><i class="fas fa-cloud-arrow-down"></i> Respaldo JSON y Nube (PC y Teléfono)</strong>
-                <div style="font-size:11.5px; color:var(--text-muted);">Descarga una copia completa .JSON o abre el panel de respaldos en Google Sheets/Drive.</div>
+                <div style="font-size:11.5px; color:var(--text-muted);">Descarga una copia completa .JSON o abre el panel de respaldos en Nube Cloudflare.</div>
               </div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button type="button" class="btn btn--gold btn--xs" onclick="exportFullBackupJson()">
@@ -13202,7 +13202,7 @@ function openAddInventorySpareModal() {
         </div>
         <div class="form-grid-2" style="margin-top:10px;">
           <div class="form-field">
-            <label>Foto del Repuesto (opcional · Drive)</label>
+            <label>Foto del Repuesto (opcional · Nube)</label>
             <input type="file" accept="image/*" onchange="handleSparePhotoUpload(this, 'spare-photo-preview')" />
             <div id="spare-photo-preview" style="margin-top:6px;"></div>
           </div>
@@ -13436,7 +13436,7 @@ function openEditSpareModal(spareId) {
         </div>
       </div>
       <div class="form-field" style="margin-top:10px;">
-        <label>Foto del Repuesto (Drive)</label>
+        <label>Foto del Repuesto (Nube)</label>
         <input type="file" accept="image/*" onchange="handleSparePhotoUpload(this, 'edit-spare-photo-preview')" />
         <div id="edit-spare-photo-preview" style="margin-top:6px;">
           ${spare.foto ? `<img src="${escapeHtml(spare.foto)}" style="max-height:70px; border-radius:6px; border:1px solid var(--renacer-gold);" />` : ""}
@@ -14157,6 +14157,16 @@ function renderHomeKanbanCardHtml(order, colIdx) {
   const doneSubs = subtasks.filter((s) => s.estado_subtarea === "terminado").length;
   const checkedSubs = subtasks.filter((s) => s.estado_subtarea === "terminado" || Boolean(s.avance_parcial_check)).length;
   const totalSubs = subtasks.length;
+  const doneCompletionPhotos = collectTechGroupCompletionPhotos(subtasks);
+  const kanbanDonePhotoBtnHtml = buildAssigneeCompletionPhotoButtonHtml(
+    doneCompletionPhotos,
+    `Fotos Troquel Finalizado · #${order.codigo_troquel}`,
+    {
+      compact: true,
+      tooltipSingle: "Ver foto obligatoria de troquel finalizado",
+      tooltipMulti: `Ver ${doneCompletionPhotos.length} fotos de troquel finalizado`
+    }
+  );
   const techSummary = assignedTechNames.length
     ? `${assignedTechNames.slice(0, 2).join(", ")}${assignedTechNames.length > 2 ? ` +${assignedTechNames.length - 2}` : ""}`
     : "Sin asignar";
@@ -14235,8 +14245,11 @@ function renderHomeKanbanCardHtml(order, colIdx) {
         </div>
 
         <div class="home-kanban-compact-status">
-          <span class="home-kanban-assign-tag ${isAssigned ? "is-assigned" : "is-unassigned"}" title="${escapeHtml(techSummary)}${totalSubs > 0 ? ` (${checkedSubs}/${totalSubs}${checkedSubs > doneSubs ? ` · ${doneSubs} cerradas c/foto` : ""})` : ""}">
-            <i class="fas ${isAssigned ? "fa-user-check" : "fa-user-clock"}"></i> ${isAssigned ? (totalSubs > 0 && checkedSubs > 0 && doneSubs < totalSubs ? `Asignado ${checkedSubs}/${totalSubs}` : "Asignado") : "Sin asignar"}
+          <span style="display:inline-flex; align-items:center; gap:4px; min-width:0; flex-wrap:wrap;">
+            <span class="home-kanban-assign-tag ${isAssigned ? "is-assigned" : "is-unassigned"}" title="${escapeHtml(techSummary)}${totalSubs > 0 ? ` (${checkedSubs}/${totalSubs}${checkedSubs > doneSubs ? ` · ${doneSubs} cerradas c/foto` : ""})` : ""}">
+              <i class="fas ${isAssigned ? "fa-user-check" : "fa-user-clock"}"></i> ${isAssigned ? (totalSubs > 0 && checkedSubs > 0 && doneSubs < totalSubs ? `Asignado ${checkedSubs}/${totalSubs}` : "Asignado") : "Sin asignar"}
+            </span>
+            ${kanbanDonePhotoBtnHtml}
           </span>
           ${hideFinance
             ? ""
@@ -14287,7 +14300,7 @@ function renderHomeKanbanCardHtml(order, colIdx) {
         </div>
         <div class="home-kanban-meta-row ${!assignedTechNames.length && colIdx >= 3 ? "is-warn" : ""}" title="${escapeHtml(techSummary)}${totalSubs > 0 ? ` · Avance: ${checkedSubs}/${totalSubs}${checkedSubs > doneSubs ? ` (${doneSubs} cerradas c/foto)` : ""}` : ""}">
           <i class="fas fa-wrench"></i>
-          <span>${escapeHtml(techSummary)}${totalSubs > 0 ? ` <strong style="${checkedSubs > doneSubs ? "color:#10b981;" : ""}">(${checkedSubs}/${totalSubs})</strong>` : ""}</span>
+          <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; min-width:0;">${escapeHtml(techSummary)}${totalSubs > 0 ? ` <strong style="${checkedSubs > doneSubs ? "color:#10b981;" : ""}">(${checkedSubs}/${totalSubs})</strong>` : ""}${kanbanDonePhotoBtnHtml}</span>
         </div>
         <div class="home-kanban-meta-row">
           <i class="far fa-calendar-alt"></i>
@@ -17451,6 +17464,16 @@ function renderOrdersCompactTable(orders) {
       const isAnulado = o.estado_actual === "anulado";
       const subtasks = db.subtareas.filter((s) => s.orden_id === o.id_orden);
       const assignedTechs = [...new Set(subtasks.map((s) => s.nombre_tecnico).filter(Boolean))].join(", ") || "Sin asignar";
+      const compactDonePhotos = collectTechGroupCompletionPhotos(subtasks);
+      const compactDonePhotoBtnHtml = buildAssigneeCompletionPhotoButtonHtml(
+        compactDonePhotos,
+        `Fotos Troquel Finalizado · #${o.codigo_troquel}`,
+        {
+          compact: true,
+          tooltipSingle: "Ver foto obligatoria de troquel finalizado",
+          tooltipMulti: `Ver ${compactDonePhotos.length} fotos de troquel finalizado`
+        }
+      );
 
       const compactStageMap = {
         recepcion: { label: "1. Recepción", cls: "state-badge--recep", icon: "fa-clipboard-check" },
@@ -17498,7 +17521,9 @@ function renderOrdersCompactTable(orders) {
             <div>${formatVehicleModelFirstHtml(o.datos_motor, "list")}</div>
           </td>
           <td>
-            <div style="font-size:12px; font-weight:600; color:var(--text-secondary);">${assignedTechs}</div>
+            <div style="font-size:12px; font-weight:600; color:var(--text-secondary); display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
+              <span>${escapeHtml(assignedTechs)}</span>${compactDonePhotoBtnHtml}
+            </div>
           </td>
           <td>${o.garantia_activa ? `<span class="warranty-active-pill" style="margin-bottom:4px;"><i class="fas fa-shield-halved"></i> Garantía Activa</span> ` : ""}${statusBadge}</td>
           <td>
@@ -17656,6 +17681,80 @@ function setPhaseFilter(filter) {
   renderApp();
 }
 
+/* ---------- HELPERS V55.9: FOTO OBLIGATORIA DE TROQUEL FINALIZADO EN 1 CLIC ---------- */
+function getSubtaskCompletionPhotoUrl(sub) {
+  if (!sub || typeof sub !== "object") return "";
+  const candidates = [
+    sub.foto_terminado_url,
+    sub.foto_evidencia_terminado,
+    sub.foto_evidencia,
+    sub.foto_salida,
+    sub.evidencia_foto,
+    sub.evidencia_terminado
+  ];
+  for (let i = 0; i < candidates.length; i++) {
+    const val = String(candidates[i] || "").trim();
+    if (val) return val;
+  }
+  return "";
+}
+
+function collectTechGroupCompletionPhotos(items, opts = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const includeNonDone = Boolean(opts && opts.includeNonDone);
+  const seen = new Set();
+  const photos = [];
+  list.forEach((it) => {
+    if (!it || typeof it !== "object") return;
+    const st = String(it.estado_subtarea !== undefined ? it.estado_subtarea : (it.estado || "")).trim().toLowerCase();
+    if (!includeNonDone && st !== "terminado") return;
+    const url = getSubtaskCompletionPhotoUrl(it);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    photos.push(url);
+  });
+  return photos;
+}
+
+function encodeJsSingleQuotedForHtmlAttr(str) {
+  const jsEscaped = String(str || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n");
+  return escapeHtml(jsEscaped);
+}
+
+function buildAssigneeCompletionPhotoButtonHtml(photos, title, opts = {}) {
+  const list = Array.isArray(photos) ? photos.filter(Boolean) : [];
+  if (!list.length) return "";
+  const startIdx = Math.max(0, Math.min(list.length - 1, Number(opts.initialIndex) || 0));
+  const firstUrl = list[startIdx] || list[0];
+  const safeFirst = encodeJsSingleQuotedForHtmlAttr(firstUrl);
+  const safeTitle = encodeJsSingleQuotedForHtmlAttr(title || "Foto Troquel Finalizado");
+  const isMulti = list.length > 1;
+  const galleryAttr = isMulti
+    ? JSON.stringify(list)
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "\\u0027")
+        .replace(/</g, "\\u003c")
+        .replace(/>/g, "\\u003e")
+    : "";
+  const onclickExpr = isMulti
+    ? `event.stopPropagation(); openPhotoLightbox('${safeFirst}', '${safeTitle}', ${galleryAttr}, ${startIdx})`
+    : `event.stopPropagation(); openPhotoLightbox('${safeFirst}', '${safeTitle}')`;
+  const defaultTip = isMulti
+    ? `Ver ${list.length} fotos de troquel finalizado`
+    : "Ver foto obligatoria de troquel finalizado";
+  const tip = isMulti ? (opts.tooltipMulti || defaultTip) : (opts.tooltipSingle || defaultTip);
+  const cls = opts.compact
+    ? "btn-assignee-photo-quick btn-assignee-photo-quick--compact"
+    : "btn-assignee-photo-quick";
+  const countBadge = isMulti ? `<span class="btn-assignee-photo-quick__cnt">${list.length}</span>` : "";
+  return `<button type="button" class="${cls}" onclick="${onclickExpr}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"><i class="fas fa-camera"></i>${countBadge}</button>`;
+}
+
 /* ---------- 3. TARJETA DE ORDEN LIMPIA Y COMPACTA ---------- */
 function renderOrderCardTelegramStyle(order) {
   const countFotosPieza = (order.galeria_fotos_pieza || []).length;
@@ -17742,7 +17841,7 @@ function renderOrderCardTelegramStyle(order) {
       label: labelStr,
       estado: String(s.estado_subtarea || "pendiente"),
       es_repuesto_externo: Boolean(s.es_repuesto_externo),
-      foto_terminado_url: String(s.foto_terminado_url || s.foto_evidencia_terminado || ""),
+      foto_terminado_url: getSubtaskCompletionPhotoUrl(s),
       avance_parcial_check: Boolean(s.avance_parcial_check),
       avance_parcial_fecha: String(s.avance_parcial_fecha || ""),
       avance_parcial_por: String(s.avance_parcial_por || ""),
@@ -17776,6 +17875,7 @@ function renderOrderCardTelegramStyle(order) {
         if (!t.isExternal) {
           const checkedCount = t.items.filter((it) => it.estado === "terminado" || it.avance_parcial_check).length;
           const allCheckedAwaitPhoto = totalItems > 0 && doneCount < totalItems && checkedCount === totalItems;
+          const techCompletionPhotos = collectTechGroupCompletionPhotos(t.items);
 
           if (totalItems > 0 && doneCount === totalItems) {
             statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Foto general subida y trabajo terminado"><i class="fas fa-check-circle"></i> Listo</span>`;
@@ -17785,6 +17885,17 @@ function renderOrderCardTelegramStyle(order) {
             statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--wait" title="Trabajo pausado con novedad"><i class="fas fa-pause-circle"></i> Pausado</span>`;
           } else {
             statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--pend" title="Asignado · aún sin iniciar por el técnico"><i class="fas fa-clock"></i> No iniciado</span>`;
+          }
+
+          if (techCompletionPhotos.length > 0) {
+            statusPillHtml = `<span class="assignee-status-group">${statusPillHtml} ${buildAssigneeCompletionPhotoButtonHtml(
+              techCompletionPhotos,
+              `Foto Troquel Finalizado · ${t.nombre} · Troquel #${order.codigo_troquel}`,
+              {
+                tooltipSingle: `Ver foto obligatoria de troquel finalizado (${t.nombre})`,
+                tooltipMulti: `Ver ${techCompletionPhotos.length} fotos de troquel finalizado (${t.nombre})`
+              }
+            )}</span>`;
           }
 
           if (totalItems > 0) {
@@ -17832,7 +17943,7 @@ function renderOrderCardTelegramStyle(order) {
         } else {
           const pendingExtCount = totalItems - doneCount;
           const hasUnpaidDone = t.items.some((it) => it.estado === "terminado" && !it.comision_pagada);
-          const firstPhotoItem = t.items.find((it) => it.foto_terminado_url);
+          const extCompletionPhotos = collectTechGroupCompletionPhotos(t.items);
 
           if (totalItems > 0 && doneCount === totalItems) {
             statusPillHtml = `<span class="assignee-status-pill assignee-status-pill--done" title="Trabajo / entrega externa terminada"><i class="fas fa-check-circle"></i> Listo</span>`;
@@ -17848,10 +17959,15 @@ function renderOrderCardTelegramStyle(order) {
             extCostColor = "#0284c7";
           }
 
-          if (firstPhotoItem) {
-            const safePhotoUrl = escapeHtml(firstPhotoItem.foto_terminado_url).replace(/'/g, "\\'");
-            const safePhotoTitle = escapeHtml(`Evidencia Externa · ${t.nombre} · Troquel #${order.codigo_troquel}`).replace(/'/g, "\\'");
-            statusPillHtml += ` <button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px; font-weight:800;" onclick="openPhotoLightbox('${safePhotoUrl}', '${safePhotoTitle}')" title="Ver foto adjunta"><i class="fas fa-camera"></i></button>`;
+          if (extCompletionPhotos.length > 0) {
+            statusPillHtml = `<span class="assignee-status-group">${statusPillHtml} ${buildAssigneeCompletionPhotoButtonHtml(
+              extCompletionPhotos,
+              `Evidencia Externa · ${t.nombre} · Troquel #${order.codigo_troquel}`,
+              {
+                tooltipSingle: `Ver foto adjunta (${t.nombre})`,
+                tooltipMulti: `Ver ${extCompletionPhotos.length} fotos adjuntas (${t.nombre})`
+              }
+            )}</span>`;
           }
 
           if (canManage && order.estado_actual !== "anulado") {
@@ -19972,9 +20088,9 @@ async function handleDeliverProductPhotoUpload(event) {
       const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
       const statusEl = document.getElementById("deliver-product-photo-status");
       if (statusEl) {
-        statusEl.innerHTML = `<span style="color:#38bdf8; font-weight:800;"><i class="fas fa-spinner fa-spin"></i> Subiendo video de entrega (${sizeMb} MB) a Google Drive...</span>`;
+        statusEl.innerHTML = `<span style="color:#38bdf8; font-weight:800;"><i class="fas fa-spinner fa-spin"></i> Subiendo video de entrega (${sizeMb} MB) a Nube Cloudflare...</span>`;
       }
-      showToast(`Subiendo video de entrega (${sizeMb} MB) a Google Drive...`, "info");
+      showToast(`Subiendo video de entrega (${sizeMb} MB) a Nube Cloudflare...`, "info");
       const up = await uploadVideoFileToDrive(file, "entrega_final", driveMeta);
       if (!up.ok) {
         renderDeliverProductPhotoBox();
@@ -19983,7 +20099,7 @@ async function handleDeliverProductPhotoUpload(event) {
       }
       tempDeliverProductPhoto = up.url;
       renderDeliverProductPhotoBox();
-      showToast("Video del producto final respaldado en Drive y validado.", "success");
+      showToast("Video del producto final respaldado en la Nube y validado.", "success");
     } else {
       tempDeliverProductPhoto = await compressImageForSheets(file, 700, 34000, true, driveMeta);
       renderDeliverProductPhotoBox();
@@ -20919,7 +21035,7 @@ async function handleWarrantyPhotoUpload(orderId, inputEl) {
     saveDatabase(`Multimedia de garantía (#${order.codigo_troquel})`);
     renderApp();
     openWarrantyManageModal(order.id_orden);
-    showToast(`${labelStr} de garantía guardado(s) en Drive.`, "success");
+    showToast(`${labelStr} de garantía guardado(s) en la Nube.`, "success");
   }
 }
 
@@ -21230,7 +21346,22 @@ function quickViewOrderDetails(orderId) {
               const isPartialSub = !isExtSub && !isDoneSub && Boolean(s.avance_parcial_check);
               const canCheckInQuick = Boolean(isExtSub && !isDoneSub && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller") && order.estado_actual !== "anulado");
               const canPartialQuick = !isExtSub && canUserToggleSubtaskPartialCheck(s, order);
-              const subPhoto = String(s.foto_terminado_url || s.foto_evidencia_terminado || "");
+              const subPhoto = isDoneSub ? getSubtaskCompletionPhotoUrl(s) : "";
+              const techSamePhotos = isDoneSub
+                ? collectTechGroupCompletionPhotos(subtasks.filter((x) => (x.tecnico_id || x.nombre_tecnico) === (s.tecnico_id || s.nombre_tecnico)))
+                : [];
+              const subPhotoIdx = subPhoto ? Math.max(0, techSamePhotos.indexOf(subPhoto)) : 0;
+              const subPhotoBtnHtml = subPhoto
+                ? buildAssigneeCompletionPhotoButtonHtml(
+                    techSamePhotos.length > 1 ? techSamePhotos : [subPhoto],
+                    `${isExtSub ? "Evidencia Externa" : "Foto Troquel Finalizado"} · ${s.nombre_tecnico || "Técnico"} · Troquel #${order.codigo_troquel}`,
+                    {
+                      initialIndex: subPhotoIdx,
+                      tooltipSingle: `Ver foto obligatoria de troquel finalizado (${s.nombre_tecnico || "Técnico"})`,
+                      tooltipMulti: `Ver ${techSamePhotos.length} fotos de troquel finalizado (${s.nombre_tecnico || "Técnico"})`
+                    }
+                  )
+                : "";
               const partialPhoto = String(s.avance_parcial_foto || "");
               const safeSubId = escapeHtml(s.id_subtarea).replace(/'/g, "\\'");
               return `
@@ -21252,7 +21383,7 @@ function quickViewOrderDetails(orderId) {
                       ${isDoneSub ? 'Listo' : (isPartialSub ? '✓ Avanzada (falta foto)' : 'En proceso')}
                     </span>
                     ${partialPhoto && !isDoneSub ? `<button type="button" class="btn-clean-link" style="color:#10b981; font-size:11px;" onclick="openPhotoLightbox('${escapeHtml(partialPhoto).replace(/'/g, "\\'")}', '${escapeHtml(`Avance: ${s.descripcion_servicio || "Tarea"}`).replace(/'/g, "\\'")}')" title="Ver foto opcional de avance"><i class="fas fa-camera"></i></button>` : ""}
-                    ${subPhoto ? `<button type="button" class="btn-clean-link" style="color:#38bdf8; font-size:11px;" onclick="openPhotoLightbox('${escapeHtml(subPhoto).replace(/'/g, "\\'")}', '${escapeHtml(s.descripcion_servicio || "Evidencia").replace(/'/g, "\\'")}')" title="Ver foto final"><i class="fas fa-camera"></i></button>` : ""}
+                    ${subPhotoBtnHtml}
                     ${canPartialQuick ? `<button type="button" class="btn btn--ghost btn--xs" style="padding:2px 7px; font-size:10.5px; ${isPartialSub ? "border-color:rgba(16,185,129,0.5); color:#10b981;" : ""}" onclick="openSubtaskPartialCheckModal('${safeSubId}')" title="${isPartialSub ? "Ver o editar avance de esta tarea" : "Marcar avance parcial de esta tarea"}"><i class="fas fa-check"></i> ${isPartialSub ? "Avance" : "Check"}</button>` : ""}
                     ${canCheckInQuick ? `<button type="button" class="btn-ext-checkin-quick" onclick="openExternalCheckInModal('${order.id_orden}', '${escapeHtml(s.tecnico_id)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}' })"><i class="fas fa-flag-checkered"></i> Terminar</button>` : ""}
                   </div>
@@ -22161,8 +22292,8 @@ function renderLightboxDOM() {
             allowfullscreen
           ></iframe>
           <div class="video-drive-note">
-            <span><i class="fab fa-google-drive" style="color:#4ade80;"></i> Reproducción directa desde Google Drive (si se acaba de subir puede tardar unos segundos en procesar).</span>
-            <a href="${escapeHtml(extViewUrl)}" target="_blank" rel="noopener noreferrer" style="color:#f5df00; font-weight:800; text-decoration:underline;">Abrir en Drive</a>
+            <span><i class="fas fa-cloud" style="color:#4ade80;"></i> Reproducción directa desde la Nube (si se acaba de subir puede tardar unos segundos en procesar).</span>
+            <a href="${escapeHtml(extViewUrl)}" target="_blank" rel="noopener noreferrer" style="color:#f5df00; font-weight:800; text-decoration:underline;">Abrir enlace</a>
           </div>
         </div>
       `;
@@ -22224,8 +22355,8 @@ function renderLightboxDOM() {
           <button type="button" class="lightbox-btn" onclick="toggleLightboxFullscreen()" title="Pantalla completa">
             <i class="fas fa-expand"></i>
           </button>
-          <a href="${escapeHtml(isCurrentVideo ? extViewUrl : dlUrl)}" ${isCurrentVideo ? "" : `download="Foto_Renacer_${Date.now()}.jpg"`} target="_blank" rel="noopener noreferrer" class="lightbox-btn" title="${isCurrentVideo ? "Abrir o descargar video en Google Drive" : "Descargar / Abrir en HD"}">
-            <i class="fas ${isCurrentVideo ? "fa-external-link-alt" : "fa-download"}"></i> ${isCurrentVideo ? "Drive" : "HD"}
+          <a href="${escapeHtml(isCurrentVideo ? extViewUrl : dlUrl)}" ${isCurrentVideo ? "" : `download="Foto_Renacer_${Date.now()}.jpg"`} target="_blank" rel="noopener noreferrer" class="lightbox-btn" title="${isCurrentVideo ? "Abrir o descargar video desde la Nube" : "Descargar / Abrir en HD"}">
+            <i class="fas ${isCurrentVideo ? "fa-external-link-alt" : "fa-download"}"></i> ${isCurrentVideo ? "Abrir" : "HD"}
           </a>
           <button type="button" class="lightbox-btn lightbox-btn--close" onclick="closePhotoLightbox()" title="Cerrar (Esc)">
             <i class="fas fa-times"></i> Cerrar
@@ -23179,7 +23310,7 @@ function openNewOrderModal() {
                     <i class="fas fa-photo-film"></i> Galería A: Fotos y Videos del Estado de la Pieza
                   </h4>
                   <p style="font-size:11.5px; color:var(--text-muted);">
-                    Evidencia de cómo llega la cámara/bloque (fotos o videos hasta ${MAX_VIDEO_UPLOAD_MB} MB en Drive: rayones, fisuras o juego/movimiento).
+                    Evidencia de cómo llega la cámara/bloque (fotos o videos hasta ${MAX_VIDEO_UPLOAD_MB} MB en la Nube: rayones, fisuras o juego/movimiento).
                   </p>
                 </div>
                 <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
@@ -23456,7 +23587,7 @@ async function handleNewOrderGalleryUpload(event, galleryType) {
         targetArr.push(previewUrl);
       });
       renderTempOrderGalleries();
-      showToast(`${validItems.length} foto(s) lista(s) · respaldando en carpeta ${orderFolder} de Drive...`, "info");
+      showToast(`${validItems.length} foto(s) lista(s) · respaldando en carpeta ${orderFolder} en la Nube...`, "info");
 
       Promise.all(
         validItems.map(async (item) => {
@@ -23480,7 +23611,7 @@ async function handleNewOrderGalleryUpload(event, galleryType) {
     for (let i = 0; i < videoFiles.length; i++) {
       const vf = videoFiles[i];
       const sizeMb = (Number(vf.size || 0) / (1024 * 1024)).toFixed(1);
-      showToast(`Subiendo video ${i + 1}/${videoFiles.length} (${sizeMb} MB) a Google Drive...`, "info");
+      showToast(`Subiendo video ${i + 1}/${videoFiles.length} (${sizeMb} MB) a Nube Cloudflare...`, "info");
       const up = await uploadVideoFileToDrive(vf, category, {
         orderFolder,
         codigoTroquel: troqVal,
@@ -23490,9 +23621,9 @@ async function handleNewOrderGalleryUpload(event, galleryType) {
       if (up.ok && up.url) {
         targetArr.push(up.url);
         renderTempOrderGalleries();
-        showToast(`Video ${i + 1}/${videoFiles.length} respaldado en Drive (${orderFolder}).`, "success");
+        showToast(`Video ${i + 1}/${videoFiles.length} respaldado en la Nube (${orderFolder}).`, "success");
       } else {
-        showToast(up.error || "No se pudo subir el video a Google Drive.", "error");
+        showToast(up.error || "No se pudo subir el video a Nube Cloudflare.", "error");
       }
     }
   }
@@ -24071,7 +24202,7 @@ function saveNewOrder(targetMode = false) {
     Promise.resolve(flushCloudPush(true, { reason: `Nueva orden #${cleanTroquel}` }))
       .then((ok) => {
         if (ok === true) {
-          showToast(`Orden #${cleanTroquel} guardada en Google Sheets.`, "success");
+          showToast(`Orden #${cleanTroquel} guardada en Nube Cloudflare.`, "success");
         }
       })
       .catch(() => {});
@@ -24765,20 +24896,28 @@ function renderAssignmentModalRows(orderId) {
   const subtasks = tempAssignmentState.orderId === targetOrderId ? tempAssignmentState.subtasks : [];
 
   const stateBadgeLabel = (s) => {
+    const donePhotoUrl = s.estado_subtarea === "terminado" ? getSubtaskCompletionPhotoUrl(s) : "";
+    const photoBtnHtml = donePhotoUrl
+      ? " " + buildAssigneeCompletionPhotoButtonHtml(
+          [donePhotoUrl],
+          `${isSubtaskExternal(s) ? "Evidencia Externa" : "Foto Troquel Finalizado"} · ${s.nombre_tecnico || "Técnico"} · ${s.descripcion_servicio || ""}`,
+          { compact: true, tooltipSingle: "Ver foto de evidencia finalizada" }
+        )
+      : "";
     if (s.es_repuesto_externo) {
       if (s.estado_subtarea === "terminado") {
-        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Repuesto Externo · Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
+        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Repuesto Externo · Listo</span>${photoBtnHtml}`;
       }
       return `<span class="ext-direct-pill ext-direct-pill--exec"><i class="fas fa-play-circle"></i> Repuesto Externo · En proceso</span>`;
     }
     if (isSubtaskExternal(s)) {
       if (s.estado_subtarea === "terminado") {
-        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Externo · Listo${s.foto_terminado_url ? ' <i class="fas fa-camera"></i>' : ""}</span>`;
+        return `<span class="ext-direct-pill ext-direct-pill--done"><i class="fas fa-check-circle"></i> Externo · Listo</span>${photoBtnHtml}`;
       }
       return `<span class="ext-direct-pill ext-direct-pill--exec"><i class="fas fa-play-circle"></i> Externo · En proceso</span>`;
     }
     const st = s.estado_subtarea;
-    if (st === "terminado") return `<span class="state-badge state-badge--done"><i class="fas fa-check-circle"></i> Terminado</span>`;
+    if (st === "terminado") return `<span class="state-badge state-badge--done"><i class="fas fa-check-circle"></i> Terminado</span>${photoBtnHtml}`;
     if (st === "empezado") return `<span class="state-badge state-badge--exec"><i class="fas fa-wrench"></i> En Proceso</span>`;
     if (st === "pausado") return `<span class="state-badge state-badge--wait"><i class="fas fa-pause-circle"></i> Pausado</span>`;
     return `<span class="state-badge state-badge--diag"><i class="fas fa-clock"></i> Por Hacer</span>`;
@@ -32830,9 +32969,9 @@ function applyCompressedFinishPhoto(local) {
   unlockFinishSubtaskButton(previewUrl);
   setFinishPhotoStatusBanner(
     "ok",
-    '<i class="fas fa-check-circle" style="color:#22c55e;"></i> Fotografía cargada. <span style="color:#0284c7;"><i class="fas fa-cloud-upload-alt"></i> Respaldando en Google Drive...</span> Ya puedes pulsar el botón verde para terminar.'
+    '<i class="fas fa-check-circle" style="color:#22c55e;"></i> Fotografía cargada. <span style="color:#0284c7;"><i class="fas fa-cloud-upload-alt"></i> Respaldando en la Nube...</span> Ya puedes pulsar el botón verde para terminar.'
   );
-  showToast("Foto lista · subiendo respaldo a Drive...", "info");
+  showToast("Foto lista · subiendo respaldo a la Nube...", "info");
 
   const uploadPromise = uploadImageDataUrlToDrive(local.driveDataUrl, "evidencia_terminado", 26000, {
     orderFolder,
@@ -32849,7 +32988,7 @@ function applyCompressedFinishPhoto(local) {
         if (!finishModalBusySaving) {
           setFinishPhotoStatusBanner(
             "ok",
-            '<i class="fas fa-check-circle" style="color:#22c55e;"></i> <strong>Foto respaldada en Google Drive.</strong> Toca el botón verde para terminar y enviar a Control de Calidad.'
+            '<i class="fas fa-check-circle" style="color:#22c55e;"></i> <strong>Foto respaldada en la Nube.</strong> Toca el botón verde para terminar y enviar a Control de Calidad.'
           );
         }
       } else {
@@ -32990,7 +33129,7 @@ function unlockFinishSubtaskButton(photoUrl) {
   }
   setFinishPhotoStatusBanner(
     "ok",
-    `<i class="fas fa-check-circle" style="color:#22c55e;"></i> ${isVid ? "Video de evidencia respaldado en Google Drive y validado" : "Fotografía del artículo finalizado validada"}. Ya puedes confirmar y enviar a Control de Calidad.`
+    `<i class="fas fa-check-circle" style="color:#22c55e;"></i> ${isVid ? "Video de evidencia respaldado en la Nube y validado" : "Fotografía del artículo finalizado validada"}. Ya puedes confirmar y enviar a Control de Calidad.`
   );
   const box = document.getElementById("finish-photo-validation-box");
   if (box) {
@@ -33016,7 +33155,7 @@ async function handleSubtaskFinishPhoto(event) {
     const sizeMb = (Number(file.size || 0) / (1024 * 1024)).toFixed(1);
     setFinishPhotoStatusBanner(
       "info",
-      `<i class="fas fa-spinner fa-spin"></i> Subiendo video de evidencia (${sizeMb} MB) a Google Drive... Espera un momento.`
+      `<i class="fas fa-spinner fa-spin"></i> Subiendo video de evidencia (${sizeMb} MB) a Nube Cloudflare... Espera un momento.`
     );
     try {
       const ord = (db.ordenes || []).find((o) => o.id_orden === currentFinishSubtaskOrderId);
@@ -33041,7 +33180,7 @@ async function handleSubtaskFinishPhoto(event) {
       activeFinishPhotoDriveStatus = "uploaded";
       activeFinishPhotoUploadPromise = null;
       unlockFinishSubtaskButton(up.url);
-      showToast("Video respaldado en Google Drive · listo para enviar a Control de Calidad.", "success");
+      showToast("Video respaldado en la Nube · listo para enviar a Control de Calidad.", "success");
     } catch (errV) {
       activeFinishPhotoDriveStatus = "idle";
       setFinishPhotoStatusBanner("error", '<i class="fas fa-exclamation-triangle"></i> Error al subir el video. Intenta de nuevo.');
@@ -35153,7 +35292,7 @@ async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
 
   if (isVideoFile(pickedFile)) {
     const sizeMb = (Number(pickedFile.size || 0) / (1024 * 1024)).toFixed(1);
-    showToast(`Subiendo nuevo video (${sizeMb} MB) a Google Drive (${orderFolder})...`, "info");
+    showToast(`Subiendo nuevo video (${sizeMb} MB) a Nube Cloudflare (${orderFolder})...`, "info");
     const up = await uploadVideoFileToDrive(pickedFile, category, {
       orderFolder,
       codigoTroquel: order.codigo_troquel,
@@ -35173,7 +35312,7 @@ async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
     saveDatabase(`Video reemplazado (${label}) Troquel #${order.codigo_troquel}`);
     openDualGalleryInspector(orderId);
     renderApp();
-    showToast(`Archivo #${index + 1} reemplazado por video en Drive (${orderFolder}).`, "success");
+    showToast(`Archivo #${index + 1} reemplazado por video en la Nube (${orderFolder}).`, "success");
     if (typeof flushCloudPush === "function") {
       flushCloudPush(true, `Video reemplazado Troquel #${order.codigo_troquel}`).catch(() => {});
     }
@@ -35198,7 +35337,7 @@ async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
   saveDatabase(`Foto reemplazada (${label}) Troquel #${order.codigo_troquel}`);
   openDualGalleryInspector(orderId);
   renderApp();
-  showToast(`Foto #${index + 1} reemplazada · respaldando en Drive (${orderFolder})...`, "success");
+  showToast(`Foto #${index + 1} reemplazada · respaldando en la Nube (${orderFolder})...`, "success");
 
   if (typeof flushCloudPush === "function") {
     flushCloudPush(true, `Foto reemplazada Troquel #${order.codigo_troquel}`).catch(() => {});
@@ -35264,7 +35403,7 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
         saveDatabase(`Fotos agregadas Troquel #${order.codigo_troquel}`);
         openDualGalleryInspector(orderId);
         renderApp();
-        showToast(`${validItems.length} foto(s) agregada(s) · respaldando en Drive (${orderFolder})...`, "info");
+        showToast(`${validItems.length} foto(s) agregada(s) · respaldando en la Nube (${orderFolder})...`, "info");
 
         Promise.all(
           validItems.map(async (item) => {
@@ -35286,7 +35425,7 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
       for (let i = 0; i < videoFiles.length; i++) {
         const vf = videoFiles[i];
         const sizeMb = (Number(vf.size || 0) / (1024 * 1024)).toFixed(1);
-        showToast(`Subiendo video ${i + 1}/${videoFiles.length} (${sizeMb} MB) a Drive (${orderFolder})...`, "info");
+        showToast(`Subiendo video ${i + 1}/${videoFiles.length} (${sizeMb} MB) a la Nube (${orderFolder})...`, "info");
         const up = await uploadVideoFileToDrive(vf, category, {
           orderFolder,
           codigoTroquel: order.codigo_troquel,
@@ -35303,9 +35442,9 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
           saveDatabase(`Video agregado Troquel #${order.codigo_troquel}`);
           openDualGalleryInspector(orderId);
           renderApp();
-          showToast(`Video ${i + 1}/${videoFiles.length} guardado en Drive (${orderFolder}).`, "success");
+          showToast(`Video ${i + 1}/${videoFiles.length} guardado en la Nube (${orderFolder}).`, "success");
         } else {
-          showToast(up.error || "No se pudo subir el video a Google Drive.", "error");
+          showToast(up.error || "No se pudo subir el video a Nube Cloudflare.", "error");
         }
       }
       if (addedVideos > 0 && typeof flushCloudPush === "function") {
@@ -36722,7 +36861,7 @@ async function handleStaffAdvancePhotoUpload(input) {
   tempStaffAdvancePhoto = previewUrl;
   const nameEl = document.getElementById("staff-adv-photo-name");
   const prevEl = document.getElementById("staff-adv-photo-preview");
-  if (nameEl) nameEl.textContent = `✓ ${file.name} (lista para respaldo en Drive)`;
+  if (nameEl) nameEl.textContent = `✓ ${file.name} (lista para respaldo en la Nube)`;
   if (prevEl) {
     prevEl.innerHTML = `<img src="${tempStaffAdvancePhoto}" style="max-height:110px; border-radius:8px; border:1.5px solid var(--renacer-gold);" />`;
   }
@@ -37376,8 +37515,14 @@ function openWorkerProfileModal(techId) {
           const descLabel = formatSubtaskDisplayLabel(s);
           if (isExt) {
             const isExtDone = s.estado_subtarea === "terminado";
-            const subPhoto = String(s.foto_terminado_url || s.foto_evidencia_terminado || "");
-            const safeSubPhoto = escapeHtml(subPhoto).replace(/'/g, "\\'");
+            const subPhoto = isExtDone ? getSubtaskCompletionPhotoUrl(s) : "";
+            const extPhotoBtnHtml = subPhoto
+              ? buildAssigneeCompletionPhotoButtonHtml(
+                  [subPhoto],
+                  `Evidencia Externa · ${tech.nombre} · Troquel #${ord ? ord.codigo_troquel : s.orden_id}`,
+                  { compact: true, tooltipSingle: "Ver foto adjunta" }
+                )
+              : "";
             return `
               <tr>
                 <td>
@@ -37403,7 +37548,7 @@ function openWorkerProfileModal(techId) {
                       : (isExtDone
                           ? `<span class="state-badge state-badge--done" style="font-size:10px;">LISTO · POR LIQUIDAR</span>`
                           : `<span class="state-badge state-badge--exec" style="font-size:10px;">EN PROCESO</span>`)}
-                    ${subPhoto ? `<button type="button" class="btn btn--ghost btn--xs" style="padding:2px 6px; color:#38bdf8;" onclick="openPhotoLightbox('${safeSubPhoto}', '${escapeHtml(tech.nombre).replace(/'/g, "\\'")}')" title="Ver foto"><i class="fas fa-camera"></i></button>` : ""}
+                    ${extPhotoBtnHtml}
                     ${!s.comision_pagada && ord && ord.estado_actual !== "anulado"
                       ? `<button type="button" class="${isExtDone ? "btn-ext-checkin-edit" : "btn-ext-checkin-quick"}" onclick="openExternalCheckInModal('${escapeHtml(ord.id_orden)}', '${escapeHtml(tech.id_usuario)}', { focusSubtaskId: '${escapeHtml(s.id_subtarea)}', reopenWorkerProfile: true })" title="${isExtDone ? "Ver detalle o volver a En proceso" : "Marcar como terminado (Listo)"}">
                            <i class="fas ${isExtDone ? "fa-sliders" : "fa-flag-checkered"}"></i> ${isExtDone ? "Detalle" : "Terminar"}
@@ -37427,6 +37572,14 @@ function openWorkerProfileModal(techId) {
               </tr>
             `;
           }
+          const intDonePhoto = s.estado_subtarea === "terminado" ? getSubtaskCompletionPhotoUrl(s) : "";
+          const intPhotoBtnHtml = intDonePhoto
+            ? buildAssigneeCompletionPhotoButtonHtml(
+                [intDonePhoto],
+                `Foto Troquel Finalizado · ${tech.nombre} · Troquel #${ord ? ord.codigo_troquel : s.orden_id}`,
+                { compact: true, tooltipSingle: `Ver foto obligatoria de troquel finalizado (${tech.nombre})` }
+              )
+            : "";
           return `
             <tr>
               <td>
@@ -37438,10 +37591,13 @@ function openWorkerProfileModal(techId) {
                 <div style="font-size:11px; color:var(--text-muted);">Fecha: ${formatDateHuman(s.fecha_terminado || (ord && ord.fecha_ingreso), false)}</div>
               </td>
               <td>
-                <span class="state-badge ${s.estado_subtarea === "terminado" ? "state-badge--done" : s.estado_subtarea === "empezado" ? "state-badge--exec" : "state-badge--wait"}">
-                  ${s.estado_subtarea.toUpperCase()}
-                </span>
-                ${s.comision_pagada ? `<span class="state-badge state-badge--done" style="margin-left:4px;">PAGADA</span>` : ""}
+                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                  <span class="state-badge ${s.estado_subtarea === "terminado" ? "state-badge--done" : s.estado_subtarea === "empezado" ? "state-badge--exec" : "state-badge--wait"}">
+                    ${s.estado_subtarea.toUpperCase()}
+                  </span>
+                  ${intPhotoBtnHtml}
+                  ${s.comision_pagada ? `<span class="state-badge state-badge--done">PAGADA</span>` : ""}
+                </div>
               </td>
               <td>
                 <div style="display:flex; align-items:center; gap:4px;">
@@ -38562,7 +38718,7 @@ function deleteWorker(userId) {
   }
   Swal.fire({
     title: `¿Eliminar a "${u.nombre}"?`,
-    text: "Este perfil se eliminará permanentemente tanto aquí como en Google Sheets para todos los dispositivos.",
+    text: "Este perfil se eliminará permanentemente tanto aquí como en Nube Cloudflare para todos los dispositivos.",
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#dc2626",
@@ -41705,7 +41861,7 @@ function deleteFinanceMovement(movId) {
       : "¿Eliminar este movimiento del Libro Diario?",
     text: isPairedTransfer
       ? "Se eliminarán ambos asientos vinculados (Salida en cuenta origen + Entrada en cuenta destino) para mantener todos los saldos perfectamente cuadrados."
-      : "El movimiento se eliminará permanentemente aquí y en Google Sheets.",
+      : "El movimiento se eliminará permanentemente aquí y en Nube Cloudflare.",
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#dc2626",
@@ -41828,7 +41984,7 @@ function openManageFinanceCategoriesModal(tab = "egresos") {
              </div>`
           : `<div style="background:rgba(245,223,0,0.06); border:1px solid rgba(245,223,0,0.28); border-radius:10px; padding:8px 12px; font-size:11.5px; color:var(--text-muted); margin-bottom:12px;">
                <i class="fas fa-sliders" style="color:var(--renacer-gold);"></i>
-               Edita cualquier nombre directamente en la casilla, agrega nuevas categorías o elimina las que no necesites. Se sincronizan automáticamente con Google Sheets.
+               Edita cualquier nombre directamente en la casilla, agrega nuevas categorías o elimina las que no necesites. Se sincronizan automáticamente con Nube Cloudflare.
              </div>`
       }
 
@@ -42299,7 +42455,7 @@ async function handleMovementPhotoUpload(input) {
   tempMovementPhoto = previewUrl;
   const nameEl = document.getElementById("mov-photo-name");
   const prevEl = document.getElementById("mov-photo-preview");
-  if (nameEl) nameEl.textContent = `✅ ${file.name} (lista · subiendo a Drive)`;
+  if (nameEl) nameEl.textContent = `✅ ${file.name} (lista · subiendo a la Nube)`;
   if (prevEl) {
     prevEl.innerHTML = `<img src="${tempMovementPhoto}" style="max-height:100px; border-radius:8px; border:1.5px solid var(--renacer-gold);" />`;
   }
@@ -42315,7 +42471,7 @@ async function handleMovementPhotoUpload(input) {
       if (driveUrl && driveUrl !== localRef && driveUrl.startsWith("http")) {
         if (tempMovementPhoto === localRef) tempMovementPhoto = driveUrl;
         replacePhotoDataUrlEverywhere(localRef, driveUrl);
-        if (nameEl) nameEl.textContent = `☁️ ${file.name} respaldada en Drive`;
+        if (nameEl) nameEl.textContent = `☁️ ${file.name} respaldada en la Nube`;
       }
     }).catch(() => {});
   }
@@ -42521,7 +42677,7 @@ function openNewFinanceMovementModal(tipo) {
           ${recentOrdersForMov.map((o) => `<option value="${escapeHtml(o.id_orden)}">#${escapeHtml(o.codigo_troquel)} — ${escapeHtml(o.nombre_cliente || "Cliente")} (${escapeHtml(formatStageName(o.estado_actual))})</option>`).join("")}
         </select>
         <small style="display:block; font-size:11px; color:var(--text-muted); margin-top:3px;">
-          Si eliges una orden, este ingreso extra queda referenciado con su Troquel y su comprobante se guarda en su carpeta de Drive sin alterar abonos de factura.
+          Si eliges una orden, este ingreso extra queda referenciado con su Troquel y su comprobante se guarda en su carpeta en la Nube sin alterar abonos de factura.
         </small>
       </div>
     `
@@ -43687,7 +43843,7 @@ function deleteClient(clientId) {
   if (!c) return;
   Swal.fire({
     title: `¿Eliminar a "${c.nombre_completo}"?`,
-    text: "Este cliente se eliminará del directorio tanto en tu equipo como en Google Sheets.",
+    text: "Este cliente se eliminará del directorio tanto en tu equipo como en Nube Cloudflare.",
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#dc2626",
@@ -43868,7 +44024,7 @@ function deleteCatalogService(catId) {
   if (!s) return;
   Swal.fire({
     title: `¿Eliminar "${s.nombre}" de Lista A?`,
-    text: "Se eliminará del catálogo de precios al cliente aquí y en Google Sheets (no afecta la Lista B de trabajos de destajo).",
+    text: "Se eliminará del catálogo de precios al cliente aquí y en Nube Cloudflare (no afecta la Lista B de trabajos de destajo).",
     icon: "warning",
     showCancelButton: true,
     confirmButtonColor: "#dc2626",
@@ -45893,10 +46049,10 @@ async function retryPendingAttendanceUploadNow() {
     if (rec) rec.cloud_confirmed = true;
     saveLocalOnly();
     renderApp();
-    showToast("Asistencia confirmada en Google Sheets (Asistencia Semanal).", "success");
+    showToast("Asistencia confirmada en Nube Cloudflare (Asistencia Semanal).", "success");
   } else if (ok === false) {
     renderApp();
-    showToast("No hubo respuesta aún de Google Sheets. Verifica tu internet e intenta nuevamente.", "warning");
+    showToast("No hubo respuesta aún de Nube Cloudflare. Verifica tu internet e intenta nuevamente.", "warning");
   }
 }
 
@@ -46003,7 +46159,7 @@ async function executeAttendanceAction(user, action, method) {
     if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
       Swal.fire({
         title: "Sincronizando con Asistencia Semanal...",
-        html: `<div style="font-size:13px; line-height:1.5;">Guardando entrada de <strong>${escapeHtml(user.nombre)}</strong> (${escapeHtml(displayTimeForToast)}) en Google Sheets.<br/><small style="color:#64748b;">Espera un momento antes de apagar la pantalla.</small></div>`,
+        html: `<div style="font-size:13px; line-height:1.5;">Guardando entrada de <strong>${escapeHtml(user.nombre)}</strong> (${escapeHtml(displayTimeForToast)}) en Nube Cloudflare.<br/><small style="color:#64748b;">Espera un momento antes de apagar la pantalla.</small></div>`,
         allowOutsideClick: false,
         showConfirmButton: false
       });
@@ -46032,7 +46188,7 @@ async function executeAttendanceAction(user, action, method) {
         const retryChoice = await Swal.fire({
           icon: "warning",
           title: "Pendiente de subir a Gerencia",
-          html: `<div style="font-size:13px; line-height:1.5;">Tu asistencia de hoy (<strong>${escapeHtml(displayTimeForToast)}</strong>) se guardó en tu teléfono, pero Google Sheets no respondió aún.<br/>Pulsa <strong>Reintentar Subida</strong> con internet activo para que aparezca de una vez en el cuadro de Gerencia.</div>`,
+          html: `<div style="font-size:13px; line-height:1.5;">Tu asistencia de hoy (<strong>${escapeHtml(displayTimeForToast)}</strong>) se guardó en tu teléfono, pero Nube Cloudflare no respondió aún.<br/>Pulsa <strong>Reintentar Subida</strong> con internet activo para que aparezca de una vez en el cuadro de Gerencia.</div>`,
           showCancelButton: true,
           confirmButtonColor: "#182254",
           confirmButtonText: "Reintentar Subida Ahora",
@@ -46406,7 +46562,7 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
           🖨️ Imprimir / Guardar PDF
         </button>
         <button type="button" class="action-btn" id="btn-drive-pdf" onclick="archiveThisPdfToDrive()" style="background:#0284c7; color:#fff;">
-          ☁️ Archivar PDF en Google Drive
+          ☁️ Archivar PDF en Nube Cloudflare
         </button>
         <button type="button" class="action-btn" id="btn-copy-wa-msg" onclick="copyApprovalMsg()" style="background:#eab308; color:#0f172a;">
           📋 Copiar Mensaje "Esperando Aprobación"
@@ -46454,15 +46610,15 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
         function archiveThisPdfToDrive() {
           var b = document.getElementById('btn-drive-pdf');
           if (window.opener && typeof window.opener.archiveOrderPdfToDrive === 'function') {
-            if (b) { b.textContent = '⏳ Guardando PDF en Google Drive...'; b.disabled = true; }
+            if (b) { b.textContent = '⏳ Guardando PDF en la Nube...'; b.disabled = true; }
             window.opener.archiveOrderPdfToDrive(ORDER_ID_FOR_DRIVE).then(function(res) {
               if (b) {
                 b.disabled = false;
-                b.textContent = res && res.ok ? '✅ PDF Guardado en Drive' : '⚠️ Reintentar Drive';
+                b.textContent = res && res.ok ? '✅ PDF Guardado en la Nube' : '⚠️ Reintentar Nube';
               }
             });
           } else if (DRIVE_GAS_URL) {
-            if (b) { b.textContent = '⏳ Guardando PDF en Google Drive...'; b.disabled = true; }
+            if (b) { b.textContent = '⏳ Guardando PDF en la Nube...'; b.disabled = true; }
             var cloneDoc = document.documentElement.cloneNode(true);
             var bars = cloneDoc.querySelectorAll('.no-print, .action-bar, .pdf-currency-bar, script');
             for (var i = 0; i < bars.length; i++) { if (bars[i].parentNode) bars[i].parentNode.removeChild(bars[i]); }
@@ -46485,10 +46641,10 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
             }).then(function(r) { return r.json(); }).then(function(j) {
               if (b) {
                 b.disabled = false;
-                b.textContent = (j && j.success) ? '✅ PDF Guardado en Drive' : '⚠️ Reintentar Drive';
+                b.textContent = (j && j.success) ? '✅ PDF Guardado en la Nube' : '⚠️ Reintentar Nube';
               }
             }).catch(function() {
-              if (b) { b.disabled = false; b.textContent = '⚠️ Reintentar Drive'; }
+              if (b) { b.disabled = false; b.textContent = '⚠️ Reintentar Nube'; }
             });
           } else {
             alert('Usa el botón "Archivo PDF / Exportar por Fecha" desde la ventana principal de la app.');
@@ -46719,7 +46875,7 @@ async function archiveBatchOrdersToDrive() {
   for (let i = 0; i < matched.length; i++) {
     const o = matched[i];
     if (progEl) {
-      progEl.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Archivando en Google Drive (${i + 1} de ${matched.length}): Orden #${escapeHtml(o.codigo_troquel)}...`;
+      progEl.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Archivando en Nube Cloudflare (${i + 1} de ${matched.length}): Orden #${escapeHtml(o.codigo_troquel)}...`;
     }
     const r = await archiveOrderPdfToDrive(o.id_orden, true);
     if (r.ok) savedCount++;
@@ -46728,7 +46884,7 @@ async function archiveBatchOrdersToDrive() {
 
   if (progEl) {
     progEl.innerHTML = savedCount > 0
-      ? `<span style="color:#22c55e; font-weight:800;"><i class="fas fa-check-circle"></i> ${savedCount} de ${matched.length} PDF(s) guardados en Google Drive.</span>`
+      ? `<span style="color:#22c55e; font-weight:800;"><i class="fas fa-check-circle"></i> ${savedCount} de ${matched.length} PDF(s) guardados en Nube Cloudflare.</span>`
       : `<span style="color:#ef4444; font-weight:800;"><i class="fas fa-exclamation-triangle"></i> ${escapeHtml(lastError)}</span>`;
   }
   loadDriveArchivedPdfsList();
@@ -46790,7 +46946,7 @@ async function loadDriveArchivedPdfsList() {
       </div>
     `;
   } catch (err) {
-    box.innerHTML = `<div style="color:#f87171; font-size:12px;">No se pudo consultar Google Drive en este momento. Puedes generar el expediente PDF local arriba.</div>`;
+    box.innerHTML = `<div style="color:#f87171; font-size:12px;">No se pudo consultar Nube Cloudflare en este momento. Puedes generar el expediente PDF local arriba.</div>`;
   }
 }
 
@@ -46801,7 +46957,7 @@ function openPdfArchiveAndExportModal() {
   const defTo = dateFilterTo || today;
 
   openModal({
-    title: "Archivo de Facturas / Órdenes PDF (Drive y Exportación por Fecha)",
+    title: "Archivo de Facturas / Órdenes PDF (Nube Cloudflare y Exportación por Fecha)",
     icon: "fa-file-pdf",
     wide: true,
     body: `
@@ -46832,7 +46988,7 @@ function openPdfArchiveAndExportModal() {
             <i class="fas fa-print"></i> Generar Expediente Consolidado en PDF (Imprimir / Descargar)
           </button>
           <button type="button" class="btn btn--primary" onclick="archiveBatchOrdersToDrive()">
-            <i class="fab fa-google-drive"></i> Archivar Lote Individual en Carpeta Google Drive
+            <i class="fas fa-cloud-arrow-up"></i> Archivar Lote Individual en Nube Cloudflare
           </button>
         </div>
         <div id="pdf-drive-batch-progress" style="font-size:12px; margin-top:8px;"></div>
@@ -46840,7 +46996,7 @@ function openPdfArchiveAndExportModal() {
 
       <div class="form-section-box" style="margin-bottom:0; border-color:rgba(56,189,248,0.4);">
         <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center;">
-          <span><i class="fab fa-google-drive" style="color:#38bdf8;"></i> 2. PDFs Ya Archivados en Google Drive (Por Carpeta Mensual)</span>
+          <span><i class="fas fa-cloud" style="color:#38bdf8;"></i> 2. PDFs Ya Archivados en Nube Cloudflare (Por Carpeta Mensual)</span>
           <button type="button" class="btn btn--ghost btn--xs" onclick="loadDriveArchivedPdfsList()">
             <i class="fas fa-rotate"></i> Actualizar Lista
           </button>
@@ -46924,7 +47080,7 @@ window.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("online", () => {
     if (hasUnsyncedLocalChanges) {
       cloudPushConsecutiveFailures = 0;
-      showToast("Conexión restablecida. Respaldando cambios pendientes en Google Sheets...", "info");
+      showToast("Conexión restablecida. Respaldando cambios pendientes en Nube Cloudflare...", "info");
       flushCloudPush(false);
     } else {
       syncFromGoogleSheets(true);
