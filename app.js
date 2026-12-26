@@ -32,6 +32,8 @@ function safeLocalStorageSet(key, val) {
 const STORAGE_KEY = "RECTIFICADORA_RENACER_DB_V8";
 const SESSION_KEY = "RECTIFICADORA_RENACER_SESSION_V6";
 const SESSION_TOKEN_KEY = "RECTIFICADORA_RENACER_SESS_TOKEN_V1";
+const AUTH_TOKEN_KEY = "RENACER_AUTH_TOKEN_V1";
+const LOGIN_PROFILES_CACHE_KEY = "RENACER_LOGIN_PROFILES_V1";
 const DEVICE_ID_KEY = "RECTIFICADORA_RENACER_DEVICE_ID_V1";
 const DIRTY_FLAG_KEY = "RECTIFICADORA_RENACER_DIRTY_V8";
 const CLOUD_REV_KEY = "RECTIFICADORA_RENACER_CLOUD_REV_V8";
@@ -41,6 +43,345 @@ const LOCAL_BACKUPS_KEY = "RECTIFICADORA_RENACER_LOCAL_BACKUPS_V8";
 const CATALOGS_VAULT_KEY = "RECTIFICADORA_RENACER_CATALOGS_VAULT_V1";
 const BITACORA_READS_KEY = "RECTIFICADORA_RENACER_BITACORA_READS_V1";
 const PENDING_FINISH_MODAL_KEY = "RENACER_PENDING_FINISH_MODAL_V1";
+
+let cachedPublicLoginProfiles = (function () {
+  try {
+    const raw = safeLocalStorageGet(LOGIN_PROFILES_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+})();
+let authExpiryHandlingInProgress = false;
+
+function getStoredAuthToken() {
+  return String(safeLocalStorageGet(AUTH_TOKEN_KEY) || "").trim();
+}
+
+function setStoredAuthToken(token) {
+  const clean = String(token || "").trim();
+  if (clean) {
+    safeLocalStorageSet(AUTH_TOKEN_KEY, clean);
+  } else {
+    try { if (typeof localStorage !== "undefined" && localStorage) localStorage.removeItem(AUTH_TOKEN_KEY); } catch (e) {}
+  }
+  return clean;
+}
+
+function clearStoredAuthToken() {
+  setStoredAuthToken("");
+}
+
+function buildAuthHeaders(extraHeaders = {}, skipAuth = false) {
+  const headers = { ...(extraHeaders || {}) };
+  if (!skipAuth) {
+    const tok = getStoredAuthToken();
+    if (tok) headers["X-Auth-Token"] = tok;
+  }
+  return headers;
+}
+
+function handleAuthSessionExpired(errJson = null, opts = {}) {
+  if (authExpiryHandlingInProgress || sessionKickInProgress) return;
+  const code = String((errJson && errJson.code) || "");
+  if (code && code !== "AUTH_REQUIRED" && code !== "AUTH_EXPIRED" && code !== "AUTH_INVALID_USER") {
+    return;
+  }
+  authExpiryHandlingInProgress = true;
+  try {
+    const prevUser = currentUser;
+    clearStoredAuthToken();
+    if (cloudPushDebounceTimer) {
+      clearTimeout(cloudPushDebounceTimer);
+      cloudPushDebounceTimer = null;
+    }
+    cloudPushPending = false;
+    // IMPORTANTE: JAMÁS borrar db local ni hasUnsyncedLocalChanges / DIRTY_FLAG_KEY
+    currentUser = null;
+    try { closeModal(); } catch (e) {}
+    const ws = document.getElementById("workspace");
+    const lv = document.getElementById("login-view");
+    if (ws) ws.classList.add("hidden");
+    if (lv) lv.classList.remove("hidden");
+    const uInp = document.getElementById("login-username-input");
+    if (uInp && prevUser && prevUser.nombre) uInp.value = prevUser.nombre;
+    const pinInp = document.getElementById("login-pin-input");
+    if (pinInp) pinInp.value = "";
+    try { populateLoginSelect(); } catch (e) {}
+    const msg = "Tu sesión se actualizó por seguridad. Ingresa tu PIN para continuar.";
+    if (typeof setLoginInlineFeedback === "function") {
+      setLoginInlineFeedback(msg, "warning");
+    }
+    if (!opts.silent && typeof showToast === "function") {
+      showToast(msg, "warning");
+    }
+    if (typeof loadPublicLoginProfiles === "function") {
+      loadPublicLoginProfiles().catch(() => {});
+    }
+  } finally {
+    setTimeout(() => { authExpiryHandlingInProgress = false; }, 1500);
+  }
+}
+
+async function renacerApiFetch(url, options = {}, timeoutMs = 28000, meta = {}) {
+  const opts = { ...(options || {}) };
+  opts.headers = buildAuthHeaders(opts.headers || {}, Boolean(meta && meta.skipAuth));
+  const res = await fetchWithTimeout(url, opts, timeoutMs);
+  if (res && res.status === 401 && !(meta && meta.ignore401)) {
+    try {
+      const cloned = res.clone();
+      const errJson = await cloned.json();
+      if (
+        !errJson ||
+        !errJson.code ||
+        errJson.code === "AUTH_REQUIRED" ||
+        errJson.code === "AUTH_EXPIRED" ||
+        errJson.code === "AUTH_INVALID_USER"
+      ) {
+        handleAuthSessionExpired(errJson);
+      }
+    } catch (e) {
+      handleAuthSessionExpired({ code: "AUTH_REQUIRED" });
+    }
+  }
+  return res;
+}
+
+function getLoginProfileCandidates() {
+  const byId = new Map();
+  const addSafe = (u) => {
+    if (!u || !u.id_usuario || u.activo === false) return;
+    const rol = String(u.rol || "tecnico").trim();
+    if (rol === "outsourcing" || u.es_externo || String(u.id_usuario).startsWith("EXT-")) return;
+    const uid = String(u.id_usuario).trim();
+    if (!byId.has(uid)) {
+      byId.set(uid, {
+        id_usuario: uid,
+        nombre: String(u.nombre || uid).trim(),
+        rol,
+        rol_label: String(u.rol_label || ""),
+        activo: true,
+        huella_registrada: Boolean(u.huella_registrada)
+      });
+    }
+  };
+  (Array.isArray(cachedPublicLoginProfiles) ? cachedPublicLoginProfiles : []).forEach(addSafe);
+  if (typeof db !== "undefined" && db && Array.isArray(db.usuarios)) {
+    db.usuarios.forEach(addSafe);
+  }
+  return Array.from(byId.values());
+}
+
+async function loadPublicLoginProfiles() {
+  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    return cachedPublicLoginProfiles;
+  }
+  try {
+    const res = await fetchWithTimeout(`${GAS_API_URL}?action=get_login_profiles&t=${Date.now()}`, {}, 12000);
+    if (!res || !res.ok) return cachedPublicLoginProfiles;
+    const json = await res.json();
+    if (json && json.success && json.data && Array.isArray(json.data.profiles)) {
+      const cleanProfiles = json.data.profiles
+        .filter((p) => p && p.id_usuario && p.activo !== false)
+        .map((p) => ({
+          id_usuario: String(p.id_usuario).trim(),
+          nombre: String(p.nombre || p.id_usuario).trim(),
+          rol: String(p.rol || "tecnico").trim(),
+          rol_label: String(p.rol_label || ""),
+          activo: true,
+          huella_registrada: Boolean(p.huella_registrada)
+        }));
+      cachedPublicLoginProfiles = cleanProfiles;
+      safeLocalStorageSet(LOGIN_PROFILES_CACHE_KEY, JSON.stringify(cleanProfiles));
+      if (typeof populateLoginSelect === "function") {
+        populateLoginSelect();
+      }
+      return cleanProfiles;
+    }
+  } catch (e) {}
+  return cachedPublicLoginProfiles;
+}
+
+async function performServerAuthLogin({ userId = "", username = "", pin = "", biometricToken = "", credentialId = "" } = {}) {
+  if (!GAS_API_URL) {
+    return { ok: false, status: 0, code: "NO_BACKEND", error: "Servidor no configurado." };
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return {
+      ok: false,
+      status: 0,
+      code: "OFFLINE",
+      error: "Se requiere conexión a internet para validar tu PIN con el servidor."
+    };
+  }
+  const deviceId = getOrCreateDeviceId();
+  const devMeta = getCachedClientDeviceMetadata();
+  const provisionalSessTok = buildFreshSessionToken(userId || "");
+  const body = {
+    action: "auth_login",
+    userId: String(userId || "").trim(),
+    username: String(username || "").trim(),
+    pin: String(pin || "").trim(),
+    biometricToken: String(biometricToken || "").trim(),
+    credentialId: String(credentialId || "").trim(),
+    deviceId,
+    sessionToken: provisionalSessTok,
+    appVersion: CURRENT_APP_VERSION,
+    deviceModel: devMeta.deviceModel || "",
+    osLabel: devMeta.osLabel || ""
+  };
+  try {
+    const res = await fetchWithTimeout(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(body)
+      },
+      18000
+    );
+    let json = null;
+    try { json = await res.json(); } catch (e) {}
+    if (!res.ok || !json || !json.success || !json.data || !json.data.authToken || !json.data.user) {
+      return {
+        ok: false,
+        status: res ? res.status : 0,
+        code: (json && json.code) || (res && res.status === 429 ? "RATE_LIMITED" : "INVALID_CREDENTIALS"),
+        retryAfterSeconds: (json && json.retryAfterSeconds) || 0,
+        error: (json && json.error) || "Credencial inválida o error al autenticar en el servidor."
+      };
+    }
+
+    const d = json.data;
+    const srvUser = d.user;
+    setStoredAuthToken(d.authToken);
+    const finalSessTok = String(d.sessionToken || provisionalSessTok);
+    setActiveSessionTokenForUser(srvUser.id_usuario, finalSessTok);
+    lastSessionClaimCompletedTs = Date.now();
+    pendingLoginClaimUserId = "";
+    pendingLoginClaimToken = "";
+
+    // Fusionar perfil devuelto por el servidor dentro de db.usuarios sin guardar PIN jamás
+    let mergedUser = null;
+    if (typeof db !== "undefined" && db && Array.isArray(db.usuarios)) {
+      const idx = db.usuarios.findIndex((u) => u && u.id_usuario === srvUser.id_usuario);
+      if (idx >= 0) {
+        db.usuarios[idx] = {
+          ...db.usuarios[idx],
+          nombre: srvUser.nombre || db.usuarios[idx].nombre,
+          rol: srvUser.rol || db.usuarios[idx].rol,
+          rol_label: srvUser.rol_label || db.usuarios[idx].rol_label,
+          especialidad: srvUser.especialidad || db.usuarios[idx].especialidad || "",
+          activo: true,
+          huella_registrada: Boolean(srvUser.huella_registrada || db.usuarios[idx].huella_registrada),
+          pin: "",
+          has_pin: true
+        };
+        mergedUser = db.usuarios[idx];
+      } else {
+        mergedUser = {
+          id_usuario: srvUser.id_usuario,
+          nombre: srvUser.nombre,
+          rol: srvUser.rol,
+          rol_label: srvUser.rol_label || srvUser.rol,
+          especialidad: srvUser.especialidad || "",
+          tipo: "personal_interno",
+          es_externo: false,
+          pin: "",
+          has_pin: true,
+          huella_registrada: Boolean(srvUser.huella_registrada),
+          activo: true
+        };
+        db.usuarios.push(mergedUser);
+      }
+      try { saveLocalOnly(); } catch (e) {}
+    } else {
+      mergedUser = { ...srvUser, pin: "", has_pin: true };
+    }
+
+    return { ok: true, status: 200, data: d, user: mergedUser, sessionToken: finalSessTok };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      error: "No se pudo conectar con el servidor para validar tu PIN. Verifica tu conexión e intenta de nuevo."
+    };
+  }
+}
+
+async function verifyUserPinOnServer({ userId = "", pin = "", allowedRoles = null } = {}) {
+  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    return { ok: false, valid: false, status: 0, error: "Se requiere conexión a internet para validar el PIN." };
+  }
+  const authTok = getStoredAuthToken();
+  if (!authTok) {
+    return { ok: false, valid: false, status: 401, error: "Sesión requerida para validar PIN." };
+  }
+  try {
+    const res = await renacerApiFetch(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "verify_user_pin",
+          authToken: authTok,
+          userId: String(userId || "").trim(),
+          pin: String(pin || "").trim(),
+          allowedRoles: Array.isArray(allowedRoles) ? allowedRoles : undefined
+        })
+      },
+      15000,
+      { ignore401: true }
+    );
+    const json = await res.json();
+    if (res.status === 401 && json && (json.code === "AUTH_REQUIRED" || json.code === "AUTH_EXPIRED")) {
+      handleAuthSessionExpired(json);
+      return { ok: false, valid: false, status: 401, error: json.error || "Sesión expirada." };
+    }
+    if (res.ok && json && json.success && json.data && json.data.valid) {
+      return { ok: true, valid: true, status: 200, user: json.data.user };
+    }
+    return {
+      ok: false,
+      valid: false,
+      status: res.status,
+      error: (json && json.error) || "PIN incorrecto."
+    };
+  } catch (e) {
+    return { ok: false, valid: false, status: 0, error: "Error de red al verificar el PIN." };
+  }
+}
+
+async function registerBiometricTokenWithServer(userId, credentialId) {
+  const authTok = getStoredAuthToken();
+  if (!GAS_API_URL || !authTok || !credentialId) return { ok: false };
+  try {
+    const res = await renacerApiFetch(
+      GAS_API_URL,
+      {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "register_biometric",
+          authToken: authTok,
+          userId: String(userId || ""),
+          deviceId: getOrCreateDeviceId(),
+          credentialId: String(credentialId || "")
+        })
+      },
+      15000
+    );
+    if (!res || !res.ok) return { ok: false };
+    const json = await res.json();
+    if (json && json.success && json.data && json.data.biometricToken) {
+      return { ok: true, biometricToken: String(json.data.biometricToken) };
+    }
+  } catch (e) {}
+  return { ok: false };
+}
 
 function detectFriendlyDevicePrefix() {
   try {
@@ -216,6 +557,8 @@ let pendingLoginClaimToken = "";
 
 async function claimCloudUserSession(user, explicitToken = "") {
   if (!user || !user.id_usuario || !GAS_API_URL) return false;
+  const authTok = getStoredAuthToken();
+  if (!authTok) return false;
   const token = explicitToken || getActiveSessionTokenForUser(user.id_usuario) || buildFreshSessionToken(user.id_usuario);
   if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
 
@@ -223,6 +566,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
   const devMeta = getCachedClientDeviceMetadata();
   const payload = {
     action: "claim_user_session",
+    authToken: authTok,
     userId: user.id_usuario,
     sessionToken: token,
     deviceId: deviceId,
@@ -245,10 +589,8 @@ async function claimCloudUserSession(user, explicitToken = "") {
   };
 
   const runner = (async () => {
-    // Intento 1: POST estándar (timeout ágil 7s para caer rápido al fallback GET en redes móviles / Opera);
-    // Intento 2 y 3: GET fallback (inmune a bloqueadores/VPN o redirecciones 302 en móviles)
     const tryPost = async () => {
-      const res = await fetchWithTimeout(
+      const res = await renacerApiFetch(
         GAS_API_URL,
         {
           method: "POST",
@@ -274,7 +616,7 @@ async function claimCloudUserSession(user, explicitToken = "") {
         `&userName=${encodeURIComponent(String(payload.userName || ""))}` +
         `&userRol=${encodeURIComponent(String(payload.userRol || ""))}` +
         `&t=${Date.now()}`;
-      const res = await fetchWithTimeout(GAS_API_URL + qs, {}, 12000);
+      const res = await renacerApiFetch(GAS_API_URL + qs, {}, 12000);
       if (!res || !res.ok) return false;
       const json = await res.json();
       return Boolean(json && json.success && json.data && json.data.claimed);
@@ -310,15 +652,17 @@ async function claimCloudUserSession(user, explicitToken = "") {
   }
 }
 
-function releaseCloudUserSession(userId, token) {
-  if (!userId || !token || !GAS_API_URL) return;
+function releaseCloudUserSession(userId, token, explicitAuthToken = "") {
+  const authTok = String(explicitAuthToken || getStoredAuthToken() || "").trim();
+  if (!userId || !token || !GAS_API_URL || !authTok) return;
   try {
     fetch(GAS_API_URL, {
       method: "POST",
       keepalive: true,
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      headers: { "Content-Type": "text/plain;charset=utf-8", "X-Auth-Token": authTok },
       body: JSON.stringify({
         action: "release_user_session",
+        authToken: authTok,
         userId: userId,
         sessionToken: token
       })
@@ -346,6 +690,7 @@ function handleSessionKicked(info = {}) {
     const hasNewerLocalToken = Boolean(info && info.kickedToken && latestStoredTok && latestStoredTok !== String(info.kickedToken));
     if (!hasNewerLocalToken) {
       setActiveSessionTokenForUser(prevUser.id_usuario, "");
+      clearStoredAuthToken();
       try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
     }
     currentUser = null;
@@ -395,12 +740,15 @@ function handleSessionKicked(info = {}) {
 
 async function kickRemoteUserSessionOnServer(targetUser, triggeredByName, kickStamp) {
   if (!targetUser || !targetUser.id_usuario || !GAS_API_URL) return false;
+  const authTok = getStoredAuthToken();
+  if (!authTok) return false;
   const uid = String(targetUser.id_usuario).trim();
   const stamp = Number(kickStamp) || Date.now();
   const kickToken = `REMOTE-KICK-${stamp}-${uid}`;
   const kickDevice = `Cierre remoto por ${String(triggeredByName || "Gerencia").trim()}`.slice(0, 78);
   const payload = {
     action: "claim_user_session",
+    authToken: authTok,
     userId: uid,
     sessionToken: kickToken,
     deviceId: kickDevice,
@@ -409,7 +757,7 @@ async function kickRemoteUserSessionOnServer(targetUser, triggeredByName, kickSt
     userRol: String(targetUser.rol || "").slice(0, 38)
   };
   try {
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
@@ -433,7 +781,7 @@ async function kickRemoteUserSessionOnServer(targetUser, triggeredByName, kickSt
       `&userName=${encodeURIComponent(payload.userName)}` +
       `&userRol=${encodeURIComponent(payload.userRol)}` +
       `&t=${Date.now()}`;
-    const res = await fetchWithTimeout(GAS_API_URL + qs, {}, 12000);
+    const res = await renacerApiFetch(GAS_API_URL + qs, {}, 12000);
     if (res && res.ok) {
       const json = await res.json();
       return Boolean(json && json.success && json.data && json.data.claimed);
@@ -561,7 +909,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.24.v56.0";
+const CURRENT_APP_VERSION = "2026.12.25.v56.1";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -1711,13 +2059,15 @@ async function triggerRemoteUpdateForAll() {
     try {
       const uid = String(currentUser.id_usuario || "");
       const tok = getActiveSessionTokenForUser(uid);
-      const bRes = await fetchWithTimeout(
+      const authTok = getStoredAuthToken();
+      const bRes = await renacerApiFetch(
         GAS_API_URL,
         {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify({
             action: "broadcast_app_update",
+            authToken: authTok,
             sessionUserId: uid,
             sessionToken: tok,
             targetVersion: CURRENT_APP_VERSION,
@@ -2095,7 +2445,8 @@ function getInitialDatabase() {
         rol: "admin",
         rol_label: "Administrador del Sistema",
         especialidad: "Dirección General, Control Total y Auditoría del Taller",
-        pin: "240804",
+        pin: "",
+        has_pin: true,
         telefono: "0414-0000000",
         salario_fijo_semanal: 100,
         huella_registrada: false,
@@ -2108,7 +2459,8 @@ function getInitialDatabase() {
         rol: "jefe_taller",
         rol_label: "Jefe de Taller / Gerencia",
         especialidad: "Dirección de Taller, Control de Calidad, Finanzas y Comisiones",
-        pin: "123456",
+        pin: "",
+        has_pin: true,
         telefono: "0414-6001122",
         salario_fijo_semanal: 100,
         en_nomina_gerencia: true,
@@ -2123,7 +2475,8 @@ function getInitialDatabase() {
         rol: "jefe_taller",
         rol_label: "Jefe de Taller / Gerencia",
         especialidad: "Diagnóstico Maestro, Asignación, Supervisión y Cobranzas",
-        pin: "111111",
+        pin: "",
+        has_pin: true,
         telefono: "0414-6003344",
         salario_fijo_semanal: 100,
         en_nomina_gerencia: true,
@@ -2138,7 +2491,8 @@ function getInitialDatabase() {
         rol: "recepcion",
         rol_label: "Recepción e Ingreso",
         especialidad: "Atención al Cliente, Fotos de Ingreso y Presupuestos",
-        pin: "222222",
+        pin: "",
+        has_pin: true,
         telefono: "0412-0001122",
         activo: true,
         modalidad_horario: "9:00 AM - 6:00 PM (1h almuerzo)"
@@ -2149,7 +2503,8 @@ function getInitialDatabase() {
         rol: "jefe_taller",
         rol_label: "Gerencia",
         especialidad: "Gerencia, Administración, Repuestos y Control General",
-        pin: "333333",
+        pin: "",
+        has_pin: true,
         telefono: "0414-6005566",
         salario_fijo_semanal: 0,
         en_nomina_gerencia: true,
@@ -2163,7 +2518,8 @@ function getInitialDatabase() {
         rol: "tecnico",
         rol_label: "Trabajador de Taller",
         especialidad: "Servicio de Cámara, Cepillada y Armado",
-        pin: "444444",
+        pin: "",
+        has_pin: true,
         telefono: "0412-5551122",
         activo: true,
         modalidad_horario: "Jornada Completa"
@@ -2174,7 +2530,8 @@ function getInitialDatabase() {
         rol: "tecnico",
         rol_label: "Trabajador de Taller",
         especialidad: "Lavado Químico y Descarbonizado",
-        pin: "555555",
+        pin: "",
+        has_pin: true,
         telefono: "0414-5552233",
         activo: true,
         modalidad_horario: "Jornada Completa"
@@ -2185,7 +2542,8 @@ function getInitialDatabase() {
         rol: "tecnico",
         rol_label: "Trabajador de Taller",
         especialidad: "Calibración, Asientos y Válvulas",
-        pin: "666666",
+        pin: "",
+        has_pin: true,
         telefono: "0424-5553344",
         activo: true,
         modalidad_horario: "Jornada Completa"
@@ -2362,7 +2720,8 @@ function normalizeDatabaseSchema(d) {
       rol: "admin",
       rol_label: "Administrador del Sistema",
       especialidad: "Dirección General, Control Total y Auditoría del Taller",
-      pin: "240804",
+      pin: "",
+      has_pin: true,
       telefono: "0414-0000000",
       salario_fijo_semanal: 100,
       huella_registrada: false,
@@ -2375,7 +2734,8 @@ function normalizeDatabaseSchema(d) {
       rol: "jefe_taller",
       rol_label: "Jefe de Taller / Gerencia",
       especialidad: "Dirección de Taller, Control de Calidad, Finanzas y Comisiones",
-      pin: "123456",
+      pin: "",
+      has_pin: true,
       telefono: "0414-6001122",
       salario_fijo_semanal: 100,
       en_nomina_gerencia: true,
@@ -2390,7 +2750,8 @@ function normalizeDatabaseSchema(d) {
       rol: "jefe_taller",
       rol_label: "Jefe de Taller / Gerencia",
       especialidad: "Diagnóstico Maestro, Asignación, Supervisión y Cobranzas",
-      pin: "111111",
+      pin: "",
+      has_pin: true,
       telefono: "0414-6003344",
       salario_fijo_semanal: 100,
       en_nomina_gerencia: true,
@@ -2405,7 +2766,8 @@ function normalizeDatabaseSchema(d) {
       rol: "recepcion",
       rol_label: "Recepción e Ingreso",
       especialidad: "Atención al Cliente, Fotos de Ingreso y Presupuestos",
-      pin: "222222",
+      pin: "",
+      has_pin: true,
       telefono: "0412-0001122",
       activo: true,
       modalidad_horario: "9:00 AM - 6:00 PM (1h almuerzo)"
@@ -2416,7 +2778,8 @@ function normalizeDatabaseSchema(d) {
       rol: "jefe_taller",
       rol_label: "Gerencia",
       especialidad: "Gerencia, Administración, Repuestos y Control General",
-      pin: "333333",
+      pin: "",
+      has_pin: true,
       telefono: "0414-6005566",
       salario_fijo_semanal: 0,
       en_nomina_gerencia: true,
@@ -2430,7 +2793,8 @@ function normalizeDatabaseSchema(d) {
       rol: "tecnico",
       rol_label: "Trabajador de Taller",
       especialidad: "Servicio de Cámara, Cepillada y Armado",
-      pin: "444444",
+      pin: "",
+      has_pin: true,
       telefono: "0412-5551122",
       activo: true,
       modalidad_horario: "Jornada Completa"
@@ -2441,7 +2805,8 @@ function normalizeDatabaseSchema(d) {
       rol: "tecnico",
       rol_label: "Trabajador de Taller",
       especialidad: "Lavado Químico y Descarbonizado",
-      pin: "555555",
+      pin: "",
+      has_pin: true,
       telefono: "0414-5552233",
       activo: true,
       modalidad_horario: "Jornada Completa"
@@ -2452,7 +2817,8 @@ function normalizeDatabaseSchema(d) {
       rol: "tecnico",
       rol_label: "Trabajador de Taller",
       especialidad: "Calibración, Asientos y Válvulas",
-      pin: "666666",
+      pin: "",
+      has_pin: true,
       telefono: "0424-5553344",
       activo: true,
       modalidad_horario: "Jornada Completa"
@@ -2493,7 +2859,9 @@ function normalizeDatabaseSchema(d) {
           telefono: String(u.telefono || ""),
           direccion: String(u.direccion || ""),
           fecha_cumpleanos: cleanDateISO(u.fecha_cumpleanos || "", false),
-          pin: String(u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== "" ? u.pin : (isExt ? "0000" : "123456")).trim(),
+          pin: "",
+          _pendingNewPin: String(u._pendingNewPin || "").trim(),
+          has_pin: Boolean(u.has_pin || String(u._pendingNewPin || "").trim() || !isExt),
           activo: u.activo !== false && String(u.activo).toLowerCase() !== "false",
           modalidad_horario: u.modalidad_horario || (isExt ? "Tercerizado" : "Jornada Completa")
         };
@@ -3287,7 +3655,7 @@ function prepareSheetsPayload(sourceDb) {
     nombre: u.nombre || "",
     rol: u.rol || "tecnico",
     especialidad: u.especialidad || "",
-    pin: String(u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== "" ? u.pin : "123456"),
+    pin: String(u._pendingNewPin || "").trim(),
     telefono: u.telefono || "",
     activo: u.activo !== false,
     modalidad_horario: u.modalidad_horario || "Jornada Completa",
@@ -3541,9 +3909,7 @@ function hydrateDatabaseFromSheets(cloudData) {
           uid.startsWith("EXT-")
         );
         const rol = String(u.rol || (isExt ? "outsourcing" : "tecnico")).trim();
-        const rawPin = u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== ""
-          ? String(u.pin).trim()
-          : (isExt ? "0000" : "123456");
+        const hasPinFlag = Boolean(u.has_pin || (u.pin !== undefined && u.pin !== null && String(u.pin).trim() !== "") || !isExt);
         return {
           id_usuario: uid || ("USR-" + Math.random().toString(36).slice(2, 7)),
           nombre: String(u.nombre || "").trim(),
@@ -3552,7 +3918,9 @@ function hydrateDatabaseFromSheets(cloudData) {
           tipo: extra.tipo || (isExt ? "taller_externo" : "personal_interno"),
           es_externo: isExt,
           especialidad: String(u.especialidad || (isExt ? "Mecanizado y Rectificación Externa" : "")),
-          pin: rawPin,
+          pin: "",
+          _pendingNewPin: "",
+          has_pin: hasPinFlag,
           telefono: String(u.telefono || ""),
           cedula: String((hasNativeCol(u, "cedula") ? u.cedula : "") || extra.cedula || ""),
           direccion: String((hasNativeCol(u, "direccion") ? u.direccion : "") || extra.direccion || ""),
@@ -4487,9 +4855,12 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
   const effectiveTimeout = Math.max(18000, Number(timeoutMs) || 26000);
 
   const sendAttempt = async (payloadDataUrl, attemptTimeoutMs) => {
+    const authTok = getStoredAuthToken();
+    if (!authTok) return null;
     const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
     const bodyObj = {
       action: "upload_photo",
+      authToken: authTok,
       base64: payloadDataUrl,
       fileName
     };
@@ -4498,7 +4869,7 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
     if (meta.clienteNombre) bodyObj.clienteNombre = meta.clienteNombre;
     if (meta.category) bodyObj.category = meta.category;
 
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
@@ -4768,24 +5139,28 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
   }
 
   const sendVideoAttempt = async (attemptTimeoutMs) => {
+    const authTok = getStoredAuthToken();
+    if (!authTok) return null;
     const fileName = `video_${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
     let res;
     if (isCloudflareBackend) {
-      // Subida binaria directa (CERO base64, consumo mínimo de RAM en Android)
+      // Subida binaria directa (CERO base64, consumo mínimo de RAM en Android) + token firmado HMAC
       const fd = new FormData();
       fd.append("file", file, fileName);
       fd.append("fileName", fileName);
       fd.append("mimeType", mime);
       fd.append("mediaType", "video");
+      fd.append("authToken", authTok);
       if (meta.orderFolder) fd.append("orderFolder", meta.orderFolder);
       if (meta.codigoTroquel || meta.troquel) fd.append("codigoTroquel", meta.codigoTroquel || meta.troquel);
       if (meta.clienteNombre || meta.cliente) fd.append("clienteNombre", meta.clienteNombre || meta.cliente);
       if (meta.category) fd.append("category", meta.category);
       const baseOrigin = String(GAS_API_URL).replace(/\/+$/, "");
-      res = await fetchWithTimeout(`${baseOrigin}/api/upload`, { method: "POST", body: fd }, attemptTimeoutMs);
+      res = await renacerApiFetch(`${baseOrigin}/api/upload`, { method: "POST", body: fd }, attemptTimeoutMs);
     } else {
       const bodyObj = {
         action: "upload_photo",
+        authToken: authTok,
         base64: dataUrl,
         fileName,
         mimeType: mime,
@@ -4795,7 +5170,7 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
       if (meta.codigoTroquel || meta.troquel) bodyObj.codigoTroquel = meta.codigoTroquel || meta.troquel;
       if (meta.clienteNombre || meta.cliente) bodyObj.clienteNombre = meta.clienteNombre || meta.cliente;
       if (meta.category) bodyObj.category = meta.category;
-      res = await fetchWithTimeout(
+      res = await renacerApiFetch(
         GAS_API_URL,
         {
           method: "POST",
@@ -4918,10 +5293,10 @@ function formatDriveStorageBarHtml(info) {
 }
 
 async function fetchDriveFoldersInfo(timeoutMs = 12000) {
-  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) return cachedDriveFolderInfo;
+  if (!GAS_API_URL || !getStoredAuthToken() || (typeof navigator !== "undefined" && navigator.onLine === false)) return cachedDriveFolderInfo;
   try {
     const sep = GAS_API_URL.includes("?") ? "&" : "?";
-    const res = await fetchWithTimeout(`${GAS_API_URL}${sep}action=get_drive_info&t=${Date.now()}`, { method: "GET" }, timeoutMs);
+    const res = await renacerApiFetch(`${GAS_API_URL}${sep}action=get_drive_info&t=${Date.now()}`, { method: "GET" }, timeoutMs);
     const json = await res.json();
     if (json && json.success && json.data) {
       saveCachedDriveFolderInfo(json.data);
@@ -4932,7 +5307,7 @@ async function fetchDriveFoldersInfo(timeoutMs = 12000) {
 }
 
 async function runOrganizeDrivePhotosByOrder(interactive = true) {
-  if (!GAS_API_URL || photoMigrationInProgress) return false;
+  if (!GAS_API_URL || !getStoredAuthToken() || photoMigrationInProgress) return false;
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     if (interactive) showToast("Sin conexión a internet para organizar fotos en Nube Cloudflare.", "error");
     return false;
@@ -4947,12 +5322,12 @@ async function runOrganizeDrivePhotosByOrder(interactive = true) {
       showToast("Organizando y respaldando fotos por pedido en Nube Cloudflare...", "info");
     }
     for (let round = 0; round < 15; round++) {
-      const res = await fetchWithTimeout(
+      const res = await renacerApiFetch(
         GAS_API_URL,
         {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({ action: "organize_photos_by_order", limit: 8, moveLimit: 25 })
+          body: JSON.stringify({ action: "organize_photos_by_order", authToken: getStoredAuthToken(), limit: 8, moveLimit: 25 })
         },
         35000
       );
@@ -6001,6 +6376,10 @@ function saveLocalSafetyBackup(reason = "Respaldo automático local") {
 
 async function _executeSingleCloudPush(silent = true, opts = {}) {
   if (!GAS_API_URL) return false;
+  if (!getStoredAuthToken()) {
+    updateCloudSyncBadge("pending");
+    return false;
+  }
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     cloudPushConsecutiveFailures++;
     lastCloudSyncError = "Sin conexión a internet";
@@ -6028,7 +6407,7 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
       }
       if (!hasSyncedFromCloudOnce) {
         const tryPreSyncPull = async () => {
-          const preRes = await fetchWithTimeout(`${GAS_API_URL}?action=sync_all&t=${Date.now()}`, {}, 18000);
+          const preRes = await renacerApiFetch(`${GAS_API_URL}?action=sync_all&t=${Date.now()}`, {}, 18000);
           const preJson = await preRes.json();
           if (preJson && preJson.success && preJson.data && !preJson.data.busy) {
             const preHydrated = hydrateDatabaseFromSheets(preJson.data);
@@ -6064,9 +6443,16 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
       const pushSnapshotTs = lastLocalMutationTs;
       const fullPayload = prepareSheetsPayload(db);
       const currentHashes = computeAllTabHashes(fullPayload);
+      const isTechActor = Boolean(currentUser && currentUser.rol === "tecnico");
+      const techBlockedTabs = new Set(["usuarios", "finanzas", "vouchers_nomina", "cuentas_por_pagar", "catalogo", "catalogo_destajo"]);
+      const isNonMgmtActor = Boolean(currentUser && !["admin", "jefe_taller", "gerencia"].includes(String(currentUser.rol || "").toLowerCase()));
+      const nonMgmtBlockedTabs = new Set(["usuarios", "vouchers_nomina"]);
+      const isTabAllowedForCurrentRole = (k) => {
+        if (isTechActor && techBlockedTabs.has(k)) return false;
+        if (isNonMgmtActor && nonMgmtBlockedTabs.has(k)) return false;
+        return true;
+      };
 
-      // TURBO DELTA SYNC v44: enviar ÚNICAMENTE las pestañas cuyo contenido realmente cambió
-      // (de ~935 KB y 14 hojas a ~3-10 KB y 1-2 hojas -> ~10x más rápido y sin bloqueos)
       const canSendPartial =
         cloudTurboSyncSupported &&
         hasSyncedFromCloudOnce &&
@@ -6074,20 +6460,20 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         !opts.forceFull &&
         Object.keys(lastSyncedTabHashes).length >= 10;
 
-      let payloadToSend = fullPayload;
+      let payloadToSend = {};
       let isPartial = false;
       let changedTabs = [];
 
       if (canSendPartial) {
         const deltaPayload = {};
         Object.keys(fullPayload).forEach((tabKey) => {
+          if (!isTabAllowedForCurrentRole(tabKey)) return;
           if (currentHashes[tabKey] !== lastSyncedTabHashes[tabKey]) {
             deltaPayload[tabKey] = fullPayload[tabKey];
             changedTabs.push(tabKey);
           }
         });
         if (changedTabs.length === 0 && !opts.forceBackup) {
-          // Nada cambió realmente respecto al último estado confirmado en la nube
           lastOk = true;
           lastCloudPushDoneTs = Date.now();
           lastCloudPushDurationMs = Math.max(1, Date.now() - pushStartTs);
@@ -6099,6 +6485,12 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         }
         payloadToSend = deltaPayload;
         isPartial = true;
+      } else {
+        Object.keys(fullPayload).forEach((tabKey) => {
+          if (isTabAllowedForCurrentRole(tabKey)) {
+            payloadToSend[tabKey] = fullPayload[tabKey];
+          }
+        });
       }
 
       if (sessionClaimInFlight && sessionClaimPromise) {
@@ -6106,12 +6498,18 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
       }
       const activeUid = currentUser ? currentUser.id_usuario : "";
       const activeTok = activeUid ? getActiveSessionTokenForUser(activeUid) : "";
+      const authTok = getStoredAuthToken();
+      if (!authTok) {
+        lastOk = false;
+        break;
+      }
       if (activeUid && activeTok && pendingLoginClaimUserId === activeUid && pendingLoginClaimToken === activeTok) {
         try { await claimCloudUserSession(currentUser, activeTok); } catch (e) {}
       }
       const isPushTokenUnclaimed = Boolean(activeUid && activeTok && pendingLoginClaimUserId === activeUid && pendingLoginClaimToken === activeTok);
       const requestBody = {
         action: "push_state",
+        authToken: authTok,
         payload: payloadToSend,
         partial: isPartial,
         changedTabs: isPartial ? changedTabs : undefined,
@@ -6132,7 +6530,7 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
       const serializedBody = JSON.stringify(requestBody);
       lastCloudPayloadKb = Math.max(1, Math.round(serializedBody.length / 1024));
 
-      const res = await fetchWithTimeout(
+      const res = await renacerApiFetch(
         GAS_API_URL,
         {
           method: "POST",
@@ -6259,6 +6657,23 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         } else {
           lastSyncedTabHashes = { ...currentHashes };
         }
+        // Limpiar cualquier _pendingNewPin temporal una vez que el servidor ya lo hasheó con PBKDF2 en D1
+        let clearedPendingPin = false;
+        if (Array.isArray(db.usuarios)) {
+          db.usuarios.forEach((u) => {
+            if (u && u._pendingNewPin) {
+              u._pendingNewPin = "";
+              u.pin = "";
+              u.has_pin = true;
+              clearedPendingPin = true;
+            }
+          });
+        }
+        if (clearedPendingPin) {
+          saveLocalOnly();
+          const refreshedHashes = computeAllTabHashes(prepareSheetsPayload(db));
+          lastSyncedTabHashes.usuarios = refreshedHashes.usuarios;
+        }
         captureSyncedRecordDigests(db);
         if (Number(data.photosMigrated || 0) > 0) {
           // El servidor movió fotos a Drive: permitir que la próxima lectura silenciosa refresque los enlaces ligeros
@@ -6343,18 +6758,25 @@ async function flushCloudPush(silent = false, opts = {}) {
 }
 
 function sendKeepaliveCloudPushOnExit() {
-  if (!GAS_API_URL || (!hasUnsyncedLocalChanges && !cloudPushPending && !cloudPushDebounceTimer)) return;
+  const authTok = getStoredAuthToken();
+  if (!GAS_API_URL || !authTok || (!hasUnsyncedLocalChanges && !cloudPushPending && !cloudPushDebounceTimer)) return;
   // BLINDAJE v46: Jamás enviar un snapshot completo ciego en keepalive si el equipo no ha sincronizado primero.
   if (!hasSyncedFromCloudOnce || !lastKnownCloudRevision) return;
   try {
     const fullPayload = prepareSheetsPayload(db);
     const currentHashes = computeAllTabHashes(fullPayload);
+    const isTechActor = Boolean(currentUser && currentUser.rol === "tecnico");
+    const techBlockedTabs = new Set(["usuarios", "finanzas", "vouchers_nomina", "cuentas_por_pagar", "catalogo", "catalogo_destajo"]);
+    const isNonMgmtActor = Boolean(currentUser && !["admin", "jefe_taller", "gerencia"].includes(String(currentUser.rol || "").toLowerCase()));
+    const nonMgmtBlockedTabs = new Set(["usuarios", "vouchers_nomina"]);
     const canDelta = cloudTurboSyncSupported && Object.keys(lastSyncedTabHashes).length >= 10;
-    let payloadToSend = fullPayload;
+    let payloadToSend = {};
     let changedTabs = [];
     if (canDelta) {
       const deltaPayload = {};
       Object.keys(fullPayload).forEach((k) => {
+        if (isTechActor && techBlockedTabs.has(k)) return;
+        if (isNonMgmtActor && nonMgmtBlockedTabs.has(k)) return;
         if (currentHashes[k] !== lastSyncedTabHashes[k]) {
           deltaPayload[k] = fullPayload[k];
           changedTabs.push(k);
@@ -6362,9 +6784,16 @@ function sendKeepaliveCloudPushOnExit() {
       });
       if (changedTabs.length === 0) return;
       payloadToSend = deltaPayload;
+    } else {
+      Object.keys(fullPayload).forEach((k) => {
+        if (isTechActor && techBlockedTabs.has(k)) return;
+        if (isNonMgmtActor && nonMgmtBlockedTabs.has(k)) return;
+        payloadToSend[k] = fullPayload[k];
+      });
     }
     const bodyStr = JSON.stringify({
       action: "push_state",
+      authToken: authTok,
       payload: payloadToSend,
       partial: canDelta,
       changedTabs: canDelta ? changedTabs : undefined,
@@ -6381,7 +6810,7 @@ function sendKeepaliveCloudPushOnExit() {
     if (bodyStr.length < 58000) {
       fetch(GAS_API_URL, {
         method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        headers: { "Content-Type": "text/plain;charset=utf-8", "X-Auth-Token": authTok },
         body: bodyStr,
         keepalive: true
       }).catch(() => {});
@@ -6410,6 +6839,12 @@ function isAnyModalOpen() {
 
 async function syncFromGoogleSheets(silent = false, opts = {}) {
   if (!GAS_API_URL) return false;
+  if (!getStoredAuthToken()) {
+    if (!currentUser) {
+      await loadPublicLoginProfiles();
+    }
+    return false;
+  }
   const forceFull = Boolean(opts && opts.forceFull);
   const skipCooldown = Boolean(opts && opts.skipCooldown);
 
@@ -6485,7 +6920,7 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
       ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${sessQs}${clientMetaQs}&t=${Date.now()}`
       : `${GAS_API_URL}?action=sync_all${sessQs}${clientMetaQs}&t=${Date.now()}`;
 
-    const res = await fetchWithTimeout(syncUrl, {}, 28000);
+    const res = await renacerApiFetch(syncUrl, {}, 28000);
     const json = await res.json();
     if (json && json.busy) {
       if (!silent) showToast("Otro equipo está guardando en este instante; reintenta en un segundo.", "info");
@@ -6608,6 +7043,23 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
         }
         lastSyncedTabHashes = computeAllTabHashes(prepareSheetsPayload(db));
         saveLocalOnly();
+        // Limpiar cualquier _pendingNewPin temporal una vez que el servidor ya lo hasheó con PBKDF2 en D1
+        let clearedPendingPin = false;
+        if (Array.isArray(db.usuarios)) {
+          db.usuarios.forEach((u) => {
+            if (u && u._pendingNewPin) {
+              u._pendingNewPin = "";
+              u.pin = "";
+              u.has_pin = true;
+              clearedPendingPin = true;
+            }
+          });
+        }
+        if (clearedPendingPin) {
+          saveLocalOnly();
+          const refreshedHashes = computeAllTabHashes(prepareSheetsPayload(db));
+          lastSyncedTabHashes.usuarios = refreshedHashes.usuarios;
+        }
         captureSyncedRecordDigests(db);
         saveCatalogsSafetyVault(db);
         populateLoginSelect();
@@ -6678,11 +7130,12 @@ async function createCloudBackupNow() {
   // Primero asegurar que el estado actual esté guardado en Sheets
   await flushCloudPush(true, { forceBackup: true, reason: "Respaldo manual desde panel" });
   try {
-    const res = await fetch(GAS_API_URL, {
+    const res = await renacerApiFetch(GAS_API_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
         action: "create_backup",
+        authToken: getStoredAuthToken(),
         reason: "Respaldo manual solicitado",
         actor: currentUser ? currentUser.nombre : "Administrador"
       })
@@ -6753,7 +7206,7 @@ async function openCloudBackupsModal() {
   });
 
   try {
-    const res = await fetch(`${GAS_API_URL}?action=list_backups&t=${Date.now()}`);
+    const res = await renacerApiFetch(`${GAS_API_URL}?action=list_backups&t=${Date.now()}`, {}, 20000);
     const json = await res.json();
     const container = document.getElementById("cloud-backups-container");
     if (!container) return;
@@ -6834,15 +7287,16 @@ async function restoreCloudBackupById(backupId) {
 
   showToast("Restaurando respaldo desde la nube...", "info");
   try {
-    const res = await fetch(GAS_API_URL, {
+    const res = await renacerApiFetch(GAS_API_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
         action: "restore_backup",
+        authToken: getStoredAuthToken(),
         backupId,
         actor: currentUser ? currentUser.nombre : "Administrador"
       })
-    });
+    }, 32000);
     const json = await res.json();
     if (json && json.success && json.data && json.data.serverState) {
       db = hydrateDatabaseFromSheets(json.data.serverState);
@@ -6884,12 +7338,12 @@ async function openSelectiveRescueBackupModal(backupId) {
   });
 
   try {
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "get_backup_diff", backupId })
+        body: JSON.stringify({ action: "get_backup_diff", authToken: getStoredAuthToken(), backupId })
       },
       28000
     );
@@ -7036,13 +7490,14 @@ async function confirmSelectiveBackupRescue(backupId) {
 
   showToast("Rescatando registros faltantes sin sobrescribir la base actual...", "info");
   try {
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "rescue_missing_from_backup",
+          authToken: getStoredAuthToken(),
           backupId,
           orderIds,
           clienteIds,
@@ -7650,7 +8105,14 @@ function loadDatabase() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.ordenes)) return normalizeDatabaseSchema(parsed);
+      if (parsed && Array.isArray(parsed.ordenes)) {
+        const hadPlainPins = Array.isArray(parsed.usuarios) && parsed.usuarios.some((u) => u && String(u.pin || "").trim() !== "");
+        const normalized = normalizeDatabaseSchema(parsed);
+        if (hadPlainPins) {
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized)); } catch (e0) {}
+        }
+        return normalized;
+      }
     }
   } catch (e) {
     console.warn("Error leyendo almacenamiento local, cargando base inicial:", e);
@@ -7776,11 +8238,12 @@ function normalizeLoginString(str) {
 }
 
 function populateLoginSelect() {
+  const candidates = getLoginProfileCandidates();
   const dl = document.getElementById("login-users-datalist");
-  if (dl && Array.isArray(db.usuarios)) {
-    dl.innerHTML = db.usuarios
-      .filter((u) => u.activo !== false && !isExternalUser(u))
-      .map((u) => `<option value="${u.nombre}">`)
+  if (dl && Array.isArray(candidates)) {
+    dl.innerHTML = candidates
+      .filter((u) => u && u.activo !== false && !isExternalUser(u))
+      .map((u) => `<option value="${escapeHtml(u.nombre)}">`)
       .join("");
   }
 
@@ -7796,7 +8259,7 @@ function populateLoginSelect() {
   const resumeBanner = document.getElementById("login-resume-banner");
   const resumeName = document.getElementById("login-resume-name");
   if (savedUserId && resumeBanner && resumeName) {
-    const u = db.usuarios.find((x) => x.id_usuario === savedUserId && !isExternalUser(x));
+    const u = candidates.find((x) => x.id_usuario === savedUserId && !isExternalUser(x));
     if (u) {
       resumeName.textContent = u.nombre;
       resumeBanner.classList.remove("hidden");
@@ -7827,7 +8290,7 @@ function toggleLoginPinVisibility() {
 function resumePreviousSession() {
   const savedUserId = localStorage.getItem(SESSION_KEY);
   if (!savedUserId) return;
-  const user = db.usuarios.find((u) => u.id_usuario === savedUserId);
+  const user = getLoginProfileCandidates().find((u) => u.id_usuario === savedUserId);
   if (user) {
     const inp = document.getElementById("login-username-input");
     if (inp) inp.value = user.nombre;
@@ -7839,35 +8302,32 @@ function resumePreviousSession() {
   }
 }
 
-function quickLoginAs(userId) {
-  const user = db.usuarios.find((u) => u.id_usuario === userId);
+function quickLoginAs(userId, serverAuthResult = null) {
+  const user = (serverAuthResult && serverAuthResult.user) || db.usuarios.find((u) => u.id_usuario === userId);
   if (!user) {
     showToast("Usuario no encontrado en base de datos.", "error");
-    return;
+    return false;
   }
   if (isExternalUser(user)) {
     showToast("Los Talleres Externos / Outsourcing no usan perfil operativo de sesión; sus montos se liquidan directo desde Gerencia.", "warning");
     return false;
   }
-  // Subir cualquier cambio pendiente del perfil saliente antes de cambiar de rol
-  if (hasUnsyncedLocalChanges || cloudPushDebounceTimer) {
-    flushCloudPush(true, {
-      actor: currentUser ? currentUser.nombre : "Sistema",
-      actorRole: currentUser ? currentUser.rol : null
-    });
+  if (!serverAuthResult || !serverAuthResult.ok) {
+    attemptSwitchUserWithPin(user.id_usuario);
+    return false;
   }
-  loginSuccess(user);
+  loginSuccess(user, { alreadyClaimedOnServer: true, usedPinLogin: true, sessionToken: serverAuthResult.sessionToken });
   return false;
 }
 window.quickLoginAs = quickLoginAs;
 
 function quickSelectUser(nombre, userId) {
-  const user = db.usuarios.find((u) => u.id_usuario === userId || normalizeLoginString(u.nombre) === normalizeLoginString(nombre));
+  const candidates = getLoginProfileCandidates();
+  const user = candidates.find((u) => u.id_usuario === userId || normalizeLoginString(u.nombre) === normalizeLoginString(nombre));
   const uInput = document.getElementById("login-username-input");
   const pInput = document.getElementById("login-pin-input");
   if (uInput && user) uInput.value = user.nombre;
 
-  // Si ya tiene su PIN escrito en la casilla, verificar e iniciar sesión directamente
   if (pInput && pInput.value.trim()) {
     handleManualLogin();
     return;
@@ -7878,10 +8338,10 @@ function quickSelectUser(nombre, userId) {
     return;
   }
 
-  // Solicitar el PIN asignado de forma obligatoria y estricta (sin atajos ni contraseñas maestras)
+  // Solicitar PIN y validar SIEMPRE en servidor vía auth_login (PBKDF2 + Rate Limit)
   Swal.fire({
-    title: `<i class="fas fa-lock" style="color:var(--renacer-gold);"></i> Acceso: ${user.nombre}`,
-    html: `<div style="font-size:13px; color:var(--text-muted); margin-bottom:12px;">Rol: <strong>${user.rol_label || user.rol}</strong>.<br>Ingresa el PIN numérico de seguridad registrado para este perfil:</div>`,
+    title: `<i class="fas fa-lock" style="color:var(--renacer-gold);"></i> Acceso: ${escapeHtml(user.nombre)}`,
+    html: `<div style="font-size:13px; color:var(--text-muted); margin-bottom:12px;">Rol: <strong>${escapeHtml(user.rol_label || user.rol)}</strong>.<br>Ingresa el PIN numérico de seguridad registrado para este perfil:</div>`,
     input: "password",
     inputAttributes: {
       inputmode: "numeric",
@@ -7889,28 +8349,29 @@ function quickSelectUser(nombre, userId) {
       placeholder: "PIN de seguridad"
     },
     showCancelButton: true,
+    showLoaderOnConfirm: true,
     confirmButtonText: '<i class="fas fa-sign-in-alt"></i> Entrar',
     cancelButtonText: "Cancelar",
     confirmButtonColor: "#182254",
     background: "#0d1536",
     color: "#f8fafc",
-    preConfirm: (val) => {
+    preConfirm: async (val) => {
       const pinVal = String(val || "").trim();
-      const expected = String(user.pin || "").trim();
       if (!pinVal) {
         Swal.showValidationMessage("Debes ingresar tu PIN numérico.");
         return false;
       }
-      if (pinVal !== expected) {
-        Swal.showValidationMessage("PIN incorrecto. Ingresa la credencial asignada a este usuario.");
+      const authRes = await performServerAuthLogin({ userId: user.id_usuario, username: user.nombre, pin: pinVal });
+      if (!authRes.ok) {
+        Swal.showValidationMessage(authRes.error || "PIN incorrecto.");
         return false;
       }
-      return pinVal;
+      return authRes;
     }
   }).then((res) => {
-    if (res.isConfirmed) {
-      if (pInput) pInput.value = res.value;
-      loginSuccess(user);
+    if (res.isConfirmed && res.value && res.value.ok) {
+      if (pInput) pInput.value = "";
+      loginSuccess(res.value.user, { alreadyClaimedOnServer: true, usedPinLogin: true, sessionToken: res.value.sessionToken });
     } else {
       if (pInput) pInput.focus();
     }
@@ -7939,7 +8400,7 @@ function setLoginInlineFeedback(message, type) {
 }
 
 function findUserForLoginInput(normInput) {
-  const list = (db && Array.isArray(db.usuarios)) ? db.usuarios : [];
+  const list = getLoginProfileCandidates();
   let user = list.find(
     (u) => normalizeLoginString(u.nombre) === normInput || normalizeLoginString(u.id_usuario) === normInput
   );
@@ -7969,6 +8430,7 @@ async function handleManualLogin(e) {
   if (e && e.preventDefault) e.preventDefault();
   const uInp = document.getElementById("login-username-input");
   const pInp = document.getElementById("login-pin-input");
+  const submitBtn = document.getElementById("btn-login-submit");
   const rawInput = (uInp && uInp.value ? uInp.value : "").trim();
   const normInput = normalizeLoginString(rawInput);
   const pinInput = (pInp && pInp.value ? pInp.value : "").trim();
@@ -7983,54 +8445,8 @@ async function handleManualLogin(e) {
     return false;
   }
 
-  // 1. Búsqueda inteligente y flexible de usuario
-  let user = findUserForLoginInput(normInput);
-
-  // v52.3 / v53.1: Si el usuario es nuevo en Google Sheets (ej. Rodolfo Marquez) o su PIN cambió en otro equipo,
-  // sincronizar en vivo antes de rechazar la credencial.
-  const needsCloudRefresh =
-    !user ||
-    (pinInput && String(user.pin || "").trim() !== pinInput && (!hasSyncedFromCloudOnce || !lastCloudPullDoneTs || (Date.now() - lastCloudPullDoneTs > 15000)));
-  if (needsCloudRefresh && typeof syncFromGoogleSheets === "function") {
-    setLoginInlineFeedback("Consultando usuarios actualizados en la nube...", "info");
-    try {
-      await syncFromGoogleSheets(true, { forceFull: true });
-    } catch (syncErr) {}
-    user = findUserForLoginInput(normInput);
-  }
-
-  if (!user) {
-    const msg = `No se encontró el usuario "${rawInput}". Verifica tu nombre o tu conexión a internet e intenta de nuevo.`;
-    setLoginInlineFeedback(msg, "error");
-    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
-      Swal.fire({
-        title: "Usuario No Encontrado",
-        text: msg,
-        icon: "error",
-        confirmButtonColor: "#182254"
-      });
-    }
-    return false;
-  }
-
-  if (isExternalUser(user)) {
-    const msg = `"${user.nombre}" es un proveedor o taller externo sin perfil operativo de inicio de sesión.`;
-    setLoginInlineFeedback(msg, "info");
-    if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
-      Swal.fire({
-        title: "Taller Externo / Outsourcing",
-        text: `${msg} Sus trabajos y repuestos se adjudican directamente a liquidación desde la Matriz de Destajo y Personal/Comisiones.`,
-        icon: "info",
-        confirmButtonColor: "#182254"
-      });
-    }
-    return false;
-  }
-
-  // 2. Validación de Credencial Única (Sin claves de respaldo ni comodines)
-  const expectedPin = String(user.pin || "").trim();
   if (!pinInput) {
-    const msg = `Por favor ingresa tu PIN numérico para el perfil de ${user.nombre}.`;
+    const msg = `Por favor ingresa tu PIN numérico para acceder.`;
     setLoginInlineFeedback(msg, "warning");
     if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
       Swal.fire({
@@ -8044,34 +8460,74 @@ async function handleManualLogin(e) {
     return false;
   }
 
-  // Validación estricta 1 a 1: ÚNICAMENTE la credencial asignada a este usuario es válida
-  if (pinInput !== expectedPin) {
-    const msg = `El PIN ingresado no coincide con el perfil de ${user.nombre}.`;
-    setLoginInlineFeedback(msg, "error");
+  let matched = findUserForLoginInput(normInput);
+  if (!matched) {
+    await loadPublicLoginProfiles();
+    matched = findUserForLoginInput(normInput);
+  }
+
+  if (matched && isExternalUser(matched)) {
+    const msg = `"${matched.nombre}" es un proveedor o taller externo sin perfil operativo de inicio de sesión.`;
+    setLoginInlineFeedback(msg, "info");
     if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
       Swal.fire({
-        title: "Credencial Inválida",
-        text: `${msg} Cada perfil cuenta con una credencial única y confidencial.`,
-        icon: "error",
+        title: "Taller Externo / Outsourcing",
+        text: `${msg} Sus trabajos y repuestos se adjudican directamente a liquidación desde la Matriz de Destajo y Personal/Comisiones.`,
+        icon: "info",
         confirmButtonColor: "#182254"
       });
-    }
-    if (pInp) {
-      pInp.select();
-      pInp.focus();
     }
     return false;
   }
 
-  // Recordar usuario en este navegador
-  const remEl = document.getElementById("login-remember-me");
-  if (remEl && remEl.checked) {
-    try { localStorage.setItem("RENACER_REMEMBERED_USER", user.nombre); } catch (e2) {}
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Verificando en servidor...';
   }
+  setLoginInlineFeedback("Validando credencial de forma segura en el servidor...", "info");
 
-  setLoginInlineFeedback("", "");
-  loginSuccess(user);
-  return false;
+  try {
+    const authRes = await performServerAuthLogin({
+      userId: matched ? matched.id_usuario : "",
+      username: rawInput,
+      pin: pinInput
+    });
+
+    if (!authRes.ok) {
+      const isRateLimited = authRes.status === 429 || authRes.code === "RATE_LIMITED";
+      const msg = authRes.error || "Credencial inválida.";
+      setLoginInlineFeedback(msg, "error");
+      if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
+        Swal.fire({
+          title: isRateLimited ? "Acceso Bloqueado Temporalmente" : "Credencial Inválida",
+          text: msg,
+          icon: isRateLimited ? "warning" : "error",
+          confirmButtonColor: "#182254"
+        });
+      }
+      if (pInp) {
+        pInp.select();
+        pInp.focus();
+      }
+      return false;
+    }
+
+    const user = authRes.user;
+    const remEl = document.getElementById("login-remember-me");
+    if (remEl && remEl.checked) {
+      try { localStorage.setItem("RENACER_REMEMBERED_USER", user.nombre); } catch (e2) {}
+    }
+
+    if (pInp) pInp.value = "";
+    setLoginInlineFeedback("", "");
+    loginSuccess(user, { alreadyClaimedOnServer: true, usedPinLogin: true, sessionToken: authRes.sessionToken });
+    return false;
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = '<i class="fas fa-sign-in-alt"></i> Entrar al Sistema Renacer';
+    }
+  }
 }
 window.handleManualLogin = handleManualLogin;
 (function markLoginBootReady() {
@@ -8079,7 +8535,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v56.0 · Motor listo";
+      st.textContent = "v56.1 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -8136,15 +8592,16 @@ async function handleBiometricLogin() {
   }
 
   const credsMap = getStoredWebAuthnCreds();
+  const candidates = getLoginProfileCandidates();
   const rawInput = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("login-username-input")) || "").trim();
   const rememberedName = localStorage.getItem("RENACER_REMEMBERED_USER") || "";
   let targetUser = null;
 
   if (rawInput) {
-    targetUser = db.usuarios.find((u) => normalizeLoginString(u.nombre) === normalizeLoginString(rawInput));
+    targetUser = candidates.find((u) => normalizeLoginString(u.nombre) === normalizeLoginString(rawInput));
   }
   if (!targetUser && rememberedName) {
-    targetUser = db.usuarios.find((u) => normalizeLoginString(u.nombre) === normalizeLoginString(rememberedName));
+    targetUser = candidates.find((u) => normalizeLoginString(u.nombre) === normalizeLoginString(rememberedName));
   }
   if (targetUser && !credsMap[targetUser.id_usuario]) {
     targetUser = null;
@@ -8152,7 +8609,7 @@ async function handleBiometricLogin() {
   if (!targetUser) {
     const enrolledIds = Object.keys(credsMap);
     for (const uid of enrolledIds) {
-      const found = db.usuarios.find((u) => u.id_usuario === uid && u.activo !== false);
+      const found = candidates.find((u) => u.id_usuario === uid && u.activo !== false);
       if (found) { targetUser = found; break; }
     }
   }
@@ -8168,6 +8625,22 @@ async function handleBiometricLogin() {
   }
 
   const credEntry = credsMap[targetUser.id_usuario];
+  if (!credEntry.biometricToken) {
+    const uInp = document.getElementById("login-username-input");
+    const pInp = document.getElementById("login-pin-input");
+    if (uInp) uInp.value = targetUser.nombre;
+    const msg = "Tu sesión se actualizó por seguridad. Ingresa tu PIN una sola vez para re-vincular tu huella con el servidor.";
+    setLoginInlineFeedback(msg, "warning");
+    Swal.fire({
+      icon: "info",
+      title: "Actualización de Seguridad Biométrica",
+      text: msg,
+      confirmButtonColor: "#182254"
+    });
+    if (pInp) pInp.focus();
+    return;
+  }
+
   try {
     const challenge = new Uint8Array(32);
     window.crypto.getRandomValues(challenge);
@@ -8188,9 +8661,26 @@ async function handleBiometricLogin() {
     });
 
     if (assertion && assertion.id) {
-      localStorage.setItem("RENACER_REMEMBERED_USER", targetUser.nombre);
-      showToast(`Biometría verificada por el dispositivo. Bienvenido, ${targetUser.nombre}.`, "success");
-      loginSuccess(targetUser);
+      setLoginInlineFeedback("Validando biometría con el servidor...", "info");
+      const authRes = await performServerAuthLogin({
+        userId: targetUser.id_usuario,
+        biometricToken: credEntry.biometricToken,
+        credentialId: credEntry.credentialId
+      });
+      if (!authRes.ok) {
+        setLoginInlineFeedback(authRes.error || "No se pudo validar tu huella en el servidor.", "error");
+        Swal.fire({
+          icon: authRes.status === 429 ? "warning" : "error",
+          title: authRes.status === 429 ? "Acceso Bloqueado Temporalmente" : "Biometría no validada",
+          text: authRes.error || "Ingresa con tu PIN y vuelve a vincular tu huella desde Mi Perfil.",
+          confirmButtonColor: "#182254"
+        });
+        return;
+      }
+      localStorage.setItem("RENACER_REMEMBERED_USER", authRes.user.nombre);
+      setLoginInlineFeedback("", "");
+      showToast(`Biometría verificada de forma segura. Bienvenido, ${authRes.user.nombre}.`, "success");
+      loginSuccess(authRes.user, { alreadyClaimedOnServer: true, usedPinLogin: false, sessionToken: authRes.sessionToken });
     }
   } catch (err) {
     if (err && err.name === "NotAllowedError") {
@@ -8363,11 +8853,13 @@ function getUserBitacoraReadMap(userId) {
 }
 
 function syncBitacoraReadToCloudSilently(userId, orderId, timestamp, bulkMap) {
-  if (!GAS_API_URL || !hasSyncedFromCloudOnce || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+  const authTok = getStoredAuthToken();
+  if (!GAS_API_URL || !authTok || !hasSyncedFromCloudOnce || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
   try {
     const devMeta = getCachedClientDeviceMetadata();
     const body = {
       action: "save_bitacora_read",
+      authToken: authTok,
       userId: String(userId || ""),
       deviceId: getOrCreateDeviceId(),
       appVersion: CURRENT_APP_VERSION,
@@ -8377,7 +8869,7 @@ function syncBitacoraReadToCloudSilently(userId, orderId, timestamp, bulkMap) {
       timestamp: timestamp ? Number(timestamp) : undefined,
       map: bulkMap && typeof bulkMap === "object" ? bulkMap : undefined
     };
-    fetchWithTimeout(
+    renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
@@ -8800,7 +9292,7 @@ function openInteractiveProfileModal(userId) {
   const isJefe = u.rol === "jefe_taller" || u.rol === "admin";
 
   openModal({
-    title: `Mi Perfil & Seguridad — ${u.nombre}`,
+    title: `Mi Perfil & Seguridad — ${escapeHtml(u.nombre)}`,
     icon: "fa-user-circle",
     body: `
       <div style="display:flex; flex-direction:column; gap:16px;">
@@ -8810,9 +9302,9 @@ function openInteractiveProfileModal(userId) {
             <i class="fas fa-user" style="font-size:28px; color:var(--renacer-gold);"></i>
           </div>
           <div>
-            <h3 style="font-size:18px; font-weight:900; margin-bottom:2px;">${u.nombre}</h3>
-            <span class="state-badge state-badge--exec">${u.rol_label || u.rol}</span>
-            <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">${u.especialidad || "Personal Renacer"}</div>
+            <h3 style="font-size:18px; font-weight:900; margin-bottom:2px;">${escapeHtml(u.nombre)}</h3>
+            <span class="state-badge state-badge--exec">${escapeHtml(u.rol_label || u.rol)}</span>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">${escapeHtml(u.especialidad || "Personal Renacer")}</div>
           </div>
         </div>
 
@@ -8820,18 +9312,18 @@ function openInteractiveProfileModal(userId) {
         <div class="form-grid-2">
           <div class="form-field">
             <label><i class="fas fa-user"></i> Nombre Completo *</label>
-            <input type="text" id="prof-name" value="${u.nombre}" ${isAdminOrSelf ? "" : "disabled"} />
+            <input type="text" id="prof-name" value="${escapeHtml(u.nombre)}" ${isAdminOrSelf ? "" : "disabled"} />
           </div>
           <div class="form-field">
             <label><i class="fas fa-phone"></i> Teléfono / WhatsApp *</label>
-            <input type="text" id="prof-phone" value="${u.telefono || ""}" />
+            <input type="text" id="prof-phone" value="${escapeHtml(u.telefono || "")}" />
           </div>
           <div class="form-field">
             <label><i class="fas fa-briefcase"></i> Cargo / Especialidad</label>
-            <input type="text" id="prof-spec" value="${u.especialidad || ""}" ${((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "admin" ? "" : "disabled"} />
+            <input type="text" id="prof-spec" value="${escapeHtml(u.especialidad || "")}" ${((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "admin" ? "" : "disabled"} />
           </div>
           <div class="form-field">
-            <label><i class="fas fa-lock"></i> Contraseña / PIN Numérico *</label>
+            <label><i class="fas fa-lock"></i> Cambiar PIN Numérico (opcional)</label>
             ${
               ((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "recepcion"
                 ? `
@@ -8839,7 +9331,8 @@ function openInteractiveProfileModal(userId) {
                 <div style="font-size:11px; color:#94a3b8; margin-top:3px;"><i class="fas fa-shield-alt"></i> La contraseña de recepción es administrada por Gerencia / Admin.</div>
                 `
                 : `
-                <input type="password" id="prof-pin" value="${u.pin || ""}" placeholder="6 dígitos numéricos" />
+                <input type="password" id="prof-pin" value="" inputmode="numeric" autocomplete="new-password" placeholder="Dejar vacío para conservar PIN actual" />
+                <div style="font-size:11px; color:#94a3b8; margin-top:3px;"><i class="fas fa-shield-alt"></i> Tu PIN está cifrado en el servidor. Escribe uno nuevo (mín. 4 dígitos) solo si deseas cambiarlo.</div>
                 `
             }
           </div>
@@ -8935,7 +9428,7 @@ function openInteractiveProfileModal(userId) {
   });
 }
 
-function saveInteractiveProfile(userId) {
+async function saveInteractiveProfile(userId) {
   const u = db.usuarios.find((x) => x.id_usuario === userId);
   if (!u) return;
 
@@ -8949,24 +9442,72 @@ function saveInteractiveProfile(userId) {
     showToast("El nombre no puede estar vacío.", "error");
     return;
   }
-  
-  if (((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) !== "recepcion") {
-    if (!newPin || newPin.length < 4) {
-      showToast("El PIN debe tener al menos 4 caracteres numéricos.", "error");
-      return;
+
+  const isReception = ((_o0) => (_o0 != null ? _o0.rol : undefined))(currentUser) === "recepcion";
+  const wantsPinChange = !isReception && newPin && newPin !== "••••••";
+  if (wantsPinChange && newPin.length < 4) {
+    showToast("El PIN nuevo debe tener al menos 4 caracteres numéricos.", "error");
+    return;
+  }
+
+  // Actualizar en servidor vía update_own_profile (funciona también para técnicos y hashea PIN con PBKDF2 en D1)
+  if (GAS_API_URL && getStoredAuthToken() && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+    try {
+      const res = await renacerApiFetch(
+        GAS_API_URL,
+        {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "update_own_profile",
+            authToken: getStoredAuthToken(),
+            userId: u.id_usuario,
+            nombre: newName,
+            telefono: newPhone,
+            especialidad: newSpec || u.especialidad || "",
+            newPin: wantsPinChange ? newPin : ""
+          })
+        },
+        15000
+      );
+      const json = await res.json();
+      if (!res.ok || !json || !json.success) {
+        showToast((json && json.error) || "No se pudo actualizar el perfil en el servidor.", "error");
+        return;
+      }
+      if (json.data && typeof json.data.revision === "number") {
+        lastKnownCloudRevision = json.data.revision;
+        try { localStorage.setItem(CLOUD_REV_KEY, String(lastKnownCloudRevision)); } catch (e) {}
+      }
+    } catch (e) {
+      if (wantsPinChange) {
+        showToast("Se requiere conexión a internet para cambiar tu PIN en el servidor.", "error");
+        return;
+      }
     }
-    u.pin = newPin;
+  } else if (wantsPinChange) {
+    showToast("Se requiere conexión a internet para cambiar tu PIN en el servidor.", "error");
+    return;
   }
 
   u.nombre = newName;
   u.telefono = newPhone;
   if (newSpec) u.especialidad = newSpec;
-  if (salaryInp) u.salario_fijo_semanal = Number(salaryInp.value) || 0;
+  u.pin = "";
+  u._pendingNewPin = "";
+  if (wantsPinChange) u.has_pin = true;
 
-  saveDatabase();
+  const isMgmt = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "gerencia");
+  if (salaryInp && isMgmt) {
+    u.salario_fijo_semanal = Number(salaryInp.value) || 0;
+    saveDatabase();
+  } else {
+    saveLocalOnly();
+  }
+
   closeModal();
   renderApp();
-  showToast("Perfil actualizado con éxito.", "success");
+  showToast(wantsPinChange ? "Perfil y nuevo PIN cifrado actualizados con éxito." : "Perfil actualizado con éxito.", "success");
 }
 
 async function enrollBiometrics(userId) {
@@ -9014,19 +9555,33 @@ async function enrollBiometrics(userId) {
     });
 
     if (cred && cred.rawId) {
+      const credIdB64u = _uint8ToB64u(new Uint8Array(cred.rawId));
+      const srvReg = await registerBiometricTokenWithServer(u.id_usuario, credIdB64u);
+      if (!srvReg.ok || !srvReg.biometricToken) {
+        Swal.fire({
+          icon: "warning",
+          title: "No se pudo registrar en el servidor",
+          text: "Verifica tu conexión a internet e intenta registrar tu huella nuevamente.",
+          confirmButtonColor: "#182254"
+        });
+        return;
+      }
       const credsMap = getStoredWebAuthnCreds();
       credsMap[u.id_usuario] = {
-        credentialId: _uint8ToB64u(new Uint8Array(cred.rawId)),
+        credentialId: credIdB64u,
+        biometricToken: srvReg.biometricToken,
         userName: u.nombre,
         enrolledAt: new Date().toISOString()
       };
       saveStoredWebAuthnCreds(credsMap);
       localStorage.setItem("RENACER_REMEMBERED_USER", u.nombre);
       u.huella_registrada = true;
-      saveDatabase(`Biometría WebAuthn vinculada: ${u.nombre}`);
+      const isMgmt = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "gerencia");
+      if (isMgmt) saveDatabase(`Biometría WebAuthn vinculada: ${u.nombre}`);
+      else saveLocalOnly();
       Swal.fire({
         title: "Huella / Face ID Vinculada",
-        text: `El sensor biométrico real de este dispositivo quedó vinculado al perfil de ${u.nombre}. Ahora podrás iniciar sesión con tu huella o rostro.`,
+        text: `El sensor biométrico real de este dispositivo quedó vinculado de forma cifrada al perfil de ${u.nombre}. Ahora podrás iniciar sesión con tu huella o rostro sin guardar ningún PIN en el teléfono.`,
         icon: "success",
         confirmButtonColor: "#182254"
       });
@@ -9045,36 +9600,59 @@ async function enrollBiometrics(userId) {
   }
 }
 
-function loginSuccess(user) {
+function loginSuccess(user, opts = {}) {
   try {
     sessionKickInProgress = false;
     lastManualLoginTs = Date.now();
     pendingLoginAbsorbForceLogout = true;
+    const alreadyClaimedOnServer = Boolean(opts && opts.alreadyClaimedOnServer);
+    const usedPinLogin = Boolean(opts && opts.usedPinLogin);
     const prevUserId = currentUser ? currentUser.id_usuario : "";
     const prevToken = prevUserId ? getActiveSessionTokenForUser(prevUserId) : "";
     if (prevUserId && prevUserId !== user.id_usuario && prevToken) {
-      releaseCloudUserSession(prevUserId, prevToken);
       setActiveSessionTokenForUser(prevUserId, "");
     }
     if (prevUserId !== user.id_usuario && typeof resetLiveAccessAlertsState === "function") {
       resetLiveAccessAlertsState();
     }
-    const newSessionToken = buildFreshSessionToken(user.id_usuario);
-    pendingLoginClaimUserId = String(user.id_usuario);
-    pendingLoginClaimToken = newSessionToken;
+    const newSessionToken =
+      (opts && opts.sessionToken) ||
+      (alreadyClaimedOnServer ? getActiveSessionTokenForUser(user.id_usuario) : "") ||
+      buildFreshSessionToken(user.id_usuario);
+    if (!alreadyClaimedOnServer) {
+      pendingLoginClaimUserId = String(user.id_usuario);
+      pendingLoginClaimToken = newSessionToken;
+    } else {
+      pendingLoginClaimUserId = "";
+      pendingLoginClaimToken = "";
+    }
     if (db && db.config_taller && db.config_taller.force_logout_all_event && db.config_taller.force_logout_all_event.id) {
       safeLocalStorageSet("RENACER_LAST_FORCE_LOGOUT_ID", String(db.config_taller.force_logout_all_event.id));
     }
     currentUser = user;
     localStorage.setItem(SESSION_KEY, user.id_usuario);
-    // Reclamar sesión única en la nube PRIMERO y solo después bajar snapshot completo de Google Sheets
-    // (evita la condición de carrera donde sync_all llegaba antes de claim_user_session y cerraba la PC/teléfono nuevo)
-    const claimPromise = claimCloudUserSession(user, newSessionToken);
 
-    // Asistencia presencial: El inicio de sesión NO registra asistencia automática.
-    // La asistencia se registra exclusivamente mediante escaneo de QR en el Kiosco del taller o marcado presencial.
+    // Si este equipo tenía una huella WebAuthn previa (v56.0) sin biometricToken de servidor, vincularla silenciosamente tras login con PIN
+    if (usedPinLogin) {
+      try {
+        const credsMap = getStoredWebAuthnCreds();
+        const localCred = credsMap[user.id_usuario];
+        if (localCred && localCred.credentialId && !localCred.biometricToken) {
+          registerBiometricTokenWithServer(user.id_usuario, localCred.credentialId).then((srvReg) => {
+            if (srvReg && srvReg.ok && srvReg.biometricToken) {
+              const latest = getStoredWebAuthnCreds();
+              if (latest[user.id_usuario]) {
+                latest[user.id_usuario].biometricToken = srvReg.biometricToken;
+                saveStoredWebAuthnCreds(latest);
+              }
+            }
+          }).catch(() => {});
+        }
+      } catch (eBio) {}
+    }
 
-    // Seleccionar pestaña inicial según el rol y perfil específico (Javier Andrade restringido a 3 ventanas; Enrique Admin a MI MESA DE TRABAJO)
+    const claimPromise = alreadyClaimedOnServer ? Promise.resolve(true) : claimCloudUserSession(user, newSessionToken);
+
     if (isJavierRestrictedUser(user)) {
       currentTab = "inventario";
     } else if (isEnriqueAdminUser(user)) {
@@ -9086,14 +9664,12 @@ function loginSuccess(user) {
       currentTab = "pipeline";
     }
 
-    // Limpieza de búsqueda para evitar que el autocompletado de navegador filtre órdenes
     const searchInp = document.getElementById("global-search-input");
     if (searchInp) searchInp.value = "";
     searchQuery = "";
     const clearBtn = document.getElementById("clear-search-btn");
     if (clearBtn) clearBtn.classList.add("hidden");
 
-    // Transición visual garantizada
     const loginView = document.getElementById("login-view");
     const workspace = document.getElementById("workspace");
     if (loginView) loginView.classList.add("hidden");
@@ -9107,34 +9683,28 @@ function loginSuccess(user) {
 
     renderApp();
     showToast(`Sesión iniciada: ${user.nombre} (${user.rol_label || user.rol})`, "success");
-    // Al iniciar o cambiar de perfil, esperar a que termine claim_user_session (con 1 reintento en red móvil) y traer estado fresco completo desde Sheets
-    if (!hasUnsyncedLocalChanges && !cloudPushInFlight) {
-      Promise.resolve(claimPromise)
-        .catch(() => false)
-        .then(async (claimedOk) => {
-          if (!currentUser || currentUser.id_usuario !== user.id_usuario) return;
-          if (!claimedOk && pendingLoginClaimToken === newSessionToken) {
-            await new Promise((r) => setTimeout(r, 800));
-            if (currentUser && currentUser.id_usuario === user.id_usuario && getActiveSessionTokenForUser(user.id_usuario) === newSessionToken) {
-              await claimCloudUserSession(user, newSessionToken).catch(() => false);
-            }
+    Promise.resolve(claimPromise)
+      .catch(() => false)
+      .then(async (claimedOk) => {
+        if (!currentUser || currentUser.id_usuario !== user.id_usuario) return;
+        if (!claimedOk && pendingLoginClaimToken === newSessionToken) {
+          await new Promise((r) => setTimeout(r, 800));
+          if (currentUser && currentUser.id_usuario === user.id_usuario && getActiveSessionTokenForUser(user.id_usuario) === newSessionToken) {
+            await claimCloudUserSession(user, newSessionToken).catch(() => false);
           }
-          if (currentUser && currentUser.id_usuario === user.id_usuario && !hasUnsyncedLocalChanges && !cloudPushInFlight) {
+        }
+        if (currentUser && currentUser.id_usuario === user.id_usuario) {
+          if (hasUnsyncedLocalChanges && !cloudPushInFlight) {
+            await flushCloudPush(true, { isAutoRecovery: true, reason: "Sincronización de cambios locales tras re-autenticación" });
+          }
+          if (!hasUnsyncedLocalChanges && !cloudPushInFlight) {
             syncFromGoogleSheets(true, { forceFull: true, skipCooldown: true });
           }
-          if (currentUser && currentUser.id_usuario === user.id_usuario && canUserViewDeviceActivityPanel(currentUser)) {
+          if (canUserViewDeviceActivityPanel(currentUser)) {
             setTimeout(() => pollLiveAccessAlertsSilently(true), 1200);
           }
-        });
-    } else if (canUserViewDeviceActivityPanel(user)) {
-      Promise.resolve(claimPromise)
-        .catch(() => false)
-        .then(() => {
-          if (currentUser && currentUser.id_usuario === user.id_usuario && canUserViewDeviceActivityPanel(currentUser)) {
-            setTimeout(() => pollLiveAccessAlertsSilently(true), 1200);
-          }
-        });
-    }
+        }
+      });
   } catch (err) {
     console.error("Error al ingresar a la sesión:", err);
     const loginView = document.getElementById("login-view");
@@ -9147,9 +9717,9 @@ function loginSuccess(user) {
 
 function logout() {
   closeMobileDockMenu();
-  // Asegurar que cualquier cambio pendiente del perfil saliente se despache antes de cerrar sesión
   const outgoingUser = currentUser;
   const outgoingToken = outgoingUser ? getActiveSessionTokenForUser(outgoingUser.id_usuario) : "";
+  const outgoingAuthTok = getStoredAuthToken();
   pendingLoginAbsorbForceLogout = false;
   pendingLoginClaimUserId = "";
   pendingLoginClaimToken = "";
@@ -9159,10 +9729,11 @@ function logout() {
       actorRole: outgoingUser ? outgoingUser.rol : null
     });
   }
-  if (outgoingUser && outgoingToken) {
-    setTimeout(() => releaseCloudUserSession(outgoingUser.id_usuario, outgoingToken), 350);
+  if (outgoingUser && outgoingToken && outgoingAuthTok) {
+    setTimeout(() => releaseCloudUserSession(outgoingUser.id_usuario, outgoingToken, outgoingAuthTok), 350);
     setActiveSessionTokenForUser(outgoingUser.id_usuario, "");
   }
+  clearStoredAuthToken();
   currentUser = null;
   if (typeof resetLiveAccessAlertsState === "function") {
     resetLiveAccessAlertsState();
@@ -9179,10 +9750,10 @@ function logout() {
   const pinInp = document.getElementById("login-pin-input");
   if (pinInp) pinInp.value = "";
   populateLoginSelect();
+  loadPublicLoginProfiles().catch(() => {});
 }
 
 function openSwitchUserModal() {
-  const pinRequired = Boolean(db.config_taller && db.config_taller.exigir_pin_cambio_perfil);
   const isAdmin = currentUser && currentUser.rol === "admin";
 
   const buttonsHtml = db.usuarios
@@ -9198,20 +9769,18 @@ function openSwitchUserModal() {
           ? "fa-clipboard-check"
           : "fa-wrench";
       return `
-        <button type="button" class="btn ${isCurrent ? "btn--gold" : "btn--ghost"}" style="width:100%; justify-content:space-between; padding:12px 16px; margin-bottom:8px;" onclick="attemptSwitchUserWithPin('${u.id_usuario}')">
+        <button type="button" class="btn ${isCurrent ? "btn--gold" : "btn--ghost"}" style="width:100%; justify-content:space-between; padding:12px 16px; margin-bottom:8px;" onclick="attemptSwitchUserWithPin('${escapeHtml(u.id_usuario)}')">
           <span style="display:flex; align-items:center; gap:10px; text-align:left;">
             <i class="fas ${iconCls}"></i>
             <span>
-              <strong style="display:block; font-size:14px;">${u.nombre}</strong>
-              <small style="opacity:0.8; font-weight:600;">${u.rol_label}</small>
+              <strong style="display:block; font-size:14px;">${escapeHtml(u.nombre)}</strong>
+              <small style="opacity:0.8; font-weight:600;">${escapeHtml(u.rol_label || u.rol)}</small>
             </span>
           </span>
           ${
             isCurrent
               ? '<span class="state-badge state-badge--done">ACTIVO</span>'
-              : pinRequired
-              ? '<span style="font-size:11px; color:var(--text-muted);"><i class="fas fa-lock"></i> PIN</span>'
-              : '<i class="fas fa-arrow-right"></i>'
+              : '<span style="font-size:11px; color:var(--text-muted);"><i class="fas fa-lock"></i> PIN</span>'
           }
         </button>
       `;
@@ -9219,12 +9788,12 @@ function openSwitchUserModal() {
     .join("");
 
   const securityToggleHtml = `
-    <div style="background:var(--bg-input); border:1px solid var(--border-color); border-radius:12px; padding:10px 14px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+    <div style="background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.4); border-radius:12px; padding:10px 14px; margin-bottom:12px; display:flex; align-items:center; gap:10px;">
+      <i class="fas fa-shield-halved" style="color:#4ade80; font-size:18px;"></i>
       <div style="font-size:12px;">
-        <strong><i class="fas fa-shield-alt"></i> Seguridad por PIN al cambiar de perfil</strong>
-        <div style="color:var(--text-muted); font-size:11px;">Actívalo en el taller para pedir el PIN personal antes de entrar a otro perfil.</div>
+        <strong>Verificación Segura en Servidor Activa</strong>
+        <div style="color:var(--text-muted); font-size:11px;">Cada cambio de perfil valida el PIN personal en el servidor y emite un token firmado exclusivo para ese usuario.</div>
       </div>
-      <input type="checkbox" ${pinRequired ? "checked" : ""} onchange="togglePinSecurityOnSwitch(this.checked)" style="width:18px; height:18px; cursor:pointer;" />
     </div>
   `;
 
@@ -9241,10 +9810,10 @@ function openSwitchUserModal() {
 
 function togglePinSecurityOnSwitch(enabled) {
   if (!db.config_taller) db.config_taller = {};
-  db.config_taller.exigir_pin_cambio_perfil = Boolean(enabled);
+  db.config_taller.exigir_pin_cambio_perfil = true;
   saveDatabase();
   openSwitchUserModal();
-  showToast(enabled ? "Seguridad por PIN activada al cambiar de perfil." : "Modo prueba rápida activado (cambio directo).");
+  showToast("La verificación de PIN en servidor permanece siempre activa por seguridad.");
 }
 
 function attemptSwitchUserWithPin(userId) {
@@ -9255,32 +9824,53 @@ function attemptSwitchUserWithPin(userId) {
     return;
   }
 
-  const pinRequired = Boolean(db.config_taller && db.config_taller.exigir_pin_cambio_perfil);
-  if (!pinRequired) {
-    closeModal();
-    quickLoginAs(userId);
-    return;
-  }
-
   closeModal();
   Swal.fire({
-    title: `PIN de ${targetUser.nombre}`,
-    text: `Ingresa el PIN de acceso para ${targetUser.rol_label}`,
+    title: `PIN de ${escapeHtml(targetUser.nombre)}`,
+    text: `Ingresa el PIN de acceso para ${targetUser.rol_label || targetUser.rol}`,
     input: "password",
+    inputAttributes: {
+      inputmode: "numeric",
+      autocomplete: "current-password"
+    },
     inputPlaceholder: "PIN de seguridad",
     showCancelButton: true,
+    showLoaderOnConfirm: true,
     confirmButtonColor: "#182254",
     confirmButtonText: "Entrar",
-    cancelButtonText: "Cancelar"
-  }).then((res) => {
-    if (res.isConfirmed) {
-      const entered = String(res.value || "").trim();
-      const expected = String(targetUser.pin || "").trim();
-      if (entered && entered === expected) {
-        quickLoginAs(userId);
-      } else {
-        Swal.fire("PIN Incorrecto", "El código ingresado no coincide con la credencial única de este perfil.", "error");
+    cancelButtonText: "Cancelar",
+    preConfirm: async (val) => {
+      const entered = String(val || "").trim();
+      if (!entered) {
+        Swal.showValidationMessage("Debes ingresar el PIN de seguridad.");
+        return false;
       }
+      if (hasUnsyncedLocalChanges || cloudPushDebounceTimer) {
+        await flushCloudPush(true, {
+          actor: currentUser ? currentUser.nombre : "Sistema",
+          actorRole: currentUser ? currentUser.rol : null
+        }).catch(() => {});
+      }
+      const prevUid = currentUser ? currentUser.id_usuario : "";
+      const prevSessTok = prevUid ? getActiveSessionTokenForUser(prevUid) : "";
+      const prevAuthTok = getStoredAuthToken();
+      const authRes = await performServerAuthLogin({
+        userId: targetUser.id_usuario,
+        username: targetUser.nombre,
+        pin: entered
+      });
+      if (!authRes.ok) {
+        Swal.showValidationMessage(authRes.error || "PIN incorrecto.");
+        return false;
+      }
+      if (prevUid && prevUid !== targetUser.id_usuario && prevSessTok && prevAuthTok) {
+        releaseCloudUserSession(prevUid, prevSessTok, prevAuthTok);
+      }
+      return authRes;
+    }
+  }).then((res) => {
+    if (res.isConfirmed && res.value && res.value.ok) {
+      quickLoginAs(targetUser.id_usuario, res.value);
     }
   });
 }
@@ -17943,8 +18533,8 @@ function renderOrdersCompactTable(orders) {
             </div>
           </td>
           <td>
-            <div style="font-weight:800; color:var(--text-main);">${o.nombre_cliente}</div>
-            <div style="font-size:11.5px; color:var(--text-muted);">${o.telefono_cliente}</div>
+            <div style="font-weight:800; color:var(--text-main);">${escapeHtml(o.nombre_cliente)}</div>
+            <div style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(o.telefono_cliente)}</div>
           </td>
           <td>
             <div>${formatVehicleModelFirstHtml(o.datos_motor, "list")}</div>
@@ -18637,12 +19227,12 @@ function renderOrderCardTelegramStyle(order) {
           })()}
         </div>
         <div class="order-clean-client-info">
-          <span><i class="fas fa-user"></i> ${order.nombre_cliente}</span>
+          <span><i class="fas fa-user"></i> ${escapeHtml(order.nombre_cliente)}</span>
           <span class="dot-sep">·</span>
-          <span>${order.documento_cliente}</span>
+          <span>${escapeHtml(order.documento_cliente)}</span>
           <span class="dot-sep">·</span>
-          <a href="tel:${order.telefono_cliente}" style="color:inherit; text-decoration:none;">
-            <i class="fas fa-phone"></i> ${order.telefono_cliente}
+          <a href="tel:${escapeHtml(order.telefono_cliente)}" style="color:inherit; text-decoration:none;">
+            <i class="fas fa-phone"></i> ${escapeHtml(order.telefono_cliente)}
           </a>
         </div>
       </div>
@@ -18650,8 +19240,8 @@ function renderOrderCardTelegramStyle(order) {
       ${
         order.estado_actual === "anulado"
           ? `<div style="background:rgba(239,68,68,0.14); border:1px solid #ef4444; color:#fca5a5; padding:8px 12px; border-radius:10px; font-size:12px; font-weight:700;">
-              <i class="fas fa-ban"></i> <strong>ORDEN ANULADA:</strong> ${order.motivo_anulacion || "Sin motivo especificado"}
-              <div style="font-size:10.5px; opacity:0.85; margin-top:2px;">El número de Orden #${order.codigo_troquel} se conserva en auditoría sin deuda.</div>
+              <i class="fas fa-ban"></i> <strong>ORDEN ANULADA:</strong> ${escapeHtml(order.motivo_anulacion || "Sin motivo especificado")}
+              <div style="font-size:10.5px; opacity:0.85; margin-top:2px;">El número de Orden #${escapeHtml(order.codigo_troquel)} se conserva en auditoría sin deuda.</div>
             </div>`
           : ""
       }
@@ -21861,11 +22451,11 @@ function quickViewOrderDetails(orderId) {
           <div style="font-size:11px; font-weight:800; color:var(--renacer-gold); text-transform:uppercase; margin-bottom:4px;">
             <i class="fas fa-user"></i> Datos del Cliente
           </div>
-          <div style="font-size:14px; font-weight:900;">${order.nombre_cliente}</div>
-          <div style="font-size:12px; color:var(--text-muted);">Doc: ${order.documento_cliente || "N/A"}</div>
+          <div style="font-size:14px; font-weight:900;">${escapeHtml(order.nombre_cliente)}</div>
+          <div style="font-size:12px; color:var(--text-muted);">Doc: ${escapeHtml(order.documento_cliente || "N/A")}</div>
           <div style="margin-top:6px; display:flex; gap:8px; align-items:center;">
-            <a href="tel:${order.telefono_cliente}" class="btn btn--ghost btn--xs" style="text-decoration:none;">
-              <i class="fas fa-phone"></i> ${order.telefono_cliente}
+            <a href="tel:${escapeHtml(order.telefono_cliente)}" class="btn btn--ghost btn--xs" style="text-decoration:none;">
+              <i class="fas fa-phone"></i> ${escapeHtml(order.telefono_cliente)}
             </a>
             ${cleanPhone ? `<a href="${buildWhatsAppSendUrl(order.telefono_cliente, "")}" target="_blank" rel="noopener" class="btn btn--xs" style="background:#25d366; color:#fff; text-decoration:none;"><i class="fab fa-whatsapp"></i> WhatsApp</a>` : ""}
           </div>
@@ -29247,14 +29837,14 @@ function openWhatsAppTermsOnlyModal(orderId) {
           ${canEditTpl ? `<button type="button" class="wa-edit-tpl-btn" onclick="openWhatsAppTemplatesModal({ initialTab: 'terms_only', returnOrderId: '${order.id_orden}', returnModalType: 'terms_only' })"><i class="fas fa-pen"></i> Editar Plantillas</button>` : ""}
         </div>
         <p style="font-size:12px; color:var(--text-muted); margin-top:6px; line-height:1.45;">
-          Este mensaje confirma al cliente <strong>${order.nombre_cliente}</strong> la custodia de su pieza con el <strong>Troquel #${order.codigo_troquel}</strong> y las políticas del taller, <strong>sin montos ni precios</strong>. Todas las fotos de entrada vienen pre-seleccionadas para enviarlas juntas en 1 toque.
+          Este mensaje confirma al cliente <strong>${escapeHtml(order.nombre_cliente)}</strong> la custodia de su pieza con el <strong>Troquel #${escapeHtml(order.codigo_troquel)}</strong> y las políticas del taller, <strong>sin montos ni precios</strong>. Todas las fotos de entrada vienen pre-seleccionadas para enviarlas juntas en 1 toque.
         </p>
       </div>
 
       <div id="wa-photo-picker-panel" class="wa-photo-picker-box is-entry-scope"></div>
 
       <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:8px;">
-        Mensaje listo para enviar al WhatsApp <strong>${order.telefono_cliente}</strong>:
+        Mensaje listo para enviar al WhatsApp <strong>${escapeHtml(order.telefono_cliente)}</strong>:
       </p>
       <textarea
         id="wa-terms-textarea"
@@ -29612,7 +30202,7 @@ function openWhatsAppBudgetTextModal(orderId, initialMode) {
       </div>
 
       <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:8px;">
-        Mensaje editable listo para <strong>${order.nombre_cliente} (${order.telefono_cliente})</strong> · <strong>Orden #${order.codigo_troquel}</strong>:
+        Mensaje editable listo para <strong>${escapeHtml(order.nombre_cliente)} (${escapeHtml(order.telefono_cliente)})</strong> · <strong>Orden #${escapeHtml(order.codigo_troquel)}</strong>:
       </p>
       <textarea
         id="wa-budget-textarea"
@@ -30293,7 +30883,7 @@ function renderAccountsReceivableScreen() {
     realArClients
       .map(
         (c) =>
-          `<option value="${c.id_cliente}" ${arFilterClient === c.id_cliente ? "selected" : ""}>${c.nombre_cliente || c.nombre_completo} (${c.documento_identidad})</option>`
+          `<option value="${escapeHtml(c.id_cliente)}" ${arFilterClient === c.id_cliente ? "selected" : ""}>${escapeHtml(c.nombre_cliente || c.nombre_completo)} (${escapeHtml(c.documento_identidad)})</option>`
       )
       .join("");
 
@@ -36203,10 +36793,10 @@ function openOrderCrmModal(orderId, opts = {}) {
           return `
           <div class="crm-msg-bubble ${isMine ? "crm-msg-bubble--mine" : ""}" style="${specialStyle}">
             <div class="crm-msg-meta">
-              <span><strong><i class="fas ${isMine ? "fa-user-check" : "fa-user"}"></i> ${m.autor_nombre}</strong> (${m.autor_rol})${mediaUrls.length > 1 ? `<span class="crm-msg-batch-pill"><i class="fas fa-images"></i> ${mediaUrls.length} archivos</span>` : ""}</span>
+              <span><strong><i class="fas ${isMine ? "fa-user-check" : "fa-user"}"></i> ${escapeHtml(m.autor_nombre)}</strong> (${escapeHtml(m.autor_rol)})${mediaUrls.length > 1 ? `<span class="crm-msg-batch-pill"><i class="fas fa-images"></i> ${mediaUrls.length} archivos</span>` : ""}</span>
               <span><i class="far fa-clock"></i> ${formatDateHuman(m.fecha_hora, true)}</span>
             </div>
-            <div class="crm-msg-text">${visibleMsgText}</div>
+            <div class="crm-msg-text" style="white-space:pre-wrap;">${escapeHtml(visibleMsgText)}</div>
             ${mediaHtml}
           </div>
         `;
@@ -36215,11 +36805,11 @@ function openOrderCrmModal(orderId, opts = {}) {
     : `<p style="font-size:13px; color:var(--text-muted); text-align:center; padding:24px 0;"><i class="fas fa-comment-dots" style="font-size:24px; opacity:0.5; display:block; margin-bottom:6px;"></i>${currentCrmFilterMode === "chat" || isTechOrRecep ? "No hay notas técnicas de trabajadores aún en esta orden." : "Aún no hay registros en la bitácora."}</p>`;
 
   const crmHeaderTitle = currentUser && currentUser.rol === "tecnico"
-    ? `<span style="color:var(--renacer-gold); font-family:'JetBrains Mono',monospace;">ORDEN #${order.codigo_troquel}</span>`
-    : `${order.nombre_cliente} · <span style="color:var(--renacer-gold); font-family:'JetBrains Mono',monospace;">ORDEN #${order.codigo_troquel}</span>`;
+    ? `<span style="color:var(--renacer-gold); font-family:'JetBrains Mono',monospace;">ORDEN #${escapeHtml(order.codigo_troquel)}</span>`
+    : `${escapeHtml(order.nombre_cliente)} · <span style="color:var(--renacer-gold); font-family:'JetBrains Mono',monospace;">ORDEN #${escapeHtml(order.codigo_troquel)}</span>`;
 
   openModal({
-    title: `Chat Interno Técnico — ORDEN #${order.codigo_troquel}`,
+    title: `Chat Interno Técnico — ORDEN #${escapeHtml(order.codigo_troquel)}`,
     icon: "fa-comments",
     wide: true,
     body: `
@@ -36625,7 +37215,7 @@ function renderCommissionsAndStaffScreen() {
               ${escapeHtml(t.nombre)}
               ${isUnifiedWithManagement ? `<span style="font-size:10px; font-weight:800; padding:2px 7px; border-radius:99px; background:rgba(245,223,0,0.16); color:var(--gold-readable, var(--renacer-gold)); border:1px solid rgba(245,223,0,0.4);"><i class="fas fa-link"></i> Nómina Unificada Abajo${linkedMgmtPartner ? ` (${escapeHtml(linkedMgmtPartner.nombre)})` : ""}</span>` : ""}
             </div>
-            <div style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(t.especialidad || "")}${cedulaText} · <i class="fas fa-phone"></i> ${escapeHtml(t.telefono || "-")} · PIN: <code>${escapeHtml(t.pin || "1234")}</code>${fullAddressHtml}</div>
+            <div style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(t.especialidad || "")}${cedulaText} · <i class="fas fa-phone"></i> ${escapeHtml(t.telefono || "-")} · PIN: <span style="color:#4ade80; font-weight:700;"><i class="fas fa-lock"></i> Protegido</span>${fullAddressHtml}</div>
           </td>
           <td>
             <span class="state-badge ${t.activo ? "state-badge--done" : "state-badge--wait"}">
@@ -36796,7 +37386,7 @@ function renderCommissionsAndStaffScreen() {
           <div>${escapeHtml(u.telefono || "-")}</div>
           ${u.direccion ? `<div style="font-size:11px; margin-top:2px;">${renderGoogleMapsAddressHtml(u.direccion, { compact: true, emptyLabel: "" })}</div>` : ""}
         </td>
-        <td><code>${escapeHtml(u.pin || "1234")}</code></td>
+        <td><span style="color:#4ade80; font-size:11.5px; font-weight:700;"><i class="fas fa-lock"></i> Protegido</span></td>
         <td>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button type="button" class="btn btn--warning" style="padding:4px 9px; font-size:11.5px; font-weight:800;" onclick="openRegisterStaffAdvanceModal('${u.id_usuario}', 'partner')" title="Registrar adelanto o abono con foto obligatoria">
@@ -37156,7 +37746,8 @@ function saveNewExternalWorkshop() {
     telefono: phone,
     direccion: addr,
     activo: true,
-    pin: "0000",
+    pin: "",
+    has_pin: false,
     fecha_creacion: new Date().toISOString()
   };
 
@@ -38924,8 +39515,8 @@ function saveNewWorker() {
     showToast("Completa el nombre y la especialidad del trabajador.", "error");
     return;
   }
-  if (!pin) {
-    showToast("Debes asignar un PIN de seguridad numérico al trabajador.", "error");
+  if (role !== "outsourcing" && (!pin || pin.length < 4)) {
+    showToast("Debes asignar un PIN de seguridad numérico de al menos 4 dígitos.", "error");
     return;
   }
 
@@ -38952,7 +39543,9 @@ function saveNewWorker() {
     es_externo: isExt,
     especialidad: spec,
     telefono: phone || "0414-0000000",
-    pin: pin || "123456",
+    pin: "",
+    _pendingNewPin: isExt ? "" : pin,
+    has_pin: !isExt,
     salario_fijo_semanal: salary,
     en_nomina_gerencia: isMgmt,
     nomina_activa: isMgmt ? salary > 0 : false,
@@ -39027,7 +39620,7 @@ function openEditWorkerModal(userId) {
             </select>
           </div>
           <input type="hidden" id="edit-worker-role" value="outsourcing" />
-          <input type="hidden" id="edit-worker-pin" value="${escapeHtml(u.pin || "0000")}" />
+          <input type="hidden" id="edit-worker-pin" value="" />
           <input type="hidden" id="edit-worker-salary" value="0" />
           <input type="hidden" id="edit-worker-mgmt-payroll" value="no" />
         `
@@ -39044,8 +39637,9 @@ function openEditWorkerModal(userId) {
             </select>
           </div>
           <div class="form-field">
-            <label>PIN de Seguridad Confidencial *</label>
-            <input type="text" id="edit-worker-pin" value="${escapeHtml(u.pin || "")}" placeholder="PIN numérico" maxlength="8" required />
+            <label>Nuevo PIN de Seguridad (opcional)</label>
+            <input type="password" id="edit-worker-pin" value="" inputmode="numeric" autocomplete="new-password" placeholder="Dejar vacío para conservar PIN actual" maxlength="16" />
+            <small style="font-size:11px; color:var(--text-muted); display:block; margin-top:3px;">Si lo dejas vacío, se conserva el PIN cifrado actual en el servidor.</small>
           </div>
           <div class="form-field">
             <label>Estado de Acceso al Sistema</label>
@@ -39090,7 +39684,7 @@ function saveEditedWorker(userId) {
   const birthdayEl = document.getElementById("edit-worker-birthday");
   const addrEl = document.getElementById("edit-worker-addr");
   const role = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-role")) || u.rol;
-  const pin = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-pin")) || "").trim() || (role === "outsourcing" ? "0000" : "");
+  const pin = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-pin")) || "").trim();
   const active = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-active")) === "true";
   const salary = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-salary"))) || 0);
   const mgmtOpt = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("edit-worker-mgmt-payroll")) || "no";
@@ -39099,8 +39693,8 @@ function saveEditedWorker(userId) {
     showToast("El nombre no puede estar vacío.", "error");
     return;
   }
-  if (role !== "outsourcing" && !pin) {
-    showToast("El PIN de seguridad no puede quedar vacío.", "error");
+  if (role !== "outsourcing" && pin && pin.length < 4) {
+    showToast("Si cambias el PIN, debe tener al menos 4 dígitos (o déjalo vacío para mantener el actual).", "error");
     return;
   }
 
@@ -39124,7 +39718,13 @@ function saveEditedWorker(userId) {
   u.rol_label = roleLabels[role] || u.rol_label;
   u.tipo = isExt ? "taller_externo" : "personal_interno";
   u.es_externo = isExt;
-  u.pin = pin || "0000";
+  u.pin = "";
+  if (!isExt && pin) {
+    u._pendingNewPin = pin;
+    u.has_pin = true;
+  } else if (isExt) {
+    u._pendingNewPin = "";
+  }
   u.activo = active;
   u.salario_fijo_semanal = salary;
   u.en_nomina_gerencia = isExt ? false : mgmtOpt !== "no";
@@ -40484,15 +41084,18 @@ async function pollLiveAccessAlertsSilently(force = false) {
   liveAccessAlertsState.inFlight = true;
   liveAccessAlertsState.lastPollTs = nowMs;
   try {
+    const authTok = getStoredAuthToken();
+    if (!authTok) return;
     const uid = String(currentUser.id_usuario || "");
     const tok = getActiveSessionTokenForUser(uid);
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "get_device_telemetry",
+          authToken: authTok,
           sessionUserId: uid,
           sessionToken: tok,
           deviceId: getOrCreateDeviceId(),
@@ -40594,15 +41197,18 @@ async function fetchAttendanceDeviceTelemetry(force = false) {
   refreshDeviceActivityPanelInPlace();
 
   try {
+    const authTok = getStoredAuthToken();
+    if (!authTok) return null;
     const uid = String(currentUser.id_usuario || "");
     const tok = getActiveSessionTokenForUser(uid);
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "get_device_telemetry",
+          authToken: authTok,
           sessionUserId: uid,
           sessionToken: tok,
           deviceId: getOrCreateDeviceId(),
@@ -40723,13 +41329,14 @@ async function saveDeviceLabelFromModal(deviceId, clearAll = false) {
   try {
     const uid = String(currentUser.id_usuario || "");
     const tok = getActiveSessionTokenForUser(uid);
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "set_device_label",
+          authToken: getStoredAuthToken(),
           sessionUserId: uid,
           sessionToken: tok,
           deviceId,
@@ -40780,13 +41387,14 @@ async function confirmDeletePhysicalDeviceRecord(deviceKey, displayTitle) {
   try {
     const uid = String(currentUser.id_usuario || "");
     const tok = getActiveSessionTokenForUser(uid);
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "delete_device_record",
+          authToken: getStoredAuthToken(),
           sessionUserId: uid,
           sessionToken: tok,
           deviceId: deviceKey
@@ -40830,13 +41438,14 @@ async function purgeAnonymousDevicesFromPanel() {
   try {
     const uid = String(currentUser.id_usuario || "");
     const tok = getActiveSessionTokenForUser(uid);
-    const res = await fetchWithTimeout(
+    const res = await renacerApiFetch(
       GAS_API_URL,
       {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "purge_anon_devices",
+          authToken: getStoredAuthToken(),
           sessionUserId: uid,
           sessionToken: tok
         })
@@ -43630,12 +44239,12 @@ function renderClientsDirectoryScreen() {
           const waUrl = cleanPhone ? buildWhatsAppSendUrl(c.telefono, "") : "#";
 
           return `
-            <div class="client-mobile-card client-mobile-card-item" data-search="${searchBlob}">
+            <div class="client-mobile-card client-mobile-card-item" data-search="${escapeHtml(searchBlob)}">
               <div class="client-mobile-card__header">
                 <div>
-                  <div class="client-mobile-card__title">${c.nombre_completo}</div>
+                  <div class="client-mobile-card__title">${escapeHtml(c.nombre_completo)}</div>
                   <div class="client-mobile-card__doc">
-                    ${c.documento_identidad} · <span style="color:var(--text-muted);">${c.totalOrders} orden(es)</span>
+                    ${escapeHtml(c.documento_identidad)} · <span style="color:var(--text-muted);">${c.totalOrders} orden(es)</span>
                   </div>
                 </div>
                 <span class="state-badge ${c.es_taller_aliado ? "state-badge--exec" : "state-badge--diag"}" style="font-size:10.5px;">
@@ -43645,8 +44254,8 @@ function renderClientsDirectoryScreen() {
 
               <div class="client-mobile-card__meta">
                 <div class="client-mobile-card__contact-row">
-                  <a href="tel:${c.telefono}" class="btn btn--ghost" style="padding:4px 10px; font-size:12px; font-family:'JetBrains Mono',monospace;">
-                    <i class="fas fa-phone"></i> ${c.telefono || "Sin teléfono"}
+                  <a href="tel:${escapeHtml(c.telefono)}" class="btn btn--ghost" style="padding:4px 10px; font-size:12px; font-family:'JetBrains Mono',monospace;">
+                    <i class="fas fa-phone"></i> ${escapeHtml(c.telefono || "Sin teléfono")}
                   </a>
                   ${
                     cleanPhone
@@ -44241,7 +44850,7 @@ function openClientHistoryModal(clientId) {
     : `<tr><td colspan="5" style="text-align:center; padding:16px; color:var(--text-muted);">No hay pagos individuales registrados en el Libro Diario para este cliente.</td></tr>`;
 
   openModal({
-    title: `Historial de Pagos y Piezas — ${client.nombre_completo} (${client.documento_identidad})`,
+    title: `Historial de Pagos y Piezas — ${escapeHtml(client.nombre_completo)} (${escapeHtml(client.documento_identidad)})`,
     icon: "fa-history",
     wide: true,
     body: `
@@ -44295,7 +44904,7 @@ function openClientHistoryModal(clientId) {
       })()}
 
       <div class="form-section-box">
-        <div class="form-section-title"><i class="fas fa-cogs"></i> Piezas / Troqueles de ${client.nombre_completo}</div>
+        <div class="form-section-title"><i class="fas fa-cogs"></i> Piezas / Troqueles de ${escapeHtml(client.nombre_completo)}</div>
         <div class="data-table-wrapper">
           <table class="renacer-table">
             <thead>
@@ -44418,21 +45027,21 @@ function openEditClientModal(clientId) {
   if (!c) return;
 
   openModal({
-    title: `Editar Cliente — ${c.nombre_completo}`,
+    title: `Editar Cliente — ${escapeHtml(c.nombre_completo)}`,
     icon: "fa-user-edit",
     body: `
       <div class="form-grid-2">
         <div class="form-field">
           <label>Cédula o RIF *</label>
-          <input type="text" id="edit-cli-doc" value="${c.documento_identidad}" required />
+          <input type="text" id="edit-cli-doc" value="${escapeHtml(c.documento_identidad)}" required />
         </div>
         <div class="form-field">
           <label>Nombre Completo o Taller *</label>
-          <input type="text" id="edit-cli-name" value="${c.nombre_completo}" required />
+          <input type="text" id="edit-cli-name" value="${escapeHtml(c.nombre_completo)}" required />
         </div>
         <div class="form-field">
           <label>Teléfono / WhatsApp *</label>
-          <input type="text" id="edit-cli-phone" value="${c.telefono || ""}" required />
+          <input type="text" id="edit-cli-phone" value="${escapeHtml(c.telefono || "")}" required />
         </div>
         <div class="form-field">
           <label><i class="fas fa-map-location-dot"></i> Dirección / Google Maps (opcional)</label>
@@ -45044,13 +45653,13 @@ function openEditCompleteOrderModal(orderId) {
             </div>
             <div class="form-field">
               <label>Teléfono / WhatsApp <span style="font-size:10px; font-weight:700; color:var(--text-muted);">(Opcional)</span></label>
-              <input type="text" id="edit-cli-phone" value="${order.telefono_cliente || ''}" placeholder="Opcional" />
+              <input type="text" id="edit-cli-phone" value="${escapeHtml(order.telefono_cliente || '')}" placeholder="Opcional" />
             </div>
           </div>
           <div class="form-grid-2" style="margin-top:10px;">
             <div class="form-field">
               <label>Dirección</label>
-              <input type="text" id="edit-cli-address" value="${order.direccion_cliente || ''}" placeholder="Sector o dirección del cliente" />
+              <input type="text" id="edit-cli-address" value="${escapeHtml(order.direccion_cliente || '')}" placeholder="Sector o dirección del cliente" />
             </div>
             <div class="form-field">
               <label>Tipo de Cliente</label>
@@ -46130,7 +46739,7 @@ async function pollKioskAttendanceUpdatesFromCloud() {
     const syncUrl = useSinceRev
       ? `${GAS_API_URL}?action=sync_all&sinceRev=${lastKnownCloudRevision}${kioskMetaQs}&t=${Date.now()}`
       : `${GAS_API_URL}?action=sync_all${kioskMetaQs}&t=${Date.now()}`;
-    const res = await fetchWithTimeout(syncUrl, {}, 12000);
+    const res = await renacerApiFetch(syncUrl, {}, 12000);
     const json = await res.json();
     if (!json || !json.success || !json.data || json.data.busy || json.data.unchanged) {
       if (json && json.success && json.data) maybeAutoUpdateApp(json.data);
@@ -46286,26 +46895,29 @@ function quickAttendanceByProfile(userId) {
   if (!user) return;
 
   Swal.fire({
-    title: `Marcar Asistencia: ${user.nombre}`,
+    title: `Marcar Asistencia: ${escapeHtml(user.nombre)}`,
     text: "Ingresa tu PIN numérico personal para validar:",
     input: "password",
     inputAttributes: {
       inputmode: "numeric",
-      maxlength: 6,
+      maxlength: 16,
       autocapitalize: "off",
       autocorrect: "off"
     },
     showCancelButton: true,
+    showLoaderOnConfirm: true,
     confirmButtonText: "Continuar",
     confirmButtonColor: "#f5c400",
     cancelButtonText: "Cancelar",
-    preConfirm: (pin) => {
-      if (!pin) {
+    preConfirm: async (pin) => {
+      const cleanPin = String(pin || "").trim();
+      if (!cleanPin) {
         Swal.showValidationMessage("Debes ingresar tu PIN.");
         return false;
       }
-      if (String(user.pin || "000000").trim() !== pin.trim()) {
-        Swal.showValidationMessage("PIN incorrecto.");
+      const check = await verifyUserPinOnServer({ userId: user.id_usuario, pin: cleanPin });
+      if (!check.valid) {
+        Swal.showValidationMessage(check.error || "PIN incorrecto.");
         return false;
       }
       return true;
@@ -46552,19 +47164,25 @@ function promptManualPinAttendance() {
       </div>
     `,
     showCancelButton: true,
+    showLoaderOnConfirm: true,
     confirmButtonText: "Continuar",
     confirmButtonColor: "#f5c400",
     cancelButtonText: "Cancelar",
-    preConfirm: () => {
+    preConfirm: async () => {
       const uId = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-pin-user"));
-      const pin = ((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-pin-code"));
+      const pin = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-pin-code")) || "").trim();
       if (!uId || !pin) {
         Swal.showValidationMessage("Selecciona tu usuario e ingresa el PIN.");
         return false;
       }
       const user = db.usuarios.find((x) => x.id_usuario === uId);
-      if (!user || String(user.pin || "000000").trim() !== pin.trim()) {
-        Swal.showValidationMessage("PIN incorrecto.");
+      if (!user) {
+        Swal.showValidationMessage("Usuario no encontrado.");
+        return false;
+      }
+      const check = await verifyUserPinOnServer({ userId: uId, pin });
+      if (!check.valid) {
+        Swal.showValidationMessage(check.error || "PIN incorrecto.");
         return false;
       }
       return user;
@@ -46597,26 +47215,25 @@ function promptManagerAuthorizedAttendancePin(targetUserId) {
       </div>
     `,
     showCancelButton: true,
+    showLoaderOnConfirm: true,
     confirmButtonText: "Autorizar y Continuar",
     confirmButtonColor: "#f5c400",
     cancelButtonText: "Cancelar",
-    preConfirm: () => {
+    preConfirm: async () => {
       const pin = String(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("swal-mgr-att-pin")) || "").trim();
       if (!pin) {
         Swal.showValidationMessage("Ingresa el PIN de Gerencia o Recepción.");
         return false;
       }
-      const authorizer = (db.usuarios || []).find(
-        (u) =>
-          u.activo !== false &&
-          (u.rol === "admin" || u.rol === "jefe_taller" || u.rol === "recepcion") &&
-          String(u.pin || "").trim() === pin
-      );
-      if (!authorizer) {
-        Swal.showValidationMessage("PIN no válido. Solo un PIN de Gerencia o Recepción puede autorizar sin QR.");
+      const check = await verifyUserPinOnServer({
+        allowedRoles: ["admin", "jefe_taller", "gerencia", "recepcion"],
+        pin
+      });
+      if (!check.valid || !check.user) {
+        Swal.showValidationMessage(check.error || "PIN no válido. Solo un PIN de Gerencia o Recepción puede autorizar sin QR.");
         return false;
       }
-      return authorizer;
+      return check.user;
     }
   }).then((res) => {
     if (res.isConfirmed && res.value) {
@@ -47281,11 +47898,16 @@ function buildOrderPrintableDocumentHtml(order, options = {}) {
             var cleanHtml = '<!DOCTYPE html>' + cloneDoc.outerHTML;
             var safeCli = DRIVE_CLIENT_NAME.toUpperCase().replace(/[^A-Z0-9]+/gi, '_').slice(0, 28);
             var fname = DRIVE_ORDER_DATE + '_Orden_' + DRIVE_TROQUEL + '_' + safeCli + '.pdf';
+            var authTok = '';
+            try { authTok = localStorage.getItem('RENACER_AUTH_TOKEN_V1') || ''; } catch (e) {}
             fetch(DRIVE_GAS_URL, {
               method: 'POST',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              headers: authTok
+                ? { 'Content-Type': 'text/plain;charset=utf-8', 'X-Auth-Token': authTok }
+                : { 'Content-Type': 'text/plain;charset=utf-8' },
               body: JSON.stringify({
                 action: 'save_order_pdf',
+                authToken: authTok,
                 orderId: ORDER_ID_FOR_DRIVE,
                 troquel: DRIVE_TROQUEL,
                 orderDate: DRIVE_ORDER_DATE,
@@ -47356,11 +47978,12 @@ async function archiveOrderPdfToDrive(orderId, silent = false) {
 
   if (!silent) showToast(`Generando y archivando expediente de Orden #${order.codigo_troquel} en Nube Renacer...`, "info");
   try {
-    const res = await fetch(GAS_API_URL, {
+    const res = await renacerApiFetch(GAS_API_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
         action: "save_order_pdf",
+        authToken: getStoredAuthToken(),
         orderId: order.id_orden,
         troquel: order.codigo_troquel,
         orderDate,
@@ -47369,7 +47992,7 @@ async function archiveOrderPdfToDrive(orderId, silent = false) {
         fileName,
         html: cleanHtml
       })
-    });
+    }, 28000);
     const json = await res.json();
     if (json && json.success && json.data && json.data.url) {
       const prevUrl = String(order.pdf_drive_url || "");
@@ -47555,7 +48178,7 @@ async function loadDriveArchivedPdfsList() {
 
   try {
     const qs = `action=list_order_pdfs&dateFrom=${encodeURIComponent(fromVal)}&dateTo=${encodeURIComponent(toVal)}&t=${Date.now()}`;
-    const res = await fetch(`${GAS_API_URL}?${qs}`);
+    const res = await renacerApiFetch(`${GAS_API_URL}?${qs}`, {}, 20000);
     const json = await res.json();
     if (!json || !json.success || !json.data || !Array.isArray(json.data.files)) {
       box.innerHTML = `<div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); border-radius:10px; padding:12px; font-size:12px;">No se pudo consultar el archivo en la nube. Mientras tanto puedes usar <strong>"Imprimir / Guardar Expediente en PDF"</strong> arriba.</div>`;
@@ -47811,9 +48434,10 @@ window.addEventListener("DOMContentLoaded", () => {
     setInterval(() => fetchLiveExchangeRates(true), 30 * 60 * 1000);
   };
 
-  // RESTAURACIÓN AUTOMÁTICA DE SESIÓN (Persistencia en refresco / F5; nunca restaurar perfiles externos)
+  // RESTAURACIÓN AUTOMÁTICA DE SESIÓN (Persistencia en refresco / F5; exige token firmado HMAC-SHA256)
   const savedUserId = localStorage.getItem(SESSION_KEY);
-  if (savedUserId) {
+  const existingAuthTok = getStoredAuthToken();
+  if (savedUserId && existingAuthTok) {
     const user = (db.usuarios || []).find((u) => u.id_usuario === savedUserId);
     if (user && user.activo !== false && !isExternalUser(user)) {
       ensureLocalSessionTokenForUser(user.id_usuario);
@@ -47833,13 +48457,21 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     } else if (user && isExternalUser(user)) {
       localStorage.removeItem(SESSION_KEY);
+      clearStoredAuthToken();
     }
+  } else if (savedUserId && !existingAuthTok) {
+    // Transición limpia desde v56.0 -> v56.1 sin borrar db local ni cambios pendientes
+    const prevUser = (db.usuarios || []).find((u) => u.id_usuario === savedUserId && !isExternalUser(u));
+    const uInp = document.getElementById("login-username-input");
+    if (uInp && prevUser && prevUser.nombre) uInp.value = prevUser.nombre;
+    setLoginInlineFeedback("Tu sesión se actualizó por seguridad. Ingresa tu PIN para continuar.", "warning");
   }
 
-  // Si no hay sesión activa previa, mostrar pantalla de acceso limpia
+  // Si no hay sesión activa autenticada, mostrar pantalla de acceso limpia y cargar perfiles públicos mínimos
   ((_o2) => (_o2 != null ? _o2.classList.add("hidden") : undefined))(document.getElementById("workspace"));
   ((_o2) => (_o2 != null ? _o2.classList.remove("hidden") : undefined))(document.getElementById("login-view"));
-  startInitialSync();
+  loadPublicLoginProfiles().catch(() => {});
+  fetchLiveExchangeRates(true);
 });
 
 /* ============================================================================
