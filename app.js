@@ -909,7 +909,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.25.v56.1";
+const CURRENT_APP_VERSION = "2026.12.29.v56.2";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -1675,6 +1675,15 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+function safeUrl(u) {
+  const s = String(u || "").trim();
+  if (!s) return "";
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.startsWith("/media/") || s.startsWith("./") || s.startsWith("/")) return s;
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.test(s)) return s;
+  return "";
 }
 
 function getCustomText(key, defaultVal) {
@@ -3173,6 +3182,12 @@ function normalizeDatabaseSchema(d) {
     if (o.repuestos_comprados_taller === undefined) o.repuestos_comprados_taller = false;
     if (!Array.isArray(o.items_repuestos)) o.items_repuestos = [];
     if (!Array.isArray(o.galeria_comprobantes_pago)) o.galeria_comprobantes_pago = [];
+    if (!o.datos_motor || typeof o.datos_motor !== "object") {
+      o.datos_motor = { tipo_pieza: "", marca: "", modelo: "", serial: "S/N", observaciones: "" };
+    }
+    if (Array.isArray(o.datos_motor.alertas_fotos_recientes) && typeof normalizeOrderPhotoAlertsList === "function") {
+      o.datos_motor.alertas_fotos_recientes = normalizeOrderPhotoAlertsList(o.datos_motor.alertas_fotos_recientes);
+    }
     if (o.updated_at === undefined) o.updated_at = 0;
     if (o.fin_updated_at === undefined) o.fin_updated_at = 0;
     if (o.stage_updated_at === undefined) o.stage_updated_at = 0;
@@ -3287,8 +3302,30 @@ function prepareSheetsPayload(sourceDb) {
   }));
 
   const ordenes = (d.ordenes || []).map((o) => {
+    const rawPhotoAlerts = o.datos_motor && Array.isArray(o.datos_motor.alertas_fotos_recientes)
+      ? (typeof normalizeOrderPhotoAlertsList === "function"
+          ? normalizeOrderPhotoAlertsList(o.datos_motor.alertas_fotos_recientes)
+          : o.datos_motor.alertas_fotos_recientes.slice(-15))
+      : [];
+    const serializedPhotoAlerts = rawPhotoAlerts.map((ev) => {
+      const compactUrls = (Array.isArray(ev.urls) ? ev.urls : [])
+        .map((u) => safeSecondaryMediaRef(u, 14000))
+        .filter(Boolean)
+        .slice(0, 12);
+      return {
+        id: String(ev.id || ""),
+        tipo: ev.tipo === "repuestos" ? "repuestos" : "pieza",
+        urls: compactUrls,
+        count: Math.max(compactUrls.length, Number(ev.count) || 0, 1),
+        subido_por: String(ev.subido_por || "Gerencia").slice(0, 80),
+        subido_por_id: String(ev.subido_por_id || "").slice(0, 60),
+        created_at: String(ev.created_at || "")
+      };
+    }).filter((ev) => ev.id && ev.created_at);
+
     const motorPayload = {
       ...(o.datos_motor || {}),
+      alertas_fotos_recientes: serializedPhotoAlerts,
       factura_bloqueada: Boolean(o.factura_bloqueada),
       devuelto_calidad: Boolean(o.devuelto_calidad),
       motivo_rechazo_qc: o.motivo_rechazo_qc || "",
@@ -3988,7 +4025,10 @@ function hydrateDatabaseFromSheets(cloudData) {
         marca: motorObj.marca || "",
         modelo: motorObj.modelo || "",
         serial: motorObj.serial || "S/N",
-        observaciones: motorObj.observaciones || ""
+        observaciones: motorObj.observaciones || "",
+        alertas_fotos_recientes: typeof normalizeOrderPhotoAlertsList === "function"
+          ? normalizeOrderPhotoAlertsList(motorObj.alertas_fotos_recientes)
+          : (Array.isArray(motorObj.alertas_fotos_recientes) ? motorObj.alertas_fotos_recientes.slice(-15) : [])
       },
       notas_tecnicas: String(motorObj.notas_tecnicas || ""),
       galeria_fotos_pieza: Array.isArray(fotosPieza) && (fotosPieza.length || Number(qcMeta.photos_updated_at) > 0) ? fotosPieza : [DEMO_PHOTOS.camaraCorsa],
@@ -4699,6 +4739,14 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
       tempNewOrderState.galeriaRepuestos = tempNewOrderState.galeriaRepuestos.map((u) => (u === oldDataUrl ? newDriveUrl : u));
     }
   }
+  if (typeof tempEditOrderState !== "undefined" && tempEditOrderState) {
+    if (Array.isArray(tempEditOrderState.galeriaPieza)) {
+      tempEditOrderState.galeriaPieza = tempEditOrderState.galeriaPieza.map((u) => (u === oldDataUrl ? newDriveUrl : u));
+    }
+    if (Array.isArray(tempEditOrderState.galeriaRepuestos)) {
+      tempEditOrderState.galeriaRepuestos = tempEditOrderState.galeriaRepuestos.map((u) => (u === oldDataUrl ? newDriveUrl : u));
+    }
+  }
   if (typeof tempCrmPhotoUrl !== "undefined" && tempCrmPhotoUrl === oldDataUrl) {
     tempCrmPhotoUrl = newDriveUrl;
   }
@@ -4766,6 +4814,17 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
     if (Array.isArray(o.galeria_fotos_repuestos)) {
       o.galeria_fotos_repuestos.forEach((u, i) => {
         if (u === oldDataUrl) { o.galeria_fotos_repuestos[i] = newDriveUrl; changedDb = true; orderGallerySwapped = true; }
+      });
+    }
+    if (o.datos_motor && Array.isArray(o.datos_motor.alertas_fotos_recientes)) {
+      o.datos_motor.alertas_fotos_recientes.forEach((ev) => {
+        if (!ev || !Array.isArray(ev.urls)) return;
+        ev.urls.forEach((u, idx) => {
+          if (u === oldDataUrl) {
+            ev.urls[idx] = newDriveUrl;
+            changedDb = true;
+          }
+        });
       });
     }
     if (orderGallerySwapped) {
@@ -5641,6 +5700,12 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
   const s = serverOrd;
   const l = localOrd;
   const mergedPhotos = resolveOrderPhotosMerge(s, l, actorIsAdmin);
+  const mergedPhotoAlerts = typeof mergeOrderPhotoAlerts === "function"
+    ? mergeOrderPhotoAlerts(
+        s && s.datos_motor ? s.datos_motor.alertas_fotos_recientes : [],
+        l && l.datos_motor ? l.datos_motor.alertas_fotos_recientes : []
+      )
+    : [];
 
   // FIREWALL ESTRICTO PARA TÉCNICOS / RECEPCIÓN:
   // Jamás pueden sobrescribir montos, abonos, saldos, servicios, comprobantes ni retroceder etapas avanzadas.
@@ -5671,6 +5736,7 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
     out.fecha_fin_produccion = s.fecha_fin_produccion || l.fecha_fin_produccion || "";
     out.pdf_drive_url = s.pdf_drive_url || l.pdf_drive_url || "";
     out.notas_tecnicas = String(s.notas_tecnicas || "");
+    out.datos_motor = { ...(s.datos_motor || {}), alertas_fotos_recientes: mergedPhotoAlerts };
     out.galeria_fotos_pieza = mergedPhotos.galeria_fotos_pieza;
     out.galeria_fotos_repuestos = mergedPhotos.galeria_fotos_repuestos;
     out.photos_updated_at = mergedPhotos.photos_updated_at;
@@ -5709,6 +5775,11 @@ function mergeOrderRecordSmart(serverOrd, localOrd, actorIsAdmin) {
   return {
     ...s,
     ...metaWinner,
+    datos_motor: {
+      ...(s.datos_motor || {}),
+      ...(metaWinner.datos_motor || {}),
+      alertas_fotos_recientes: mergedPhotoAlerts
+    },
     notas_tecnicas: metaWinner.notas_tecnicas !== undefined ? String(metaWinner.notas_tecnicas || "") : String(s.notas_tecnicas || ""),
     // Dominio financiero protegido
     servicios_cliente: finWinner.servicios_cliente !== undefined ? finWinner.servicios_cliente : s.servicios_cliente,
@@ -7067,6 +7138,9 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
           const updatedMe = db.usuarios.find((u) => u.id_usuario === currentUser.id_usuario);
           if (updatedMe) currentUser = updatedMe;
           renderApp();
+          if (typeof checkAndShowPendingWorkerPhotoAlerts === "function") {
+            setTimeout(() => checkAndShowPendingWorkerPhotoAlerts(), 80);
+          }
         }
         updateCloudSyncBadge("online", json.data.serverTime || new Date().toLocaleTimeString());
 
@@ -8535,7 +8609,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v56.1 · Motor listo";
+      st.textContent = "v56.2 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -9615,6 +9689,9 @@ function loginSuccess(user, opts = {}) {
     if (prevUserId !== user.id_usuario && typeof resetLiveAccessAlertsState === "function") {
       resetLiveAccessAlertsState();
     }
+    if (typeof dismissInvasivePhotoAlertDomOnly === "function") {
+      dismissInvasivePhotoAlertDomOnly();
+    }
     const newSessionToken =
       (opts && opts.sessionToken) ||
       (alreadyClaimedOnServer ? getActiveSessionTokenForUser(user.id_usuario) : "") ||
@@ -9683,6 +9760,9 @@ function loginSuccess(user, opts = {}) {
 
     renderApp();
     showToast(`Sesión iniciada: ${user.nombre} (${user.rol_label || user.rol})`, "success");
+    if (typeof checkAndShowPendingWorkerPhotoAlerts === "function") {
+      setTimeout(() => checkAndShowPendingWorkerPhotoAlerts(), 280);
+    }
     Promise.resolve(claimPromise)
       .catch(() => false)
       .then(async (claimedOk) => {
@@ -9737,6 +9817,9 @@ function logout() {
   currentUser = null;
   if (typeof resetLiveAccessAlertsState === "function") {
     resetLiveAccessAlertsState();
+  }
+  if (typeof dismissInvasivePhotoAlertDomOnly === "function") {
+    dismissInvasivePhotoAlertDomOnly();
   }
   if (typeof deviceActivityState !== "undefined" && deviceActivityState) {
     deviceActivityState.data = null;
@@ -22255,6 +22338,12 @@ function closeModal(userInitiated = false) {
       }
     }, 900);
   }
+  // v56.2: Al cerrar un modal, revisar si había alertas invasivas de fotos nuevas pendientes para el trabajador
+  if (currentUser && !isAnyModalOpen() && typeof checkAndShowPendingWorkerPhotoAlerts === "function") {
+    setTimeout(() => {
+      if (!isAnyModalOpen()) checkAndShowPendingWorkerPhotoAlerts();
+    }, 140);
+  }
 }
 
 /* ==================== V31: INSPECTOR RÁPIDO DE ORDEN / TROQUEL ==================== */
@@ -25142,7 +25231,8 @@ function saveNewOrder(targetMode = false) {
       marca,
       modelo,
       serial,
-      observaciones: obs || (isGenericMigration ? "Orden migrada del sistema anterior." : "Recepción inicial con registro fotográfico.")
+      observaciones: obs || (isGenericMigration ? "Orden migrada del sistema anterior." : "Recepción inicial con registro fotográfico."),
+      alertas_fotos_recientes: []
     },
     notas_tecnicas: notasTecnicas,
     galeria_fotos_pieza: tempNewOrderState.galeriaPieza.length ? tempNewOrderState.galeriaPieza : [DEMO_PHOTOS.camaraCorsa],
@@ -25217,6 +25307,16 @@ function saveNewOrder(targetMode = false) {
   });
 
   db.ordenes.unshift(newOrder);
+
+  // v56.2: Registrar alertas de fotos nuevas si se subieron fotos reales de Pieza o Repuestos en Nueva Orden
+  if (typeof registerOrderPhotoAlertsDelta === "function") {
+    if (Array.isArray(tempNewOrderState.galeriaPieza) && tempNewOrderState.galeriaPieza.length > 0) {
+      registerOrderPhotoAlertsDelta(newOrder, "pieza", [], tempNewOrderState.galeriaPieza, { silentToast: true });
+    }
+    if (Array.isArray(tempNewOrderState.galeriaRepuestos) && tempNewOrderState.galeriaRepuestos.length > 0) {
+      registerOrderPhotoAlertsDelta(newOrder, "repuestos", [], tempNewOrderState.galeriaRepuestos, { silentToast: true });
+    }
+  }
 
   db.bitacora.push({
     id_mensaje: "MSG-" + Date.now(),
@@ -29501,6 +29601,7 @@ async function handleWaExtraPhotoUpload(orderId, inputEl) {
   const targetArr = scopeKey === "delivery"
     ? (Array.isArray(order.galeria_fotos_entrega) ? order.galeria_fotos_entrega : (order.galeria_fotos_entrega = []))
     : (Array.isArray(order.galeria_fotos_pieza) ? order.galeria_fotos_pieza : (order.galeria_fotos_pieza = []));
+  const prevUrls = targetArr.slice();
 
   sc.uploading = true;
   sc.touched = true;
@@ -29550,14 +29651,26 @@ async function handleWaExtraPhotoUpload(orderId, inputEl) {
       const nowTs = Date.now();
       order.photos_updated_at = Math.max(nowTs, (Number(order.photos_updated_at) || 0) + 1);
       order.updated_at = Math.max(nowTs, (Number(order.updated_at) || 0) + 1);
+      let waPhotoAlertEv = null;
+      if (scopeKey !== "delivery" && typeof registerOrderPhotoAlertsDelta === "function") {
+        waPhotoAlertEv = registerOrderPhotoAlertsDelta(order, "pieza", prevUrls, targetArr, { silentToast: true });
+      }
       saveDatabase(`Foto WhatsApp (${scopeKey === "delivery" ? "Entrega" : "Recepción"}) #${order.codigo_troquel}`);
       renderScreen();
-      showToast(
-        uploadedCount > 1
-          ? `📸 ${uploadedCount} fotos guardadas en la orden y listas para enviar.`
-          : "📸 Foto guardada en la orden y lista para enviar.",
-        "success"
-      );
+      if (waPhotoAlertEv && waPhotoAlertEv._notifiedWorkers && waPhotoAlertEv._notifiedWorkers.length) {
+        showToast(
+          `🔔 Alerta de foto de pieza enviada a: ${waPhotoAlertEv._notifiedWorkers.join(", ")}`,
+          "success",
+          5200
+        );
+      } else {
+        showToast(
+          uploadedCount > 1
+            ? `📸 ${uploadedCount} fotos guardadas en la orden y listas para enviar.`
+            : "📸 Foto guardada en la orden y lista para enviar.",
+          "success"
+        );
+      }
     }
   } catch (err) {
     showToast("No se pudo procesar alguna foto seleccionada.", "error");
@@ -33297,7 +33410,7 @@ function renderWorkerPanelScreen() {
     const orderedRows = [...pendingSubtasks, ...doneSubtasks];
 
     return `
-      <div class="worker-tapa-card worker-tapa-card--compact ${isAllDone ? "worker-tapa-card--done" : ""} ${ord.devuelto_calidad ? "worker-tapa-card--rejected" : ""}">
+      <div id="worker-order-card-${escapeHtml(ord.id_orden)}" data-worker-order-id="${escapeHtml(ord.id_orden)}" class="worker-tapa-card worker-tapa-card--compact ${isAllDone ? "worker-tapa-card--done" : ""} ${ord.devuelto_calidad ? "worker-tapa-card--rejected" : ""}">
         <!-- CABECERA COMPACTA DEL TROQUEL -->
         <div class="worker-tapa-header worker-tapa-header--compact">
           <div class="worker-tapa-brand worker-tapa-brand--compact">
@@ -36040,7 +36153,7 @@ function openWorkerPayrollVoucherModal(workerName, period, amount, taskCount) {
 /* ============================================================================
    INSPECTOR VISUAL DE LAS 2 GALERÍAS Y MODAL COMPLETO DE BITÁCORA / CHAT
    ============================================================================ */
-function openDualGalleryInspector(orderId) {
+function openDualGalleryInspector(orderId, focusSection = "") {
   const order = db.ordenes.find((o) => o.id_orden === orderId);
   if (!order) return;
 
@@ -36197,7 +36310,7 @@ function openDualGalleryInspector(orderId) {
     icon: "fa-images",
     wide: true,
     body: `
-      <div class="form-section-box">
+      <div id="dual-gallery-sec-pieza" class="form-section-box">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
           <div class="form-section-title" style="margin-bottom:0;">
             <i class="fas fa-photo-film"></i> Galería 1: Fotos y Videos del Estado de la Pieza (${(order.galeria_fotos_pieza || []).length})
@@ -36222,7 +36335,7 @@ function openDualGalleryInspector(orderId) {
         </div>
       </div>
 
-      <div class="form-section-box" style="border-color:rgba(245,196,0,0.6); background:rgba(245,196,0,0.04);">
+      <div id="dual-gallery-sec-repuestos" class="form-section-box" style="border-color:rgba(245,196,0,0.6); background:rgba(245,196,0,0.04);">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
           <div class="form-section-title" style="color:#b45309; margin-bottom:0;">
             <i class="fas fa-photo-film"></i> Galería 2: Fotos y Videos de Repuestos del Cliente (${(order.galeria_fotos_repuestos || []).length})
@@ -36255,6 +36368,15 @@ function openDualGalleryInspector(orderId) {
     `,
     footer: `<button type="button" class="btn btn--primary" onclick="closeModal()">Cerrar Visor</button>`
   });
+
+  if (focusSection === "repuestos" || focusSection === "pieza") {
+    setTimeout(() => {
+      const secEl = document.getElementById(focusSection === "repuestos" ? "dual-gallery-sec-repuestos" : "dual-gallery-sec-pieza");
+      if (secEl && typeof secEl.scrollIntoView === "function") {
+        secEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 90);
+  }
 }
 
 async function deleteOrderGalleryPhoto(orderId, galleryType, idx) {
@@ -36288,8 +36410,12 @@ async function deleteOrderGalleryPhoto(orderId, galleryType, idx) {
   }
   if (!confirmed) return false;
 
+  const removedUrl = arr[index];
   arr.splice(index, 1);
   order[field] = arr;
+  if (typeof pruneDeletedUrlFromOrderPhotoAlerts === "function") {
+    pruneDeletedUrlFromOrderPhotoAlerts(order, galleryType, removedUrl);
+  }
   order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
   order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
 
@@ -36342,13 +36468,23 @@ async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
       showToast(up.error || "No se pudo subir el nuevo video.", "error");
       return false;
     }
+    const prevReplaceUrls = (order[field] || []).slice();
     order[field][index] = up.url;
     order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
     order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+    let repVidAlert = null;
+    if (typeof registerOrderPhotoAlertsDelta === "function") {
+      repVidAlert = registerOrderPhotoAlertsDelta(order, galleryType, prevReplaceUrls, order[field], { silentToast: true });
+    }
     saveDatabase(`Video reemplazado (${label}) Troquel #${order.codigo_troquel}`);
     openDualGalleryInspector(orderId);
     renderApp();
-    showToast(`Archivo #${index + 1} reemplazado por video en la Nube (${orderFolder}).`, "success");
+    if (repVidAlert && repVidAlert._notifiedWorkers && repVidAlert._notifiedWorkers.length) {
+      const kindLbl = galleryType === "repuestos" ? "repuesto" : "foto de pieza";
+      showToast(`🔔 Alerta de ${kindLbl} enviada a: ${repVidAlert._notifiedWorkers.join(", ")}`, "success", 5200);
+    } else {
+      showToast(`Archivo #${index + 1} reemplazado por video en la Nube (${orderFolder}).`, "success");
+    }
     if (typeof flushCloudPush === "function") {
       flushCloudPush(true, `Video reemplazado Troquel #${order.codigo_troquel}`).catch(() => {});
     }
@@ -36362,9 +36498,14 @@ async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
   }
 
   const localPreview = compressed.getFallback();
+  const prevReplaceImgUrls = (order[field] || []).slice();
   order[field][index] = localPreview;
   order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
   order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
+  let repImgAlert = null;
+  if (typeof registerOrderPhotoAlertsDelta === "function") {
+    repImgAlert = registerOrderPhotoAlertsDelta(order, galleryType, prevReplaceImgUrls, order[field], { silentToast: true });
+  }
 
   if (event && event.target) {
     try { event.target.value = ""; } catch (e) {}
@@ -36373,7 +36514,12 @@ async function replaceOrderGalleryPhoto(event, orderId, galleryType, idx) {
   saveDatabase(`Foto reemplazada (${label}) Troquel #${order.codigo_troquel}`);
   openDualGalleryInspector(orderId);
   renderApp();
-  showToast(`Foto #${index + 1} reemplazada · respaldando en la Nube (${orderFolder})...`, "success");
+  if (repImgAlert && repImgAlert._notifiedWorkers && repImgAlert._notifiedWorkers.length) {
+    const kindLbl = galleryType === "repuestos" ? "repuesto" : "foto de pieza";
+    showToast(`🔔 Alerta de ${kindLbl} enviada a: ${repImgAlert._notifiedWorkers.join(", ")}`, "success", 5200);
+  } else {
+    showToast(`Foto #${index + 1} reemplazada · respaldando en la Nube (${orderFolder})...`, "success");
+  }
 
   if (typeof flushCloudPush === "function") {
     flushCloudPush(true, `Foto reemplazada Troquel #${order.codigo_troquel}`).catch(() => {});
@@ -36419,6 +36565,8 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
     const targetArr = galleryType === "pieza"
       ? (order.galeria_fotos_pieza || (order.galeria_fotos_pieza = []))
       : (order.galeria_fotos_repuestos || (order.galeria_fotos_repuestos = []));
+    const prevGalleryUrls = targetArr.slice();
+    let batchAlertEvent = null;
     let addedImages = 0;
     let addedVideos = 0;
 
@@ -36434,12 +36582,20 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
             addedImages++;
           }
         });
+        if (typeof registerOrderPhotoAlertsDelta === "function") {
+          batchAlertEvent = registerOrderPhotoAlertsDelta(order, galleryType, prevGalleryUrls, targetArr, { silentToast: true });
+        }
         order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
         order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
         saveDatabase(`Fotos agregadas Troquel #${order.codigo_troquel}`);
         openDualGalleryInspector(orderId);
         renderApp();
-        showToast(`${validItems.length} foto(s) agregada(s) · respaldando en la Nube (${orderFolder})...`, "info");
+        if (batchAlertEvent && batchAlertEvent._notifiedWorkers && batchAlertEvent._notifiedWorkers.length && !videoFiles.length) {
+          const kindLbl = galleryType === "repuestos" ? "repuesto" : "foto de pieza";
+          showToast(`🔔 Alerta de ${kindLbl} enviada a: ${batchAlertEvent._notifiedWorkers.join(", ")}`, "success", 5200);
+        } else {
+          showToast(`${validItems.length} foto(s) agregada(s) · respaldando en la Nube (${orderFolder})...`, "info");
+        }
 
         Promise.all(
           validItems.map(async (item) => {
@@ -36469,9 +36625,16 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
           category
         });
         if (up.ok && up.url) {
+          const prevVidUrls = targetArr.slice();
           if (!targetArr.includes(up.url)) {
             targetArr.push(up.url);
             addedVideos++;
+          }
+          if (typeof registerOrderPhotoAlertsDelta === "function") {
+            batchAlertEvent = registerOrderPhotoAlertsDelta(order, galleryType, prevVidUrls, targetArr, {
+              silentToast: true,
+              existingEvent: batchAlertEvent
+            }) || batchAlertEvent;
           }
           order.photos_updated_at = Math.max(Date.now(), (Number(order.photos_updated_at) || 0) + 1);
           order.updated_at = Math.max(Date.now(), (Number(order.updated_at) || 0) + 1);
@@ -36483,8 +36646,14 @@ async function handleInspectionMultiUpload(event, orderId, galleryType) {
           showToast(up.error || "No se pudo subir el video a Nube Cloudflare.", "error");
         }
       }
-      if (addedVideos > 0 && typeof flushCloudPush === "function") {
-        flushCloudPush(true, `Videos agregados Troquel #${order.codigo_troquel}`).catch(() => {});
+      if (addedVideos > 0) {
+        if (batchAlertEvent && batchAlertEvent._notifiedWorkers && batchAlertEvent._notifiedWorkers.length) {
+          const kindLbl = galleryType === "repuestos" ? "repuesto" : "foto de pieza";
+          showToast(`🔔 Alerta de ${kindLbl} enviada a: ${batchAlertEvent._notifiedWorkers.join(", ")}`, "success", 5200);
+        }
+        if (typeof flushCloudPush === "function") {
+          flushCloudPush(true, `Videos agregados Troquel #${order.codigo_troquel}`).catch(() => {});
+        }
       }
     }
 
@@ -41176,6 +41345,764 @@ function formatRoleFriendlyLabel(rol) {
   return rol || "Personal";
 }
 
+/* ============================================================================
+   v56.2: ALERTAS INVASIVAS DE FOTOS NUEVAS (REPUESTOS Y PIEZA) PARA TRABAJADORES
+   - Persiste eventos compactos en orden.datos_motor.alertas_fotos_recientes
+     (0 cambios en Worker Cloudflare, D1 ni Code.gs; sincroniza vía datos_motor_json)
+   - Se dispara en vivo por polling y al abrir/iniciar sesión (vigencia 72 h)
+   - Exclusivo para trabajadores técnicos/operativos asignados en subtareas
+   - Confirmación persistente en localStorage (RENACER_SEEN_PHOTO_ALERTS_V1)
+   ============================================================================ */
+const SEEN_PHOTO_ALERTS_STORAGE_KEY = "RENACER_SEEN_PHOTO_ALERTS_V1";
+const PHOTO_ALERT_MAX_AGE_MS = 72 * 60 * 60 * 1000;
+const MAX_ORDER_PHOTO_ALERTS = 15;
+const MAX_SEEN_PHOTO_ALERTS_PER_USER = 200;
+const PHOTO_ALERT_TRIGGER_ROLES = new Set(["admin", "jefe_taller", "gerencia", "recepcion", "inventario"]);
+const PHOTO_ALERT_INACTIVE_STAGES = new Set([
+  "entregado",
+  "entregada",
+  "archivado",
+  "archivada",
+  "anulado",
+  "anulada",
+  "cancelado",
+  "cancelada"
+]);
+
+let invasivePhotoAlertState = {
+  active: false,
+  queue: [],
+  currentIndex: 0,
+  totalInBatch: 0,
+  lastFeedbackEventId: ""
+};
+
+function isRealOrderPhotoUrl(url) {
+  const s = safeUrl(url);
+  if (!s) return false;
+  if (s.startsWith("data:image/svg+xml")) return false;
+  if (typeof DEMO_PHOTOS === "object" && DEMO_PHOTOS) {
+    const vals = Object.values(DEMO_PHOTOS);
+    if (vals.includes(s)) return false;
+  }
+  return true;
+}
+
+function canUserEmitOrderPhotoAlert(user) {
+  if (!user || isExternalUser(user)) return false;
+  const rol = String(user.rol || "").toLowerCase().trim();
+  return PHOTO_ALERT_TRIGGER_ROLES.has(rol);
+}
+
+function isUserEligibleForInvasivePhotoAlert(user) {
+  if (!user || user.activo === false || isExternalUser(user)) return false;
+  const rol = String(user.rol || "").toLowerCase().trim();
+  if (rol === "tecnico") return true;
+  if (!rol || PHOTO_ALERT_TRIGGER_ROLES.has(rol) || rol === "outsourcing") return false;
+  return true;
+}
+
+function isOrderClosedOrTrashedForPhotoAlert(order, sourceDb) {
+  if (!order || !order.id_orden) return true;
+  const st = String(order.estado_actual || "").trim().toLowerCase();
+  if (PHOTO_ALERT_INACTIVE_STAGES.has(st)) return true;
+  const targetDb = sourceDb || db;
+  if (targetDb && Array.isArray(targetDb.ordenes)) {
+    const existsInActive = targetDb.ordenes.some((o) => o && String(o.id_orden) === String(order.id_orden));
+    if (!existsInActive) return true;
+  }
+  return false;
+}
+
+function normalizeOrderPhotoAlertsList(list) {
+  if (!Array.isArray(list)) return [];
+  const byId = new Map();
+  list.forEach((raw) => {
+    if (!raw || typeof raw !== "object") return;
+    const id = String(raw.id || "").trim();
+    const tipo = raw.tipo === "repuestos" ? "repuestos" : (raw.tipo === "pieza" ? "pieza" : "");
+    const createdAt = String(raw.created_at || "").trim();
+    if (!id || !tipo || !createdAt) return;
+    const urls = [];
+    const seenU = new Set();
+    (Array.isArray(raw.urls) ? raw.urls : []).forEach((u) => {
+      const clean = safeUrl(u);
+      if (!clean || seenU.has(clean)) return;
+      seenU.add(clean);
+      urls.push(clean);
+    });
+    const count = Math.max(urls.length, Number(raw.count) || 0, 1);
+    const normalized = {
+      id,
+      tipo,
+      urls: urls.slice(0, 12),
+      count,
+      subido_por: String(raw.subido_por || "Gerencia").trim().slice(0, 80),
+      subido_por_id: String(raw.subido_por_id || "").trim().slice(0, 60),
+      created_at: createdAt
+    };
+    byId.set(id, normalized);
+  });
+  const arr = Array.from(byId.values());
+  arr.sort((a, b) => {
+    const ta = Date.parse(a.created_at) || 0;
+    const tb = Date.parse(b.created_at) || 0;
+    return ta !== tb ? ta - tb : String(a.id).localeCompare(String(b.id));
+  });
+  return arr.slice(-MAX_ORDER_PHOTO_ALERTS);
+}
+
+function mergeOrderPhotoAlerts(serverList, localList) {
+  const sArr = normalizeOrderPhotoAlertsList(serverList);
+  const lArr = normalizeOrderPhotoAlertsList(localList);
+  if (!sArr.length && !lArr.length) return [];
+  const byId = new Map();
+  const scoreHttpUrls = (ev) => (Array.isArray(ev.urls) ? ev.urls.filter((u) => /^https?:\/\//i.test(u)).length : 0);
+
+  const upsert = (ev) => {
+    const existing = byId.get(ev.id);
+    if (!existing) {
+      byId.set(ev.id, { ...ev, urls: (ev.urls || []).slice() });
+      return;
+    }
+    const preferNew = scoreHttpUrls(ev) > scoreHttpUrls(existing) || (ev.urls.length > existing.urls.length);
+    const primary = preferNew ? ev : existing;
+    const secondary = preferNew ? existing : ev;
+    const mergedUrls = [];
+    const seen = new Set();
+    const pushU = (u) => {
+      const c = safeUrl(u);
+      if (!c || seen.has(c)) return;
+      seen.add(c);
+      mergedUrls.push(c);
+    };
+    (primary.urls || []).forEach(pushU);
+    (secondary.urls || []).forEach((u) => {
+      // No re-inyectar data:image viejo si ya tenemos el mismo conteo en HTTP
+      if (String(u).startsWith("data:") && mergedUrls.filter((x) => /^https?:\/\//i.test(x)).length >= Math.max(primary.count, secondary.count)) {
+        return;
+      }
+      pushU(u);
+    });
+    byId.set(ev.id, {
+      ...primary,
+      urls: mergedUrls.slice(0, 12),
+      count: Math.max(primary.count, secondary.count, mergedUrls.length)
+    });
+  };
+
+  sArr.forEach(upsert);
+  lArr.forEach(upsert);
+  return normalizeOrderPhotoAlertsList(Array.from(byId.values()));
+}
+
+function pruneDeletedUrlFromOrderPhotoAlerts(order, tipo, removedUrl) {
+  if (!order || !order.datos_motor || !Array.isArray(order.datos_motor.alertas_fotos_recientes)) return;
+  const targetUrl = String(removedUrl || "").trim();
+  if (!targetUrl) return;
+  const next = [];
+  order.datos_motor.alertas_fotos_recientes.forEach((ev) => {
+    if (!ev || (tipo && ev.tipo !== tipo)) {
+      if (ev) next.push(ev);
+      return;
+    }
+    const filtered = (Array.isArray(ev.urls) ? ev.urls : []).filter((u) => String(u || "").trim() !== targetUrl);
+    if (filtered.length > 0) {
+      next.push({ ...ev, urls: filtered, count: filtered.length });
+    }
+  });
+  order.datos_motor.alertas_fotos_recientes = next.slice(-MAX_ORDER_PHOTO_ALERTS);
+}
+
+function getOrderPhotoAlertTargetWorkers(order, uploaderUserId, sourceDb) {
+  const targetDb = sourceDb || db;
+  if (!order || !order.id_orden || !targetDb) return [];
+  const uploaderId = String(uploaderUserId || "").trim();
+  const orderSubs = (targetDb.subtareas || []).filter((s) => s && String(s.orden_id) === String(order.id_orden) && s.tecnico_id);
+  if (!orderSubs.length) return [];
+  const assignedTechIds = new Set(orderSubs.map((s) => String(s.tecnico_id || "").trim()).filter(Boolean));
+  const seenNames = new Set();
+  const workers = [];
+  (targetDb.usuarios || []).forEach((u) => {
+    if (!u || !isUserEligibleForInvasivePhotoAlert(u)) return;
+    const uid = String(u.id_usuario || u.id || "").trim();
+    if (!uid || uid === uploaderId) return;
+    const scopeIds = typeof getWorkerPanelScopeIds === "function" ? getWorkerPanelScopeIds(uid) : [uid];
+    const isAssigned = scopeIds.some((sid) => assignedTechIds.has(String(sid)));
+    if (!isAssigned) return;
+    const displayName = String(u.nombre || uid).trim();
+    if (displayName && !seenNames.has(displayName)) {
+      seenNames.add(displayName);
+      workers.push({ id_usuario: uid, nombre: displayName });
+    }
+  });
+  return workers;
+}
+
+function registerOrderPhotoAlertsDelta(order, tipo, prevUrls, nextUrls, opts = {}) {
+  const normTipo = tipo === "repuestos" ? "repuestos" : (tipo === "pieza" ? "pieza" : "");
+  if (!order || !normTipo) return null;
+  const actor = opts.actor || currentUser;
+  if (!canUserEmitOrderPhotoAlert(actor)) return null;
+  if (isOrderClosedOrTrashedForPhotoAlert(order, opts.db || db)) return null;
+
+  const prevSet = new Set(
+    (Array.isArray(prevUrls) ? prevUrls : [])
+      .map((u) => String(u || "").trim())
+      .filter(Boolean)
+  );
+  const nuevasUrls = [];
+  const seenNew = new Set();
+  (Array.isArray(nextUrls) ? nextUrls : []).forEach((raw) => {
+    const u = String(raw || "").trim();
+    if (!u || prevSet.has(u) || seenNew.has(u)) return;
+    if (!isRealOrderPhotoUrl(u)) return;
+    seenNew.add(u);
+    nuevasUrls.push(u);
+  });
+
+  if (!nuevasUrls.length) return null;
+
+  if (!order.datos_motor || typeof order.datos_motor !== "object") {
+    order.datos_motor = { tipo_pieza: "", marca: "", modelo: "", serial: "S/N", observaciones: "" };
+  }
+  if (!Array.isArray(order.datos_motor.alertas_fotos_recientes)) {
+    order.datos_motor.alertas_fotos_recientes = [];
+  }
+
+  const actorId = String(actor.id_usuario || actor.id || "").trim();
+  const actorName = String(actor.nombre || "Gerencia").trim();
+  const targetWorkers = getOrderPhotoAlertTargetWorkers(order, actorId, opts.db || db);
+  const targetWorkerNames = targetWorkers.map((w) => w.nombre);
+
+  // Si se pasa existingEvent (ej. fotos + video en el mismo lote de subida), agrupar en 1 solo evento
+  let eventObj = opts.existingEvent && order.datos_motor.alertas_fotos_recientes.find((e) => e && e.id === opts.existingEvent.id && e.tipo === normTipo);
+  if (eventObj) {
+    const existingSet = new Set(Array.isArray(eventObj.urls) ? eventObj.urls : []);
+    nuevasUrls.forEach((u) => {
+      if (!existingSet.has(u) && eventObj.urls.length < 12) {
+        eventObj.urls.push(u);
+        existingSet.add(u);
+      }
+    });
+    eventObj.count = Math.max(eventObj.urls.length, Number(eventObj.count) || 0);
+  } else {
+    eventObj = {
+      id: `PALT-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      tipo: normTipo,
+      urls: nuevasUrls.slice(0, 12),
+      count: nuevasUrls.length,
+      subido_por: actorName,
+      subido_por_id: actorId,
+      created_at: new Date().toISOString()
+    };
+    order.datos_motor.alertas_fotos_recientes.push(eventObj);
+    if (order.datos_motor.alertas_fotos_recientes.length > MAX_ORDER_PHOTO_ALERTS) {
+      order.datos_motor.alertas_fotos_recientes = order.datos_motor.alertas_fotos_recientes.slice(-MAX_ORDER_PHOTO_ALERTS);
+    }
+  }
+
+  // Metadato no enumerable para feedback inmediato en la UI de Gerencia sin ensuciar JSON.stringify
+  try {
+    Object.defineProperty(eventObj, "_notifiedWorkers", {
+      value: targetWorkerNames,
+      enumerable: false,
+      configurable: true,
+      writable: true
+    });
+  } catch (e) {}
+
+  if (!opts.silentToast && targetWorkerNames.length > 0 && typeof showToast === "function") {
+    const kindLbl = normTipo === "repuestos" ? "repuesto" : "foto de pieza";
+    showToast(`🔔 Alerta de ${kindLbl} enviada a: ${targetWorkerNames.join(", ")}`, "success", 5200);
+  }
+
+  return eventObj;
+}
+
+function getSeenPhotoAlertsMap() {
+  try {
+    const raw = localStorage.getItem(SEEN_PHOTO_ALERTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function getSeenPhotoAlertIds(userId) {
+  const uid = String(userId || "").trim();
+  if (!uid) return new Set();
+  const map = getSeenPhotoAlertsMap();
+  const list = Array.isArray(map[uid]) ? map[uid] : [];
+  return new Set(list.map((id) => String(id || "").trim()).filter(Boolean));
+}
+
+function markPhotoAlertSeen(userId, eventId) {
+  const uid = String(userId || "").trim();
+  const eid = String(eventId || "").trim();
+  if (!uid || !eid) return false;
+  try {
+    const map = getSeenPhotoAlertsMap();
+    const cur = Array.isArray(map[uid]) ? map[uid].map((x) => String(x || "").trim()).filter(Boolean) : [];
+    if (!cur.includes(eid)) {
+      cur.push(eid);
+    }
+    map[uid] = cur.slice(-MAX_SEEN_PHOTO_ALERTS_PER_USER);
+    localStorage.setItem(SEEN_PHOTO_ALERTS_STORAGE_KEY, JSON.stringify(map));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function resolvePhotoAlertMediaUrls(order, alertEvent) {
+  const rawList = Array.isArray(alertEvent && alertEvent.urls) ? alertEvent.urls : [];
+  const valid = [];
+  const seen = new Set();
+  rawList.forEach((u) => {
+    const c = safeUrl(u);
+    if (c && isRealOrderPhotoUrl(c) && !seen.has(c)) {
+      seen.add(c);
+      valid.push(c);
+    }
+  });
+  if (valid.length > 0) return valid;
+  // Respaldo seguro si las URLs inline temporales se recortaron antes de completar el respaldo en R2
+  const field = alertEvent && alertEvent.tipo === "repuestos" ? "galeria_fotos_repuestos" : "galeria_fotos_pieza";
+  const gallery = Array.isArray(order && order[field]) ? order[field].filter((u) => isRealOrderPhotoUrl(u)) : [];
+  if (!gallery.length) return [];
+  const expected = Math.max(1, Math.min(12, Number(alertEvent && alertEvent.count) || 1));
+  return gallery.slice(-expected);
+}
+
+function collectPendingWorkerPhotoAlerts(user, sourceDb, nowMs) {
+  const targetUser = user !== undefined ? user : currentUser;
+  const targetDb = sourceDb || db;
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  if (!targetUser || !targetDb || !isUserEligibleForInvasivePhotoAlert(targetUser)) return [];
+
+  const uid = String(targetUser.id_usuario || targetUser.id || "").trim();
+  if (!uid) return [];
+  const scopeIds = new Set(
+    (typeof getWorkerPanelScopeIds === "function" ? getWorkerPanelScopeIds(uid) : [uid]).map((x) => String(x || "").trim())
+  );
+  scopeIds.add(uid);
+
+  const seenIds = getSeenPhotoAlertIds(uid);
+  const subsByOrder = new Map();
+  (targetDb.subtareas || []).forEach((s) => {
+    if (!s || !s.orden_id || !s.tecnico_id) return;
+    if (!scopeIds.has(String(s.tecnico_id).trim())) return;
+    const oid = String(s.orden_id);
+    if (!subsByOrder.has(oid)) subsByOrder.set(oid, []);
+    subsByOrder.get(oid).push(s);
+  });
+
+  if (subsByOrder.size === 0) return [];
+
+  const pending = [];
+  (targetDb.ordenes || []).forEach((order) => {
+    if (!order || !order.id_orden) return;
+    if (isOrderClosedOrTrashedForPhotoAlert(order, targetDb)) return;
+    const mySubtasks = subsByOrder.get(String(order.id_orden));
+    if (!mySubtasks || mySubtasks.length === 0) return;
+
+    const alerts = order.datos_motor && Array.isArray(order.datos_motor.alertas_fotos_recientes)
+      ? order.datos_motor.alertas_fotos_recientes
+      : [];
+    if (!alerts.length) return;
+
+    alerts.forEach((ev) => {
+      if (!ev || !ev.id || (ev.tipo !== "repuestos" && ev.tipo !== "pieza")) return;
+      if (String(ev.subido_por_id || "").trim() === uid) return;
+      if (seenIds.has(String(ev.id).trim())) return;
+      const evTs = Date.parse(String(ev.created_at || ""));
+      if (!Number.isFinite(evTs)) return;
+      const ageMs = now - evTs;
+      if (ageMs > PHOTO_ALERT_MAX_AGE_MS || evTs > now + 10 * 60 * 1000) return;
+
+      const mediaUrls = resolvePhotoAlertMediaUrls(order, ev);
+      if (!mediaUrls.length) return;
+
+      pending.push({
+        alert: ev,
+        order,
+        mySubtasks,
+        mediaUrls,
+        ts: evTs
+      });
+    });
+  });
+
+  pending.sort((a, b) => a.ts - b.ts || String(a.alert.id).localeCompare(String(b.alert.id)));
+  return pending;
+}
+
+function formatPhotoAlertRelativeTime(isoStr, nowMs) {
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const ts = Date.parse(String(isoStr || ""));
+  if (!Number.isFinite(ts)) return "Recién subida";
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  let rel = "Hace instantes";
+  if (diffSec < 60) {
+    rel = "Hace instantes";
+  } else if (diffSec < 3600) {
+    const mins = Math.floor(diffSec / 60);
+    rel = `Hace ${mins} min`;
+  } else if (diffSec < 86400) {
+    const hrs = Math.floor(diffSec / 3600);
+    rel = `Hace ${hrs} h`;
+  } else {
+    const days = Math.floor(diffSec / 86400);
+    rel = days === 1 ? "Hace 1 día" : `Hace ${days} días`;
+  }
+  let clock = "";
+  try {
+    const d = new Date(ts);
+    const h24 = d.getHours();
+    const m = String(d.getMinutes()).padStart(2, "0");
+    const ampm = h24 >= 12 ? "PM" : "AM";
+    const h12 = h24 % 12 || 12;
+    clock = `${h12}:${m} ${ampm}`;
+  } catch (e) {}
+  return clock ? `${rel} · ${clock}` : rel;
+}
+
+function triggerInvasivePhotoAlertFeedback(tipo) {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate([250, 120, 250, 120, 350]);
+    }
+  } catch (e) {}
+  try {
+    const AudioCtx = typeof window !== "undefined" && (window.AudioContext || window.webkitAudioContext);
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      const playTone = (freq, offsetSec, durSec, peak) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + offsetSec);
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime + offsetSec);
+        gain.gain.exponentialRampToValueAtTime(peak, ctx.currentTime + offsetSec + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + offsetSec + durSec);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + offsetSec);
+        osc.stop(ctx.currentTime + offsetSec + durSec + 0.02);
+      };
+      if (tipo === "repuestos") {
+        playTone(880, 0.0, 0.16, 0.18);
+        playTone(1174.66, 0.19, 0.24, 0.22);
+      } else {
+        playTone(783.99, 0.0, 0.16, 0.18);
+        playTone(1046.5, 0.19, 0.24, 0.22);
+      }
+      setTimeout(() => {
+        try { ctx.close(); } catch (e0) {}
+      }, 850);
+    }
+  } catch (e) {}
+}
+
+function dismissInvasivePhotoAlertDomOnly() {
+  invasivePhotoAlertState = {
+    active: false,
+    queue: [],
+    currentIndex: 0,
+    totalInBatch: 0,
+    lastFeedbackEventId: ""
+  };
+  try {
+    const el = document.getElementById("renacer-invasive-photo-alert");
+    if (el) el.remove();
+  } catch (e) {}
+}
+
+function handleInvasivePhotoAlertBackdropTap(event) {
+  if (event && event.target && event.target.id !== "renacer-invasive-photo-alert") return;
+  try {
+    const card = document.querySelector("#renacer-invasive-photo-alert .ipa-card");
+    if (card) {
+      card.classList.remove("ipa-shake");
+      void card.offsetWidth;
+      card.classList.add("ipa-shake");
+      setTimeout(() => card.classList.remove("ipa-shake"), 380);
+    }
+  } catch (e) {}
+}
+
+function openInvasivePhotoAlertLightbox(mediaIdx) {
+  const item = invasivePhotoAlertState.queue[invasivePhotoAlertState.currentIndex];
+  if (!item || !Array.isArray(item.mediaUrls) || !item.mediaUrls.length) return;
+  const idx = Math.max(0, Math.min(item.mediaUrls.length - 1, Number(mediaIdx) || 0));
+  const targetUrl = safeUrl(item.mediaUrls[idx]);
+  if (!targetUrl) return;
+  const safeGallery = item.mediaUrls.map((u) => safeUrl(u)).filter(Boolean);
+  const label = item.alert.tipo === "repuestos" ? "Repuestos" : "Pieza";
+  const title = `Troquel #${escapeHtml(item.order.codigo_troquel)} · ${label} (${idx + 1}/${safeGallery.length})`;
+  if (typeof openPhotoLightbox === "function") {
+    openPhotoLightbox(targetUrl, title, safeGallery, idx);
+  }
+}
+
+function renderInvasivePhotoAlertModal() {
+  if (typeof document === "undefined" || !document.body) return false;
+  const item = invasivePhotoAlertState.queue[invasivePhotoAlertState.currentIndex];
+  if (!item) {
+    dismissInvasivePhotoAlertDomOnly();
+    return false;
+  }
+
+  const ev = item.alert;
+  const order = item.order;
+  const isRep = ev.tipo === "repuestos";
+  const troquelTxt = escapeHtml(order.codigo_troquel || order.id_orden || "");
+  const motorParts = [
+    order.datos_motor && order.datos_motor.marca ? String(order.datos_motor.marca).trim() : "",
+    order.datos_motor && order.datos_motor.modelo ? String(order.datos_motor.modelo).trim() : ""
+  ].filter(Boolean);
+  const motorTxt = escapeHtml(motorParts.join(" ") || "Motor / Pieza en Taller");
+  const clienteTxt = escapeHtml(order.nombre_cliente || "Cliente del Taller");
+  const subidoPorTxt = escapeHtml(ev.subido_por || "Gerencia");
+  const timeTxt = escapeHtml(formatPhotoAlertRelativeTime(ev.created_at));
+  const totalCount = Math.max(item.mediaUrls.length, Number(ev.count) || 1);
+  const currentNum = invasivePhotoAlertState.currentIndex + 1;
+  const totalBatch = Math.max(invasivePhotoAlertState.totalInBatch, invasivePhotoAlertState.queue.length, currentNum);
+
+  const headline = isRep ? "📦 ¡NUEVO REPUESTO DISPONIBLE!" : "📸 ¡NUEVA FOTO ANEXADA A LA PIEZA!";
+  const subtitle = isRep
+    ? "Llegó repuesto para este troquel — ya puedes revisarlo"
+    : "Se anexó nueva foto o componente a este troquel";
+
+  const tasksChipsHtml = (item.mySubtasks || [])
+    .slice(0, 6)
+    .map((s) => {
+      const done = s.estado_subtarea === "terminado";
+      const lbl = typeof formatSubtaskDisplayLabel === "function"
+        ? formatSubtaskDisplayLabel(s)
+        : String(s.descripcion_servicio || "Trabajo asignado");
+      return `<span class="ipa-task-chip ${done ? "ipa-task-chip--done" : ""}">${done ? '<i class="fas fa-check-circle"></i>' : '<i class="fas fa-wrench"></i>'} ${escapeHtml(lbl)}</span>`;
+    })
+    .join("");
+  const extraTasksCount = Math.max(0, (item.mySubtasks || []).length - 6);
+
+  const visibleUrls = item.mediaUrls.slice(0, 4);
+  const hiddenExtraCount = Math.max(0, item.mediaUrls.length - visibleUrls.length);
+  const gridClass = visibleUrls.length === 1
+    ? "ipa-media-grid--single"
+    : (visibleUrls.length === 3 ? "ipa-media-grid--triple" : "ipa-media-grid--multi");
+  const mediaTilesHtml = visibleUrls
+    .map((u, idx) => {
+      const cleanU = safeUrl(u);
+      if (!cleanU) return "";
+      const isVid = typeof isVideoMediaUrl === "function" && isVideoMediaUrl(cleanU);
+      const thumbHtml = isVid
+        ? `<video src="${escapeHtml(cleanU.replace(/#renacer-video$/i, ""))}#t=0.1" muted playsinline preload="metadata"></video>`
+        : `<img src="${escapeHtml(cleanU)}" alt="${escapeHtml(`${isRep ? "Repuesto" : "Pieza"} #${idx + 1}`)}" />`;
+      const showMoreOverlay = idx === visibleUrls.length - 1 && hiddenExtraCount > 0;
+      return `
+        <button type="button" class="ipa-media-tile" onclick="openInvasivePhotoAlertLightbox(${idx})" title="Toca para ampliar en pantalla completa">
+          ${thumbHtml}
+          ${
+            showMoreOverlay
+              ? `<span class="ipa-media-more-overlay">+${hiddenExtraCount} más</span>`
+              : `<span class="ipa-media-zoom-pill"><i class="fas ${isVid ? "fa-play" : "fa-search-plus"}"></i> ${isVid ? "Ver video" : "Ampliar HD"}</span>`
+          }
+        </button>
+      `;
+    })
+    .join("");
+
+  const safeEventIdAttr = escapeHtml(ev.id).replace(/'/g, "\\'");
+  const safeOrderIdAttr = escapeHtml(order.id_orden).replace(/'/g, "\\'");
+  const safeTipoAttr = isRep ? "repuestos" : "pieza";
+
+  let overlay = document.getElementById("renacer-invasive-photo-alert");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "renacer-invasive-photo-alert";
+    overlay.setAttribute("role", "alertdialog");
+    overlay.setAttribute("aria-modal", "true");
+    document.body.appendChild(overlay);
+  }
+  overlay.className = `ipa-overlay ${isRep ? "ipa-overlay--repuestos" : "ipa-overlay--pieza"}`;
+  overlay.setAttribute("onclick", "handleInvasivePhotoAlertBackdropTap(event)");
+  overlay.innerHTML = `
+    <div class="ipa-card ${isRep ? "ipa-card--repuestos" : "ipa-card--pieza"}" onclick="event.stopPropagation()">
+      <div class="ipa-header">
+        <div class="ipa-top-ribbon">
+          <span class="ipa-urgency-pill">
+            <span class="ipa-beacon-dot" aria-hidden="true"></span>
+            ${isRep ? "AVISO URGENTE · REPUESTOS" : "AVISO URGENTE · PIEZA ANEXADA"}
+          </span>
+          <span class="ipa-queue-badge" id="ipa-queue-badge-label">
+            ${totalBatch > 1 ? `Aviso ${currentNum} de ${totalBatch}` : "Aviso Nuevo"}
+          </span>
+        </div>
+        <h2 class="ipa-title">${headline}</h2>
+        <p class="ipa-subtitle">${subtitle}</p>
+      </div>
+
+      <div class="ipa-body">
+        <div class="ipa-troquel-hero">
+          <div class="ipa-troquel-code">#${troquelTxt}</div>
+          <div class="ipa-order-identity">
+            <div class="ipa-motor-name">${motorTxt}</div>
+            <div class="ipa-client-name"><i class="fas fa-user"></i> ${clienteTxt}</div>
+          </div>
+        </div>
+
+        <div class="ipa-tasks-box">
+          <div class="ipa-tasks-label"><i class="fas fa-clipboard-list"></i> Tus trabajos asignados en este troquel:</div>
+          <div class="ipa-tasks-chips">
+            ${tasksChipsHtml}
+            ${extraTasksCount > 0 ? `<span class="ipa-task-chip">+${extraTasksCount} más</span>` : ""}
+          </div>
+        </div>
+
+        <div class="ipa-meta-row">
+          <span class="ipa-meta-item"><i class="fas fa-user-check"></i> Subido por: <strong>${subidoPorTxt}</strong></span>
+          <span class="ipa-meta-item"><i class="fas fa-clock"></i> ${timeTxt}</span>
+        </div>
+
+        <div class="ipa-media-section">
+          <div class="ipa-media-count-bar">
+            <span><i class="fas ${isRep ? "fa-boxes-stacked" : "fa-camera"}"></i> ${totalCount > 1 ? `${totalCount} fotos/videos recién subidos` : "1 foto recién subida"} (toca para ampliar)</span>
+          </div>
+          <div class="ipa-media-grid ${gridClass}">
+            ${mediaTilesHtml}
+          </div>
+        </div>
+      </div>
+
+      <div class="ipa-footer">
+        <div class="ipa-actions">
+          <button type="button" class="ipa-btn ${isRep ? "ipa-btn--view-repuestos" : "ipa-btn--view-pieza"}" onclick="openOrderFromInvasivePhotoAlert('${safeEventIdAttr}', '${safeOrderIdAttr}', '${safeTipoAttr}')">
+            🔍 Ver Orden y Fotos
+          </button>
+          <button type="button" class="ipa-btn ipa-btn--ack" onclick="acknowledgeInvasivePhotoAlert('${safeEventIdAttr}')">
+            ✅ Entendido
+          </button>
+        </div>
+        <div class="ipa-footer-hint">Confirma con uno de los botones para continuar trabajando</div>
+      </div>
+    </div>
+  `;
+
+  if (invasivePhotoAlertState.lastFeedbackEventId !== ev.id) {
+    invasivePhotoAlertState.lastFeedbackEventId = ev.id;
+    triggerInvasivePhotoAlertFeedback(ev.tipo);
+  }
+  return true;
+}
+
+function checkAndShowPendingWorkerPhotoAlerts(opts = {}) {
+  const user = opts.user !== undefined ? opts.user : currentUser;
+  const sourceDb = opts.db || db;
+  if (!user || !isUserEligibleForInvasivePhotoAlert(user)) {
+    if (invasivePhotoAlertState.active) dismissInvasivePhotoAlertDomOnly();
+    return 0;
+  }
+  const pending = collectPendingWorkerPhotoAlerts(user, sourceDb, opts.nowMs);
+  if (!pending.length) {
+    if (invasivePhotoAlertState.active && !document.getElementById("renacer-invasive-photo-alert")) {
+      dismissInvasivePhotoAlertDomOnly();
+    }
+    return 0;
+  }
+
+  // Si ya hay una alerta mostrándose en pantalla, anexar nuevos eventos sin reiniciar el actual
+  if (invasivePhotoAlertState.active && document.getElementById("renacer-invasive-photo-alert")) {
+    const existingIds = new Set(invasivePhotoAlertState.queue.map((q) => String(q.alert.id)));
+    let added = 0;
+    pending.forEach((p) => {
+      if (!existingIds.has(String(p.alert.id))) {
+        invasivePhotoAlertState.queue.push(p);
+        invasivePhotoAlertState.totalInBatch++;
+        existingIds.add(String(p.alert.id));
+        added++;
+      }
+    });
+    if (added > 0) {
+      const badge = document.getElementById("ipa-queue-badge-label");
+      if (badge) {
+        const curNum = invasivePhotoAlertState.currentIndex + 1;
+        const tot = Math.max(invasivePhotoAlertState.totalInBatch, invasivePhotoAlertState.queue.length);
+        badge.textContent = tot > 1 ? `Aviso ${curNum} de ${tot}` : "Aviso Nuevo";
+      }
+    }
+    return invasivePhotoAlertState.queue.length - invasivePhotoAlertState.currentIndex;
+  }
+
+  invasivePhotoAlertState = {
+    active: true,
+    queue: pending,
+    currentIndex: 0,
+    totalInBatch: pending.length,
+    lastFeedbackEventId: ""
+  };
+  renderInvasivePhotoAlertModal();
+  return pending.length;
+}
+
+function acknowledgeInvasivePhotoAlert(eventId) {
+  const uid = currentUser ? String(currentUser.id_usuario || currentUser.id || "").trim() : "";
+  const curItem = invasivePhotoAlertState.queue[invasivePhotoAlertState.currentIndex];
+  const targetId = String(eventId || (curItem && curItem.alert && curItem.alert.id) || "").trim();
+  if (uid && targetId) {
+    markPhotoAlertSeen(uid, targetId);
+  }
+  invasivePhotoAlertState.currentIndex++;
+  if (invasivePhotoAlertState.currentIndex < invasivePhotoAlertState.queue.length) {
+    renderInvasivePhotoAlertModal();
+  } else {
+    dismissInvasivePhotoAlertDomOnly();
+  }
+}
+
+function openOrderFromInvasivePhotoAlert(eventId, orderId, tipo) {
+  const uid = currentUser ? String(currentUser.id_usuario || currentUser.id || "").trim() : "";
+  const curItem = invasivePhotoAlertState.queue[invasivePhotoAlertState.currentIndex];
+  const targetEventId = String(eventId || (curItem && curItem.alert && curItem.alert.id) || "").trim();
+  const targetOrderId = String(orderId || (curItem && curItem.order && curItem.order.id_orden) || "").trim();
+  const targetTipo = tipo || (curItem && curItem.alert && curItem.alert.tipo) || "repuestos";
+
+  if (uid && targetEventId) {
+    markPhotoAlertSeen(uid, targetEventId);
+  }
+  // Cerrar overlay actual para que el trabajador inspeccione la orden (si quedan otras alertas en cola,
+  // saltarán limpiamente al cerrar el visor de galería vía closeModal)
+  dismissInvasivePhotoAlertDomOnly();
+
+  if (!targetOrderId) return;
+  try {
+    searchQuery = "";
+    const searchInp = document.getElementById("global-search-input");
+    if (searchInp) searchInp.value = "";
+    const clearBtn = document.getElementById("clear-search-btn");
+    if (clearBtn) clearBtn.classList.add("hidden");
+    if (typeof navigateTab === "function") {
+      navigateTab("worker_panel", { skipScrollTop: true });
+    }
+    setTimeout(() => {
+      const cardEl = document.getElementById(`worker-order-card-${targetOrderId}`);
+      if (cardEl && typeof cardEl.scrollIntoView === "function") {
+        cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        cardEl.classList.remove("highlight-pulse");
+        void cardEl.offsetWidth;
+        cardEl.classList.add("highlight-pulse");
+        setTimeout(() => cardEl.classList.remove("highlight-pulse"), 2200);
+      }
+      if (typeof openDualGalleryInspector === "function") {
+        openDualGalleryInspector(targetOrderId, targetTipo);
+      }
+    }, 90);
+  } catch (e) {}
+}
+
 function refreshDeviceActivityPanelInPlace() {
   const host = document.getElementById("attendance-device-activity-root");
   if (!host) return;
@@ -45543,6 +46470,8 @@ function openEditCompleteOrderModal(orderId) {
       id_repuesto: s.id_repuesto || ""
     };
   });
+  const initEditPieza = Array.isArray(order.galeria_fotos_pieza) ? order.galeria_fotos_pieza.slice() : [];
+  const initEditRep = Array.isArray(order.galeria_fotos_repuestos) ? order.galeria_fotos_repuestos.slice() : [];
   tempEditOrderState = {
     orderId: order.id_orden,
     initialServiceIds: mappedInitialServices.map((s) => String(s.id_item)),
@@ -45550,6 +46479,11 @@ function openEditCompleteOrderModal(orderId) {
     services: mappedInitialServices,
     repuestos: Array.isArray(order.items_repuestos) ? JSON.parse(JSON.stringify(order.items_repuestos)) : [],
     comproRepuestosTaller: Boolean(order.repuestos_comprados_taller),
+    initialGaleriaPieza: initEditPieza.slice(),
+    initialGaleriaRepuestos: initEditRep.slice(),
+    galeriaPieza: initEditPieza.slice(),
+    galeriaRepuestos: initEditRep.slice(),
+    photosTouched: false,
     docEditedManually: false,
     matchedClientId: order.cliente_id || null
   };
@@ -45699,6 +46633,48 @@ function openEditCompleteOrderModal(orderId) {
           </div>
         </div>
 
+        <!-- 2B. FOTOS Y VIDEOS DE LA PIEZA Y REPUESTOS (CON AVISO AL TRABAJADOR AL GUARDAR) -->
+        <div class="form-section-box" style="border-color:rgba(56,189,248,0.45); background:rgba(56,189,248,0.03);">
+          <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <span><i class="fas fa-camera"></i> 2B. Fotos de la Pieza y Repuestos del Cliente</span>
+            <span style="font-size:11px; font-weight:700; color:var(--text-muted);">Al añadir fotos nuevas y guardar, se notifica al técnico asignado</span>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                <strong style="font-size:12px; color:#38bdf8;"><i class="fas fa-image"></i> Fotos de la Pieza</strong>
+                <div style="display:flex; gap:5px;">
+                  <label class="btn btn--primary btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px;">
+                    <i class="fas fa-camera"></i> Cámara
+                    <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'pieza')" />
+                  </label>
+                  <label class="btn btn--ghost btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px; border-color:rgba(56,189,248,0.5); color:#38bdf8;">
+                    <i class="fas fa-photo-film"></i> Galería
+                    <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'pieza')" />
+                  </label>
+                </div>
+              </div>
+              <div id="edit-preview-gallery-pieza" class="edit-order-photo-grid"></div>
+            </div>
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+                <strong style="font-size:12px; color:#facc15;"><i class="fas fa-boxes-stacked"></i> Fotos de Repuestos</strong>
+                <div style="display:flex; gap:5px;">
+                  <label class="btn btn--gold btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px;">
+                    <i class="fas fa-camera"></i> Cámara
+                    <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'repuestos')" />
+                  </label>
+                  <label class="btn btn--ghost btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px; border-color:rgba(245,223,0,0.5); color:#fde047;">
+                    <i class="fas fa-photo-film"></i> Galería
+                    <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'repuestos')" />
+                  </label>
+                </div>
+              </div>
+              <div id="edit-preview-gallery-repuestos" class="edit-order-photo-grid"></div>
+            </div>
+          </div>
+        </div>
+
         <!-- 3. SERVICIOS FACTURADOS AL CLIENTE (LISTA A) -->
         <div class="form-section-box">
           <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
@@ -45802,6 +46778,108 @@ function openEditCompleteOrderModal(orderId) {
 
   renderEditServicesTable();
   renderEditSparesTable();
+  renderEditOrderGalleries();
+}
+
+function renderEditOrderGalleries() {
+  const elPieza = document.getElementById("edit-preview-gallery-pieza");
+  const elRep = document.getElementById("edit-preview-gallery-repuestos");
+  const renderItems = (arr, galleryType) => {
+    const list = Array.isArray(arr) ? arr : [];
+    if (!list.length) {
+      return `<span style="font-size:11px; color:var(--text-muted); grid-column:1/-1;">Sin fotos en esta sección.</span>`;
+    }
+    return list
+      .map((u, idx) => {
+        const cleanU = safeUrl(u) || String(u || "");
+        const isVid = typeof isVideoMediaUrl === "function" && isVideoMediaUrl(cleanU);
+        const mediaHtml = isVid
+          ? `<video src="${escapeHtml(cleanU.replace(/#renacer-video$/i, ""))}#t=0.1" muted playsinline preload="metadata"></video>`
+          : `<img src="${escapeHtml(cleanU)}" alt="Foto ${idx + 1}" />`;
+        return `
+          <div class="edit-order-photo-thumb">
+            ${mediaHtml}
+            <button type="button" class="thumb-remove-btn" onclick="removeEditGalleryPhoto('${galleryType}', ${idx})" title="Quitar">&times;</button>
+          </div>
+        `;
+      })
+      .join("");
+  };
+  if (elPieza) elPieza.innerHTML = renderItems(tempEditOrderState.galeriaPieza, "pieza");
+  if (elRep) elRep.innerHTML = renderItems(tempEditOrderState.galeriaRepuestos, "repuestos");
+}
+
+function removeEditGalleryPhoto(galleryType, idx) {
+  const arr = galleryType === "pieza" ? tempEditOrderState.galeriaPieza : tempEditOrderState.galeriaRepuestos;
+  if (!Array.isArray(arr) || idx < 0 || idx >= arr.length) return;
+  arr.splice(idx, 1);
+  tempEditOrderState.photosTouched = true;
+  renderEditOrderGalleries();
+}
+
+async function handleEditOrderGalleryUpload(event, galleryType) {
+  const inputEl = event && event.target ? event.target : null;
+  const files = Array.from((inputEl && inputEl.files) ? inputEl.files : []);
+  if (!files.length || !tempEditOrderState || !tempEditOrderState.orderId) return;
+  const order = (db.ordenes || []).find((o) => o.id_orden === tempEditOrderState.orderId);
+  const orderFolder = buildOrderDriveFolderName(order || { codigo_troquel: "" });
+  const category = galleryType === "pieza" ? "recepcion_pieza" : "recepcion_repuestos";
+  const targetArr = galleryType === "pieza"
+    ? (tempEditOrderState.galeriaPieza || (tempEditOrderState.galeriaPieza = []))
+    : (tempEditOrderState.galeriaRepuestos || (tempEditOrderState.galeriaRepuestos = []));
+
+  const imageFiles = files.filter((f) => !isVideoFile(f));
+  const videoFiles = files.filter((f) => isVideoFile(f));
+
+  if (imageFiles.length) {
+    const compressedList = await Promise.all(imageFiles.map((f) => compressImageFastLocal(f, 1080, 195000)));
+    const validItems = compressedList.filter((item) => item && item.driveDataUrl);
+    if (validItems.length) {
+      validItems.forEach((item) => {
+        const previewUrl = item.getFallback();
+        item._localPreview = previewUrl;
+        targetArr.push(previewUrl);
+      });
+      tempEditOrderState.photosTouched = true;
+      renderEditOrderGalleries();
+      showToast(`${validItems.length} foto(s) lista(s) · pulsa "Guardar Todos los Cambios" para confirmar.`, "info");
+      Promise.all(
+        validItems.map(async (item) => {
+          const driveUrl = await uploadImageDataUrlToDrive(item.driveDataUrl, category, 14000, {
+            orderFolder,
+            codigoTroquel: order ? order.codigo_troquel : "",
+            clienteNombre: order ? order.nombre_cliente : "",
+            category
+          });
+          if (driveUrl && driveUrl.startsWith("http")) {
+            replacePhotoDataUrlEverywhere(item._localPreview, driveUrl);
+          }
+        })
+      ).then(() => {
+        if (document.getElementById("edit-preview-gallery-pieza")) renderEditOrderGalleries();
+      });
+    }
+  }
+
+  if (videoFiles.length) {
+    for (let i = 0; i < videoFiles.length; i++) {
+      const vf = videoFiles[i];
+      const up = await uploadVideoFileToDrive(vf, category, {
+        orderFolder,
+        codigoTroquel: order ? order.codigo_troquel : "",
+        clienteNombre: order ? order.nombre_cliente : "",
+        category
+      });
+      if (up.ok && up.url) {
+        targetArr.push(up.url);
+        tempEditOrderState.photosTouched = true;
+        renderEditOrderGalleries();
+      } else {
+        showToast(up.error || "No se pudo subir el video.", "error");
+      }
+    }
+  }
+  try { if (inputEl) inputEl.value = ""; } catch (e0) {}
 }
 
 function handleEditClientAutocomplete(nameVal) {
@@ -46441,6 +47519,37 @@ function saveEditedCompleteOrder(orderId) {
   recalcOrderTotalsFromClientServices(order);
   order.updated_at = nowTs;
 
+  // v56.2: Aplicar cambios de galerías de Editar Orden (si hubo) y detectar delta de fotos nuevas para alertar técnicos
+  let editPhotoAlertsWorkers = [];
+  let editPhotoAlertTypes = [];
+  if (tempEditOrderState && tempEditOrderState.photosTouched) {
+    const prevPieza = Array.isArray(order.galeria_fotos_pieza) ? order.galeria_fotos_pieza.slice() : [];
+    const prevRep = Array.isArray(order.galeria_fotos_repuestos) ? order.galeria_fotos_repuestos.slice() : [];
+    const nextPieza = Array.isArray(tempEditOrderState.galeriaPieza) ? tempEditOrderState.galeriaPieza.slice() : prevPieza;
+    const nextRep = Array.isArray(tempEditOrderState.galeriaRepuestos) ? tempEditOrderState.galeriaRepuestos.slice() : prevRep;
+    order.galeria_fotos_pieza = nextPieza;
+    order.galeria_fotos_repuestos = nextRep;
+    order.photos_updated_at = Math.max(nowTs, (Number(order.photos_updated_at) || 0) + 1);
+    if (typeof pruneDeletedUrlFromOrderPhotoAlerts === "function") {
+      const nextPiezaSet = new Set(nextPieza);
+      prevPieza.forEach((u) => { if (!nextPiezaSet.has(u)) pruneDeletedUrlFromOrderPhotoAlerts(order, "pieza", u); });
+      const nextRepSet = new Set(nextRep);
+      prevRep.forEach((u) => { if (!nextRepSet.has(u)) pruneDeletedUrlFromOrderPhotoAlerts(order, "repuestos", u); });
+    }
+    if (typeof registerOrderPhotoAlertsDelta === "function") {
+      const evRep = registerOrderPhotoAlertsDelta(order, "repuestos", prevRep, nextRep, { silentToast: true });
+      const evPieza = registerOrderPhotoAlertsDelta(order, "pieza", prevPieza, nextPieza, { silentToast: true });
+      if (evRep && evRep._notifiedWorkers && evRep._notifiedWorkers.length) {
+        editPhotoAlertTypes.push("repuesto");
+        editPhotoAlertsWorkers = Array.from(new Set([...editPhotoAlertsWorkers, ...evRep._notifiedWorkers]));
+      }
+      if (evPieza && evPieza._notifiedWorkers && evPieza._notifiedWorkers.length) {
+        editPhotoAlertTypes.push("foto de pieza");
+        editPhotoAlertsWorkers = Array.from(new Set([...editPhotoAlertsWorkers, ...evPieza._notifiedWorkers]));
+      }
+    }
+  }
+
   const invSyncMsg = spareSyncResult.deductedUnits > 0 || spareSyncResult.restoredUnits > 0
     ? ` Inventario actualizado (${spareSyncResult.deductedUnits > 0 ? `-${spareSyncResult.deductedUnits} uds.` : ""}${spareSyncResult.deductedUnits > 0 && spareSyncResult.restoredUnits > 0 ? " / " : ""}${spareSyncResult.restoredUnits > 0 ? `+${spareSyncResult.restoredUnits} uds. devueltas` : ""}).`
     : "";
@@ -46465,13 +47574,18 @@ function saveEditedCompleteOrder(orderId) {
   }
   closeModal();
   renderApp();
-  showToast(
-    autoReturnedForNewService
-      ? `Nuevo servicio agregado a Orden #${troquel}. Movida automáticamente a 4. Servicio para asignar en Matriz.${invSyncMsg}`
-      : shouldReopenSubs
-      ? `Orden #${troquel} actualizada y tareas reabiertas al técnico en 4. Servicio.${invSyncMsg}`
-      : `Orden #${troquel} actualizada correctamente.${invSyncMsg}`
-  );
+  if (editPhotoAlertsWorkers.length > 0) {
+    const kindTxt = editPhotoAlertTypes.join(" y ");
+    showToast(`🔔 Alerta de ${kindTxt} enviada a: ${editPhotoAlertsWorkers.join(", ")}`, "success", 5200);
+  } else {
+    showToast(
+      autoReturnedForNewService
+        ? `Nuevo servicio agregado a Orden #${troquel}. Movida automáticamente a 4. Servicio para asignar en Matriz.${invSyncMsg}`
+        : shouldReopenSubs
+        ? `Orden #${troquel} actualizada y tareas reabiertas al técnico en 4. Servicio.${invSyncMsg}`
+        : `Orden #${troquel} actualizada correctamente.${invSyncMsg}`
+    );
+  }
 }
 
 function saveEditedOrderAndOpenDestajo(orderId) {
@@ -48383,6 +49497,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       if (ev.key === SESSION_KEY && !ev.newValue && currentUser) {
         currentUser = null;
+        if (typeof dismissInvasivePhotoAlertDomOnly === "function") dismissInvasivePhotoAlertDomOnly();
         const ws = document.getElementById("workspace");
         const lv = document.getElementById("login-view");
         if (ws) ws.classList.add("hidden");
@@ -48398,7 +49513,12 @@ window.addEventListener("DOMContentLoaded", () => {
           const baseRaw = safeLocalStorageGet(SYNC_BASE_DIGESTS_KEY);
           const parsedBase = baseRaw ? safeJsonParse(baseRaw, null) : null;
           if (parsedBase && typeof parsedBase === "object") lastSyncedRecordDigests = parsedBase;
-          if (currentUser) renderApp();
+          if (currentUser) {
+            renderApp();
+            if (typeof checkAndShowPendingWorkerPhotoAlerts === "function") {
+              setTimeout(() => checkAndShowPendingWorkerPhotoAlerts(), 120);
+            }
+          }
         }
       }
     } catch (e) {}
@@ -48451,6 +49571,9 @@ window.addEventListener("DOMContentLoaded", () => {
       setTimeout(() => {
         if (typeof checkAndRecoverPendingFinishModal === "function") {
           checkAndRecoverPendingFinishModal();
+        }
+        if (typeof checkAndShowPendingWorkerPhotoAlerts === "function") {
+          checkAndShowPendingWorkerPhotoAlerts();
         }
       }, 260);
       startInitialSync();
