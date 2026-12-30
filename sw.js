@@ -1,4 +1,4 @@
-const CACHE_NAME = 'renacer-taller-v56-3';
+const CACHE_NAME = 'renacer-taller-v56-4';
 const STATIC_ASSETS = [
   './',
   './index.html',
