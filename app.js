@@ -909,7 +909,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.30.v56.3";
+const CURRENT_APP_VERSION = "2026.12.30.v56.4";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -2431,6 +2431,7 @@ function getInitialDatabase() {
       tasaBcv: 45.80,
       tasaBinance: 52.40,
       qcStandbyMode: false,
+      calidad_multimedia: "equilibrado",
       correlativoTroquelActual: 5021,
       correlativoOrdenActual: 1007,
       cuentasFinancieras: [
@@ -3580,6 +3581,8 @@ function prepareSheetsPayload(sourceDb) {
       correlativoTroquelActual: Number(((_o1) => (_o1 != null ? _o1.correlativoTroquelActual : undefined))(d.config)) || 5021,
       correlativoOrdenActual: Number(((_o1) => (_o1 != null ? _o1.correlativoOrdenActual : undefined))(d.config)) || 1007,
       forzar_actualizacion_version: ((_o1) => (_o1 != null ? _o1.forzar_actualizacion_version : undefined))(d.config) || "",
+      calidad_multimedia: getActiveMediaQualityKey(d),
+      calidad_multimedia_updated_at: Number(((_o1) => (_o1 != null ? _o1.calidad_multimedia_updated_at : undefined))(d.config)) || 0,
       cuentasFinancieras: Array.isArray(((_o1) => (_o1 != null ? _o1.cuentasFinancieras : undefined))(d.config)) ? d.config.cuentasFinancieras : undefined,
       bancos_cuentas: Array.isArray(((_o1) => (_o1 != null ? _o1.bancos_cuentas : undefined))(d.config)) && d.config.bancos_cuentas.length ? d.config.bancos_cuentas : undefined,
       bitacora_lecturas: ((_o1) => (_o1 != null ? _o1.bitacora_lecturas : undefined))(d.config) && typeof d.config.bitacora_lecturas === "object" ? d.config.bitacora_lecturas : undefined,
@@ -4445,6 +4448,15 @@ function hydrateDatabaseFromSheets(cloudData) {
   } else if (Number(db && db.config && db.config.tasaManual) > 0) {
     mergedConfig.tasaManual = Number(db.config.tasaManual);
   }
+  // Conservar el perfil de calidad multimedia más reciente entre local y nube (v56.4)
+  const localMediaTs = Number(db && db.config && db.config.calidad_multimedia_updated_at) || 0;
+  const cloudMediaTs = Number(cloudConfigSource && cloudConfigSource.calidad_multimedia_updated_at) || 0;
+  if (localMediaTs > cloudMediaTs && db && db.config && db.config.calidad_multimedia) {
+    mergedConfig.calidad_multimedia = db.config.calidad_multimedia;
+    mergedConfig.calidad_multimedia_updated_at = localMediaTs;
+  } else if (!mergedConfig.calidad_multimedia || !RENACER_MEDIA_QUALITY_PRESETS[mergedConfig.calidad_multimedia]) {
+    mergedConfig.calidad_multimedia = "equilibrado";
+  }
 
   const rawVouchers = dedicatedVouchers.length > 0
     ? dedicatedVouchers
@@ -4906,26 +4918,49 @@ function replacePhotoDataUrlEverywhere(oldDataUrl, newDriveUrl) {
   return changedDb;
 }
 
+function inferImageMimeAndExtFromDataUrl(dataUrl) {
+  const s = String(dataUrl || "");
+  const header = s.slice(0, 64).toLowerCase();
+  if (header.indexOf("data:image/webp") === 0) return { mime: "image/webp", ext: "webp" };
+  if (header.indexOf("data:image/png") === 0) return { mime: "image/png", ext: "png" };
+  if (header.indexOf("data:image/gif") === 0) return { mime: "image/gif", ext: "gif" };
+  return { mime: "image/jpeg", ext: "jpg" };
+}
+
 async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", timeoutMs = 26000, driveMeta = null) {
   if (!dataUrl || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image")) return dataUrl;
   if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) return dataUrl;
   const meta = driveMeta && typeof driveMeta === "object" ? driveMeta : {};
   const prefix = meta.category || fileNamePrefix || "evidencia";
   const effectiveTimeout = Math.max(18000, Number(timeoutMs) || 26000);
+  const isCloudflareBackend = String(GAS_API_URL || "").includes("workers.dev");
 
-  const sendAttempt = async (payloadDataUrl, attemptTimeoutMs) => {
+  const handleUploadResponseJson = (json) => {
+    if (json && json.success && json.data && json.data.url) {
+      if (json.data.rootFolderUrl || json.data.ownerEmail) {
+        saveCachedDriveFolderInfo({
+          rootFolderUrl: json.data.rootFolderUrl || (cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl) || "",
+          ownerEmail: json.data.ownerEmail || (cachedDriveFolderInfo && cachedDriveFolderInfo.ownerEmail) || ""
+        });
+      }
+      return String(json.data.url);
+    }
+    return null;
+  };
+
+  const sendBase64Fallback = async (payloadDataUrl, attemptTimeoutMs, fileName, mime) => {
     const authTok = getStoredAuthToken();
     if (!authTok) return null;
-    const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
     const bodyObj = {
       action: "upload_photo",
       authToken: authTok,
       base64: payloadDataUrl,
-      fileName
+      fileName,
+      mimeType: mime
     };
     if (meta.orderFolder) bodyObj.orderFolder = meta.orderFolder;
-    if (meta.codigoTroquel) bodyObj.codigoTroquel = meta.codigoTroquel;
-    if (meta.clienteNombre) bodyObj.clienteNombre = meta.clienteNombre;
+    if (meta.codigoTroquel || meta.troquel) bodyObj.codigoTroquel = meta.codigoTroquel || meta.troquel;
+    if (meta.clienteNombre || meta.cliente) bodyObj.clienteNombre = meta.clienteNombre || meta.cliente;
     if (meta.category) bodyObj.category = meta.category;
 
     const res = await renacerApiFetch(
@@ -4939,16 +4974,43 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
     );
     if (!res || !res.ok) return null;
     const json = await res.json();
-    if (json && json.success && json.data && json.data.url) {
-      if (json.data.rootFolderUrl || json.data.ownerEmail) {
-        saveCachedDriveFolderInfo({
-          rootFolderUrl: json.data.rootFolderUrl || (cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl) || "",
-          ownerEmail: json.data.ownerEmail || (cachedDriveFolderInfo && cachedDriveFolderInfo.ownerEmail) || ""
-        });
+    return handleUploadResponseJson(json);
+  };
+
+  const sendAttempt = async (payloadDataUrl, attemptTimeoutMs) => {
+    const authTok = getStoredAuthToken();
+    if (!authTok) return null;
+    const { mime, ext } = inferImageMimeAndExtFromDataUrl(payloadDataUrl);
+    const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+
+    // v56.4: Subida binaria directa a Cloudflare /api/upload (CERO +33% sobrecarga base64, exacto WebP/JPG)
+    if (isCloudflareBackend && typeof FormData !== "undefined" && typeof Blob !== "undefined") {
+      try {
+        const blob = dataUrlToBlob(payloadDataUrl);
+        const binaryBlob = blob && blob.type === mime ? blob : new Blob([blob], { type: mime });
+        const fd = new FormData();
+        fd.append("file", binaryBlob, fileName);
+        fd.append("fileName", fileName);
+        fd.append("mimeType", mime);
+        fd.append("mediaType", "image");
+        fd.append("authToken", authTok);
+        if (meta.orderFolder) fd.append("orderFolder", meta.orderFolder);
+        if (meta.codigoTroquel || meta.troquel) fd.append("codigoTroquel", meta.codigoTroquel || meta.troquel);
+        if (meta.clienteNombre || meta.cliente) fd.append("clienteNombre", meta.clienteNombre || meta.cliente);
+        if (meta.category) fd.append("category", meta.category);
+        const baseOrigin = String(GAS_API_URL).replace(/\/+$/, "");
+        const res = await renacerApiFetch(`${baseOrigin}/api/upload`, { method: "POST", body: fd }, attemptTimeoutMs);
+        if (res && res.ok) {
+          const json = await res.json();
+          const directUrl = handleUploadResponseJson(json);
+          if (directUrl) return directUrl;
+        }
+      } catch (errBin) {
+        console.warn("Subida binaria directa /api/upload no disponible, intentando respaldo base64:", errBin);
       }
-      return String(json.data.url);
     }
-    return null;
+
+    return await sendBase64Fallback(payloadDataUrl, attemptTimeoutMs, fileName, mime);
   };
 
   try {
@@ -4975,12 +5037,194 @@ async function uploadImageDataUrlToDrive(dataUrl, fileNamePrefix = "evidencia", 
 }
 
 /* ============================================================================
-   MOTOR MULTIMEDIA DE VIDEOS + FOTOS EN NUBE RENACER (CLOUDFLARE R2 — v55.0)
+   PERFILES DE CALIDAD MULTIMEDIA + PROYECCIÓN R2 EN VIVO (v56.4)
+   - Fotos HD en WebP (con respaldo JPEG automático) + Videos HD optimizados.
+   - Configurable en tiempo real por Gerencia desde Panel Nube sin tocar código.
+   ============================================================================ */
+const RENACER_MEDIA_QUALITY_PRESETS = {
+  ahorro: {
+    key: "ahorro",
+    label: "Ahorro Máximo",
+    shortLabel: "Ahorro Máximo",
+    badge: "Máxima duración",
+    icon: "fa-leaf",
+    description: "Estira al máximo los 10 GB gratuitos si graban muchos videos todos los días.",
+    photoMechanical: { maxDim: 1200, webpQ: 0.76, jpegQ: 0.74, targetBytes: 145 * 1024, avgKb: 115 },
+    photoReceipt: { maxDim: 960, webpQ: 0.72, jpegQ: 0.70, targetBytes: 80 * 1024, avgKb: 65 },
+    video: { maxDim: 1280, resolutionLabel: "720p HD", videoBitsPerSecond: 1600000, audioBitsPerSecond: 96000, fps: 30, avgMbPerMin: 12.5 }
+  },
+  equilibrado: {
+    key: "equilibrado",
+    label: "Equilibrado HD · Recomendado",
+    shortLabel: "Equilibrado HD",
+    badge: "Recomendado",
+    icon: "fa-sliders",
+    description: "Alta nitidez en piezas y troqueles (WebP HD) + videos 720p fluidos y livianos.",
+    photoMechanical: { maxDim: 1440, webpQ: 0.82, jpegQ: 0.80, targetBytes: 220 * 1024, avgKb: 150 },
+    photoReceipt: { maxDim: 1120, webpQ: 0.76, jpegQ: 0.74, targetBytes: 110 * 1024, avgKb: 85 },
+    video: { maxDim: 1280, resolutionLabel: "720p HD", videoBitsPerSecond: 2400000, audioBitsPerSecond: 128000, fps: 30, avgMbPerMin: 18.5 }
+  },
+  detalle: {
+    key: "detalle",
+    label: "Detalle Mecánico Alto",
+    shortLabel: "Detalle Mecánico Alto",
+    badge: "Full HD",
+    icon: "fa-magnifying-glass-plus",
+    description: "Máxima resolución para inspecciones finas (1680 px) y videos en 1080p Full HD.",
+    photoMechanical: { maxDim: 1680, webpQ: 0.86, jpegQ: 0.84, targetBytes: 310 * 1024, avgKb: 225 },
+    photoReceipt: { maxDim: 1280, webpQ: 0.80, jpegQ: 0.78, targetBytes: 145 * 1024, avgKb: 110 },
+    video: { maxDim: 1920, resolutionLabel: "1080p Full HD", videoBitsPerSecond: 3600000, audioBitsPerSecond: 128000, fps: 30, avgMbPerMin: 27.5 }
+  }
+};
+
+function getActiveMediaQualityKey(sourceDb) {
+  const d = sourceDb || (typeof db !== "undefined" ? db : null);
+  const raw = String((d && d.config && d.config.calidad_multimedia) || "equilibrado").trim().toLowerCase();
+  return RENACER_MEDIA_QUALITY_PRESETS[raw] ? raw : "equilibrado";
+}
+
+function getActiveMediaQualityProfile(overrideKey) {
+  const k = String(overrideKey || "").trim().toLowerCase();
+  if (k && RENACER_MEDIA_QUALITY_PRESETS[k]) return RENACER_MEDIA_QUALITY_PRESETS[k];
+  return RENACER_MEDIA_QUALITY_PRESETS[getActiveMediaQualityKey()] || RENACER_MEDIA_QUALITY_PRESETS.equilibrado;
+}
+
+function computeStorageCapacityProjection(freeGb, presetObj) {
+  const preset = presetObj || getActiveMediaQualityProfile();
+  const safeFreeGb = Math.max(0, Number(freeGb) || 0);
+  const freeMb = safeFreeGb * 1024;
+  const avgPhotoKb = Number(preset.photoMechanical && preset.photoMechanical.avgKb) || 150;
+  const avgVideoMbMin = Number(preset.video && preset.video.avgMbPerMin) || 18.5;
+  const estPhotos = Math.max(0, Math.floor((freeMb * 1024) / avgPhotoKb));
+  const estVideos1Min = Math.max(0, Math.floor(freeMb / avgVideoMbMin));
+  const fmtInt = (n) => {
+    try {
+      return Math.round(n).toLocaleString("en-US");
+    } catch (e) {
+      return String(Math.round(n));
+    }
+  };
+  return {
+    freeGb: safeFreeGb,
+    preset,
+    estPhotos,
+    estVideos1Min,
+    estPhotosLabel: fmtInt(estPhotos),
+    estVideosLabel: fmtInt(estVideos1Min)
+  };
+}
+
+function renderCloudDriveSummaryInnerHtml(info) {
+  if (!info || !info.rootFolderUrl) {
+    return `Consultando almacenamiento en <strong>Nube Renacer (Cloudflare R2)</strong>... (Las fotos, videos, comprobantes y PDFs se organizan automáticamente por pedido).`;
+  }
+  return `Almacén exclusivo: <strong>${escapeHtml(info.rootFolderName || "renacer-media")}</strong>${info.ownerEmail ? ` · Cuenta propietaria: <strong style="color:var(--gold-readable);">${escapeHtml(info.ownerEmail)}</strong>` : ""}${info.orderFoldersCount !== undefined ? ` · <strong>${info.orderFoldersCount}</strong> carpeta(s) de pedidos` : ""}. Cada foto HD (WebP) o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB en nube; clips pesados de galería hasta ${MAX_VIDEO_RAW_INPUT_MB} MB se optimizan automáticamente en HD) se guarda catalogado por pedido en <strong>Nube Cloudflare (R2)</strong>.${formatDriveStorageBarHtml(info)}`;
+}
+
+function renderMediaQualitySelectorHtml(info) {
+  if (!canUserAccessCloudAdminModal(currentUser)) return "";
+  const activeKey = getActiveMediaQualityKey();
+  const limitGb = Number(info && info.storageLimitGb) > 0 ? Number(info.storageLimitGb) : 10;
+  const usedGb = Number(info && info.storageUsedGb) >= 0 ? Number(info.storageUsedGb) : 0;
+  const freeGb = Math.max(0, limitGb - usedGb);
+  const orderKeys = ["ahorro", "equilibrado", "detalle"];
+
+  const cardsHtml = orderKeys.map((k) => {
+    const p = RENACER_MEDIA_QUALITY_PRESETS[k];
+    const isActive = k === activeKey;
+    const proj = computeStorageCapacityProjection(freeGb, p);
+    const vMbps = (p.video.videoBitsPerSecond / 1000000).toFixed(1);
+    const badgeClass = isActive ? "media-quality-badge" : (k === "equilibrado" ? "media-quality-badge media-quality-badge--rec" : "media-quality-badge");
+    const badgeText = isActive ? "Activo" : p.badge;
+    return `
+      <button
+        type="button"
+        class="media-quality-card ${isActive ? "is-active" : ""}"
+        data-media-preset="${k}"
+        onclick="setMediaQualityProfile('${k}')"
+        aria-pressed="${isActive ? "true" : "false"}"
+      >
+        <div class="media-quality-card-top">
+          <span class="media-quality-card-title">
+            <i class="fas ${p.icon}" style="color:${isActive ? "#22c55e" : "var(--gold-readable)"};"></i>
+            ${escapeHtml(p.shortLabel)}
+          </span>
+          <span class="${badgeClass}">${escapeHtml(badgeText)}</span>
+        </div>
+        <div class="media-quality-specs">
+          <strong>Fotos:</strong> ${p.photoMechanical.maxDim} px WebP HD · Comprob. ${p.photoReceipt.maxDim} px<br/>
+          <strong>Videos:</strong> ${escapeHtml(p.video.resolutionLabel)} (${vMbps} Mbps · ~${p.video.avgMbPerMin} MB/min)
+        </div>
+        <div class="media-quality-cap">
+          <i class="fas fa-database"></i> ~${proj.estPhotosLabel} fotos HD o ~${proj.estVideosLabel} videos de 1 min
+        </div>
+      </button>
+    `;
+  }).join("");
+
+  return `
+    <div class="media-quality-panel">
+      <div class="media-quality-head">
+        <div class="media-quality-head-title">
+          <i class="fas fa-sliders" style="color:var(--gold-readable);"></i>
+          Calidad Multimedia y Ahorro de Espacio (Fotos + Videos)
+        </div>
+        <span class="media-quality-head-sub">Aplica a todo el equipo al instante</span>
+      </div>
+      <div class="media-quality-grid">
+        ${cardsHtml}
+      </div>
+    </div>
+  `;
+}
+
+function setMediaQualityProfile(presetKey) {
+  if (!canUserAccessCloudAdminModal(currentUser)) {
+    showToast("Solo Gerencia o Administración puede cambiar la calidad multimedia del taller.", "warning");
+    return false;
+  }
+  const cleanKey = String(presetKey || "").trim().toLowerCase();
+  const preset = RENACER_MEDIA_QUALITY_PRESETS[cleanKey];
+  if (!preset) {
+    showToast("Perfil de calidad multimedia no válido.", "error");
+    return false;
+  }
+  if (!db.config || typeof db.config !== "object") db.config = {};
+  db.config.calidad_multimedia = cleanKey;
+  db.config.calidad_multimedia_updated_at = Date.now();
+  saveDatabase(`Calidad multimedia: ${preset.shortLabel}`);
+
+  const info = cachedDriveFolderInfo || { storageUsedGb: 0, storageLimitGb: 10, storageUsedPct: 0, provider: "cloudflare_r2" };
+  const sumEl = document.getElementById("cloud-drive-info-summary");
+  if (sumEl && cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl) {
+    sumEl.innerHTML = renderCloudDriveSummaryInnerHtml(cachedDriveFolderInfo);
+  }
+  const selEl = document.getElementById("cloud-media-quality-selector");
+  if (selEl) {
+    selEl.innerHTML = renderMediaQualitySelectorHtml(info);
+  }
+
+  if (typeof flushCloudPush === "function" && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+    flushCloudPush(true, { reason: `Calidad multimedia (${preset.shortLabel})`, actorRole: currentUser ? currentUser.rol : null }).catch(() => {});
+  }
+  showToast(`Calidad multimedia actualizada a "${preset.label}".`, "success");
+  return true;
+}
+
+/* ============================================================================
+   MOTOR MULTIMEDIA DE VIDEOS + FOTOS EN NUBE RENACER (CLOUDFLARE R2 — v56.4)
    - Subida binaria directa (sin base64) a la carpeta exacta del pedido en R2.
+   - Optimización automática en HD de videos pesados de galería (hasta 220 MB -> <= 48 MB).
+   - Grabadora HD integrada en la app (720p / 1080p, linterna, voltear cámara, tope 90 s).
    - En D1 SOLO se guarda el enlace liviano, reproducción nativa HTTP Range 206.
    ============================================================================ */
-const MAX_VIDEO_UPLOAD_MB = 45;
+const MAX_VIDEO_UPLOAD_MB = 48;
 const MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
+const MAX_VIDEO_RAW_INPUT_MB = 220;
+const MAX_VIDEO_RAW_INPUT_BYTES = MAX_VIDEO_RAW_INPUT_MB * 1024 * 1024;
+const VIDEO_SMART_PASSTHROUGH_MAX_MB = 14;
+const MAX_VIDEO_TRANSCODE_DURATION_SEC = 180;
+const MAX_INAPP_RECORDER_DURATION_SEC = 90;
 const VIDEO_FALLBACK_POSTER_SVG =
   "data:image/svg+xml;charset=UTF-8," +
   encodeURIComponent(
@@ -5134,7 +5378,7 @@ function readFileAsRawDataUrl(file) {
 }
 
 function getSafeVideoExtAndMime(file) {
-  const rawMime = String((file && file.type) || "").toLowerCase().trim();
+  const rawMime = String((file && file.type) || "").split(";")[0].toLowerCase().trim();
   const rawName = String((file && file.name) || "").toLowerCase().trim();
   if (rawMime.indexOf("webm") !== -1 || /\.webm$/.test(rawName)) {
     return { mime: "video/webm", ext: "webm" };
@@ -5148,47 +5392,701 @@ function getSafeVideoExtAndMime(file) {
   return { mime: rawMime && rawMime.indexOf("video/") === 0 ? rawMime : "video/mp4", ext: "mp4" };
 }
 
+function pickBestRecorderMimeType() {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return { mimeType: "", baseMime: "video/mp4", ext: "mp4" };
+  }
+  const candidates = [
+    { mimeType: "video/mp4;codecs=avc1.42E01E,mp4a.40.2", baseMime: "video/mp4", ext: "mp4" },
+    { mimeType: "video/mp4;codecs=h264,aac", baseMime: "video/mp4", ext: "mp4" },
+    { mimeType: "video/mp4", baseMime: "video/mp4", ext: "mp4" },
+    { mimeType: "video/webm;codecs=vp9,opus", baseMime: "video/webm", ext: "webm" },
+    { mimeType: "video/webm;codecs=vp8,opus", baseMime: "video/webm", ext: "webm" },
+    { mimeType: "video/webm", baseMime: "video/webm", ext: "webm" }
+  ];
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      if (MediaRecorder.isTypeSupported(candidates[i].mimeType)) {
+        return candidates[i];
+      }
+    } catch (e) {}
+  }
+  return { mimeType: "", baseMime: "video/webm", ext: "webm" };
+}
+
+function computeScaledEvenVideoDims(srcW, srcH, maxDim) {
+  const w0 = Math.max(2, Number(srcW) || 1280);
+  const h0 = Math.max(2, Number(srcH) || 720);
+  const longest = Math.max(w0, h0);
+  const targetMax = Math.max(320, Number(maxDim) || 1280);
+  const scale = longest > targetMax ? (targetMax / longest) : 1;
+  const w = Math.max(2, Math.floor((w0 * scale) / 2) * 2);
+  const h = Math.max(2, Math.floor((h0 * scale) / 2) * 2);
+  return { width: w, height: h };
+}
+
+function probeVideoMetadata(file) {
+  const sizeBytes = Number(file && file.size) || 0;
+  const sizeMb = Number((sizeBytes / (1024 * 1024)).toFixed(2));
+  if (file && file._mockVideoMeta && typeof file._mockVideoMeta === "object") {
+    const m = file._mockVideoMeta;
+    const dur = Math.max(0, Number(m.duration) || 0);
+    const bitrateMbps = dur > 0 ? Number(((sizeBytes * 8) / (dur * 1000000)).toFixed(2)) : (Number(m.bitrateMbps) || 0);
+    return Promise.resolve({
+      duration: dur,
+      videoWidth: Number(m.videoWidth) || 0,
+      videoHeight: Number(m.videoHeight) || 0,
+      sizeBytes,
+      sizeMb,
+      bitrateMbps
+    });
+  }
+  return new Promise((resolve) => {
+    const fallback = { duration: 0, videoWidth: 0, videoHeight: 0, sizeBytes, sizeMb, bitrateMbps: 0 };
+    if (!file || typeof document === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      resolve(fallback);
+      return;
+    }
+    let settled = false;
+    let objUrl = "";
+    const vid = document.createElement("video");
+    const finish = (meta) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        vid.pause();
+        vid.removeAttribute("src");
+        vid.load();
+      } catch (e0) {}
+      if (objUrl) {
+        try { URL.revokeObjectURL(objUrl); } catch (e1) {}
+      }
+      resolve(meta);
+    };
+    const timer = setTimeout(() => finish(fallback), 5000);
+    try {
+      objUrl = URL.createObjectURL(file);
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = "metadata";
+      vid.onloadedmetadata = () => {
+        const dur = (vid.duration && isFinite(vid.duration) && vid.duration > 0) ? Number(vid.duration.toFixed(2)) : 0;
+        const w = Number(vid.videoWidth) || 0;
+        const h = Number(vid.videoHeight) || 0;
+        const bitrateMbps = dur > 0 ? Number(((sizeBytes * 8) / (dur * 1000000)).toFixed(2)) : 0;
+        finish({ duration: dur, videoWidth: w, videoHeight: h, sizeBytes, sizeMb, bitrateMbps });
+      };
+      vid.onerror = () => finish(fallback);
+      vid.src = objUrl;
+    } catch (e) {
+      finish(fallback);
+    }
+  });
+}
+
+let activeVideoOptHandlers = { onCancel: null, onUploadOriginal: null };
+
+function closeVideoOptimizationOverlay() {
+  activeVideoOptHandlers = { onCancel: null, onUploadOriginal: null };
+  try {
+    const el = document.getElementById("renacer-video-opt-progress");
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  } catch (e) {}
+}
+
+function showVideoOptimizationOverlay({ originalSizeMb, preset, allowOriginalEscape, onCancel, onUploadOriginal }) {
+  closeVideoOptimizationOverlay();
+  if (typeof document === "undefined" || !document.body) return;
+  activeVideoOptHandlers = { onCancel: onCancel || null, onUploadOriginal: onUploadOriginal || null };
+  const overlay = document.createElement("div");
+  overlay.id = "renacer-video-opt-progress";
+  overlay.className = "rvo-backdrop";
+  overlay.innerHTML = `
+    <div class="rvo-card" role="dialog" aria-modal="true" aria-label="Optimizando video">
+      <div class="rvo-title">
+        <i class="fas fa-wand-magic-sparkles"></i>
+        <span>Optimizando Video en HD</span>
+      </div>
+      <div class="rvo-meta">
+        Original: <strong>${Number(originalSizeMb || 0).toFixed(1)} MB</strong> ·
+        Objetivo: <strong>${escapeHtml(preset.video.resolutionLabel)}</strong> (Modo ${escapeHtml(preset.shortLabel)}).
+        Mantén esta pantalla abierta unos segundos para ahorrar espacio en la Nube.
+      </div>
+      <div class="rvo-progress-track">
+        <div id="rvo-progress-fill" class="rvo-progress-fill" style="width:2%;"></div>
+      </div>
+      <div class="rvo-stats-row">
+        <span id="rvo-progress-pct" style="color:#38bdf8;">0%</span>
+        <span id="rvo-progress-est" style="color:#86efac;">Calculando tamaño...</span>
+      </div>
+      <div class="rvo-actions">
+        ${allowOriginalEscape ? `
+          <button type="button" class="btn btn--ghost btn--xs" onclick="if(activeVideoOptHandlers.onUploadOriginal) activeVideoOptHandlers.onUploadOriginal();">
+            Subir original sin optimizar
+          </button>
+        ` : ""}
+        <button type="button" class="btn btn--danger btn--xs" onclick="if(activeVideoOptHandlers.onCancel) activeVideoOptHandlers.onCancel();">
+          Cancelar
+        </button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+}
+
+function updateVideoOptimizationOverlay(pct, estimatedMb) {
+  try {
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    const fill = document.getElementById("rvo-progress-fill");
+    const pctEl = document.getElementById("rvo-progress-pct");
+    const estEl = document.getElementById("rvo-progress-est");
+    if (fill) fill.style.width = `${Math.max(2, clamped)}%`;
+    if (pctEl) pctEl.textContent = `${clamped}%`;
+    if (estEl && Number(estimatedMb) > 0) {
+      estEl.textContent = `Estimado: ~${Number(estimatedMb).toFixed(1)} MB`;
+    }
+  } catch (e) {}
+}
+
+function transcodeVideoFileInBrowser(file, preset, onProgress, abortSignal) {
+  return new Promise((resolve, reject) => {
+    if (
+      typeof document === "undefined" ||
+      typeof MediaRecorder === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      reject(new Error("BROWSER_TRANSCODE_UNSUPPORTED"));
+      return;
+    }
+    const testCanvas = document.createElement("canvas");
+    if (typeof testCanvas.captureStream !== "function") {
+      reject(new Error("CANVAS_CAPTURE_STREAM_UNSUPPORTED"));
+      return;
+    }
+    if (abortSignal && abortSignal.aborted) {
+      reject(new Error("TRANSCODE_ABORTED"));
+      return;
+    }
+
+    const activePreset = preset || getActiveMediaQualityProfile();
+    const chosen = pickBestRecorderMimeType();
+    let objUrl = "";
+    let vid = null;
+    let canvas = null;
+    let ctx = null;
+    let recorder = null;
+    let audioCtx = null;
+    let combinedStream = null;
+    let rafId = null;
+    let vfcHandle = null;
+    let settled = false;
+    let safetyTimer = null;
+    let recordedBytes = 0;
+    const chunks = [];
+
+    const cleanup = () => {
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+      if (rafId && typeof cancelAnimationFrame === "function") {
+        try { cancelAnimationFrame(rafId); } catch (e0) {}
+        rafId = null;
+      }
+      if (vid && vfcHandle && typeof vid.cancelVideoFrameCallback === "function") {
+        try { vid.cancelVideoFrameCallback(vfcHandle); } catch (e0) {}
+        vfcHandle = null;
+      }
+      try {
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+      } catch (e1) {}
+      try {
+        if (combinedStream) combinedStream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+      } catch (e2) {}
+      try {
+        if (audioCtx && typeof audioCtx.close === "function") audioCtx.close().catch(() => {});
+      } catch (e3) {}
+      try {
+        if (vid) {
+          vid.pause();
+          vid.removeAttribute("src");
+          vid.load();
+        }
+      } catch (e4) {}
+      try {
+        if (canvas) { canvas.width = 0; canvas.height = 0; }
+      } catch (e5) {}
+      if (objUrl) {
+        try { URL.revokeObjectURL(objUrl); } catch (e6) {}
+        objUrl = "";
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err || "TRANSCODE_FAILED")));
+    };
+
+    const succeed = (outFile) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(outFile);
+    };
+
+    const onAbort = () => fail(new Error("TRANSCODE_ABORTED"));
+    if (abortSignal && typeof abortSignal.addEventListener === "function") {
+      abortSignal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    try {
+      vid = document.createElement("video");
+      vid.playsInline = true;
+      vid.preload = "auto";
+      vid.crossOrigin = "anonymous";
+      // No silenciar `vid.muted` antes de conectar AudioContext (enrutamos sin conectar a altavoces para capturar audio en silencio)
+      vid.muted = false;
+      vid.volume = 1;
+      objUrl = URL.createObjectURL(file);
+      vid.src = objUrl;
+
+      vid.onerror = () => fail(new Error("VIDEO_DECODE_ERROR"));
+
+      vid.onloadedmetadata = async () => {
+        if (settled) return;
+        const duration = (vid.duration && isFinite(vid.duration) && vid.duration > 0) ? vid.duration : 0;
+        const dims = computeScaledEvenVideoDims(vid.videoWidth, vid.videoHeight, activePreset.video.maxDim);
+
+        canvas = document.createElement("canvas");
+        canvas.width = dims.width;
+        canvas.height = dims.height;
+        ctx = canvas.getContext("2d", { alpha: false });
+        if (!ctx) {
+          fail(new Error("CANVAS_CTX_ERROR"));
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+
+        const fps = Number(activePreset.video.fps) || 30;
+        const videoStream = canvas.captureStream(fps);
+        const tracks = videoStream.getVideoTracks().slice();
+
+        // Capturar pista de audio original sin reproducir sonido en los parlantes del taller
+        const AudioCtxCtor = (typeof window !== "undefined") && (window.AudioContext || window.webkitAudioContext);
+        if (AudioCtxCtor) {
+          try {
+            audioCtx = new AudioCtxCtor();
+            if (audioCtx.state === "suspended" && typeof audioCtx.resume === "function") {
+              await audioCtx.resume().catch(() => {});
+            }
+            const srcNode = audioCtx.createMediaElementSource(vid);
+            const destNode = audioCtx.createMediaStreamDestination();
+            srcNode.connect(destNode);
+            // NO conectar a audioCtx.destination -> 100% silencioso en parlantes mientras conserva audio en el archivo
+            destNode.stream.getAudioTracks().forEach((at) => tracks.push(at));
+          } catch (eAud) {
+            vid.muted = true;
+          }
+        } else {
+          vid.muted = true;
+        }
+
+        combinedStream = new MediaStream(tracks);
+
+        // Ajustar bitrate automáticamente si el clip es largo para garantizar resultado <= 48 MB
+        let targetVideoBps = Number(activePreset.video.videoBitsPerSecond) || 2400000;
+        const targetAudioBps = Number(activePreset.video.audioBitsPerSecond) || 128000;
+        if (duration > 0) {
+          const maxTotalBps = Math.floor(((MAX_VIDEO_UPLOAD_BYTES * 0.90) * 8) / duration);
+          if (targetVideoBps + targetAudioBps > maxTotalBps) {
+            targetVideoBps = Math.max(700000, maxTotalBps - targetAudioBps);
+          }
+        }
+
+        const recOpts = {
+          videoBitsPerSecond: targetVideoBps,
+          audioBitsPerSecond: targetAudioBps
+        };
+        if (chosen.mimeType) recOpts.mimeType = chosen.mimeType;
+
+        try {
+          recorder = new MediaRecorder(combinedStream, recOpts);
+        } catch (eRec) {
+          recorder = new MediaRecorder(combinedStream);
+        }
+
+        recorder.ondataavailable = (ev) => {
+          if (ev && ev.data && ev.data.size > 0) {
+            chunks.push(ev.data);
+            recordedBytes += ev.data.size;
+          }
+        };
+
+        recorder.onerror = (ev) => {
+          fail(new Error((ev && ev.error && ev.error.message) || "MEDIA_RECORDER_ERROR"));
+        };
+
+        recorder.onstop = () => {
+          if (settled) return;
+          if (abortSignal && abortSignal.aborted) {
+            fail(new Error("TRANSCODE_ABORTED"));
+            return;
+          }
+          const finalMime = chosen.baseMime || (recorder.mimeType ? recorder.mimeType.split(";")[0] : "video/webm");
+          const finalExt = finalMime.indexOf("mp4") !== -1 ? "mp4" : "webm";
+          const outBlob = new Blob(chunks, { type: finalMime });
+          if (!outBlob || outBlob.size <= 0) {
+            fail(new Error("TRANSCODE_EMPTY_OUTPUT"));
+            return;
+          }
+          const baseName = String(file.name || "video_renacer").replace(/\.[^.]+$/, "");
+          const outFile = new File([outBlob], `${baseName}_hd.${finalExt}`, { type: finalMime });
+          outFile._renacerOptimized = true;
+          outFile._resolutionLabel = Math.max(dims.width, dims.height) >= 1800 ? "1080p Full HD" : "720p HD";
+          succeed(outFile);
+        };
+
+        const renderFrame = () => {
+          if (settled || !vid || !ctx) return;
+          try {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+          } catch (eDraw) {}
+          if (duration > 0 && typeof onProgress === "function") {
+            const elapsed = Math.min(duration, Number(vid.currentTime) || 0);
+            const pct = Math.min(99, Math.round((elapsed / duration) * 100));
+            const estBytes = elapsed > 0.5 && recordedBytes > 0
+              ? (recordedBytes / elapsed) * duration
+              : ((targetVideoBps + targetAudioBps) / 8) * duration;
+            onProgress({
+              pct,
+              elapsedSec: elapsed,
+              durationSec: duration,
+              currentMb: recordedBytes / (1024 * 1024),
+              estimatedMb: estBytes / (1024 * 1024)
+            });
+          }
+          if (!vid.paused && !vid.ended) {
+            if (typeof vid.requestVideoFrameCallback === "function") {
+              vfcHandle = vid.requestVideoFrameCallback(renderFrame);
+            } else if (typeof requestAnimationFrame === "function") {
+              rafId = requestAnimationFrame(renderFrame);
+            }
+          }
+        };
+
+        vid.onended = () => {
+          if (settled) return;
+          if (typeof onProgress === "function") {
+            onProgress({ pct: 100, elapsedSec: duration, durationSec: duration, currentMb: recordedBytes / (1024 * 1024), estimatedMb: recordedBytes / (1024 * 1024) });
+          }
+          try {
+            if (recorder && recorder.state !== "inactive") recorder.stop();
+          } catch (eStop) {
+            fail(eStop);
+          }
+        };
+
+        const maxMs = Math.max(45000, Math.min(240000, Math.round((duration || 90) * 1650) + 15000));
+        safetyTimer = setTimeout(() => {
+          try {
+            if (recorder && recorder.state !== "inactive") recorder.stop();
+            else fail(new Error("TRANSCODE_TIMEOUT"));
+          } catch (eT) {
+            fail(new Error("TRANSCODE_TIMEOUT"));
+          }
+        }, maxMs);
+
+        recorder.start(500);
+        try {
+          await vid.play();
+        } catch (ePlay) {
+          // Si el navegador bloquea reproducción sin mute, silenciar y reintentar play()
+          vid.muted = true;
+          await vid.play();
+        }
+        renderFrame();
+      };
+    } catch (errInit) {
+      fail(errInit);
+    }
+  });
+}
+
+async function optimizeVideoFileBeforeUpload(file, opts = null) {
+  const options = opts && typeof opts === "object" ? opts : {};
+  const preset = getActiveMediaQualityProfile(options.presetKey);
+  const origSizeBytes = Number(file && file.size) || 0;
+  const origSizeMb = Number((origSizeBytes / (1024 * 1024)).toFixed(2));
+  const isCloudflareBackend = String(GAS_API_URL || "").includes("workers.dev");
+  const maxUploadMb = isCloudflareBackend ? MAX_VIDEO_UPLOAD_MB : 18;
+  const maxUploadBytes = maxUploadMb * 1024 * 1024;
+
+  // 1. Límite de entrada cruda (220 MB)
+  if (origSizeBytes > MAX_VIDEO_RAW_INPUT_BYTES) {
+    return {
+      ok: false,
+      rejected: true,
+      originalSizeMb: origSizeMb,
+      finalSizeMb: origSizeMb,
+      optimized: false,
+      savedPct: 0,
+      error: `El video pesa ${origSizeMb} MB (límite máximo de entrada ${MAX_VIDEO_RAW_INPUT_MB} MB). Usa el botón "Grabar Video" dentro de la app o recorta el video a menos de 90 segundos.`
+    };
+  }
+
+  // 2. Evitar doble compresión si proviene directamente de nuestra Grabadora HD integrada
+  if (file && file._renacerOptimized && origSizeBytes <= maxUploadBytes) {
+    return {
+      ok: true,
+      file,
+      optimized: false,
+      skippedReason: "already_optimized",
+      originalSizeMb: origSizeMb,
+      finalSizeMb: origSizeMb,
+      savedPct: 0,
+      resolutionLabel: file._resolutionLabel || preset.video.resolutionLabel
+    };
+  }
+
+  // 3. Leer metadatos del video (duración, dimensiones, bitrate)
+  const meta = await probeVideoMetadata(file);
+  const maxDimVideo = Math.max(Number(meta.videoWidth) || 0, Number(meta.videoHeight) || 0);
+  const bitrateMbps = Number(meta.bitrateMbps) || 0;
+  const inferredResLabel = maxDimVideo >= 1800 ? "1080p Full HD" : (maxDimVideo >= 1100 ? "720p HD" : "HD");
+
+  // 4. Límite de duración para videos que superan 48 MB en crudo
+  if (origSizeBytes > maxUploadBytes && meta.duration > MAX_VIDEO_TRANSCODE_DURATION_SEC) {
+    return {
+      ok: false,
+      rejected: true,
+      originalSizeMb: origSizeMb,
+      finalSizeMb: origSizeMb,
+      optimized: false,
+      savedPct: 0,
+      error: `El video pesa ${origSizeMb} MB y dura más de 3 minutos. Usa el botón "Grabar Video" dentro de la app o sube un clip más corto (hasta 90 s).`
+    };
+  }
+
+  // 5. Smart Pass-Through: videos livianos (<= 14 MB) y bitrate razonable suben directo sin espera
+  const isSmallEnough =
+    origSizeMb <= VIDEO_SMART_PASSTHROUGH_MAX_MB &&
+    (bitrateMbps <= 4.2 || origSizeMb <= 8) &&
+    !(file && file._forceOptimize);
+
+  if (isSmallEnough && origSizeBytes <= maxUploadBytes) {
+    return {
+      ok: true,
+      file,
+      optimized: false,
+      skippedReason: "smart_passthrough",
+      originalSizeMb: origSizeMb,
+      finalSizeMb: origSizeMb,
+      savedPct: 0,
+      resolutionLabel: inferredResLabel
+    };
+  }
+
+  // 6. Verificar si amerita optimización HD
+  const shouldOptimize =
+    origSizeMb > VIDEO_SMART_PASSTHROUGH_MAX_MB ||
+    bitrateMbps > 4.5 ||
+    (maxDimVideo > 0 && maxDimVideo > preset.video.maxDim) ||
+    origSizeBytes > maxUploadBytes ||
+    Boolean(file && file._forceOptimize);
+
+  if (!shouldOptimize && origSizeBytes <= maxUploadBytes) {
+    return {
+      ok: true,
+      file,
+      optimized: false,
+      skippedReason: "within_limits",
+      originalSizeMb: origSizeMb,
+      finalSizeMb: origSizeMb,
+      savedPct: 0,
+      resolutionLabel: inferredResLabel
+    };
+  }
+
+  // 7. Optimización automática HD en el navegador con overlay de progreso y escape seguro
+  const allowOriginalEscape = origSizeBytes <= maxUploadBytes;
+  const abortCtrl = typeof AbortController !== "undefined" ? new AbortController() : { signal: { aborted: false, addEventListener: () => {} }, abort() { this.signal.aborted = true; } };
+  let userAction = "";
+
+  showVideoOptimizationOverlay({
+    originalSizeMb: origSizeMb,
+    preset,
+    allowOriginalEscape,
+    onCancel: () => {
+      userAction = "cancel";
+      abortCtrl.abort();
+      closeVideoOptimizationOverlay();
+    },
+    onUploadOriginal: () => {
+      userAction = "upload_original";
+      abortCtrl.abort();
+      closeVideoOptimizationOverlay();
+    }
+  });
+
+  try {
+    const transcodeFn = typeof options._transcodeOverride === "function"
+      ? options._transcodeOverride
+      : transcodeVideoFileInBrowser;
+    const optimizedFile = await transcodeFn(
+      file,
+      preset,
+      (prog) => {
+        if (prog) updateVideoOptimizationOverlay(prog.pct, prog.estimatedMb);
+      },
+      abortCtrl.signal
+    );
+    closeVideoOptimizationOverlay();
+
+    if (optimizedFile && Number(optimizedFile.size) > 0) {
+      const optBytes = Number(optimizedFile.size);
+      const useOptimized = optBytes < origSizeBytes || origSizeBytes > maxUploadBytes;
+      const chosenFile = useOptimized ? optimizedFile : file;
+      const finalBytes = Number(chosenFile.size) || 0;
+      const finalMb = Number((finalBytes / (1024 * 1024)).toFixed(2));
+      if (finalBytes > maxUploadBytes) {
+        return {
+          ok: false,
+          rejected: true,
+          originalSizeMb: origSizeMb,
+          finalSizeMb: finalMb,
+          optimized: useOptimized,
+          savedPct: 0,
+          error: `Incluso optimizado el video pesa ${finalMb} MB (límite ${maxUploadMb} MB). Usa "Grabar Video" dentro de la app o recorta el clip.`
+        };
+      }
+      const savedPct = useOptimized && origSizeBytes > finalBytes
+        ? Math.max(0, Math.round(((origSizeBytes - finalBytes) / origSizeBytes) * 100))
+        : 0;
+      return {
+        ok: true,
+        file: chosenFile,
+        optimized: useOptimized,
+        originalSizeMb: origSizeMb,
+        finalSizeMb: finalMb,
+        savedPct,
+        resolutionLabel: (chosenFile && chosenFile._resolutionLabel) || preset.video.resolutionLabel
+      };
+    }
+  } catch (errOpt) {
+    closeVideoOptimizationOverlay();
+    if (userAction === "cancel") {
+      return {
+        ok: false,
+        cancelled: true,
+        originalSizeMb: origSizeMb,
+        finalSizeMb: origSizeMb,
+        optimized: false,
+        savedPct: 0,
+        error: "Subida de video cancelada."
+      };
+    }
+    if (userAction === "upload_original" && origSizeBytes <= maxUploadBytes) {
+      return {
+        ok: true,
+        file,
+        optimized: false,
+        skippedReason: "user_original",
+        originalSizeMb: origSizeMb,
+        finalSizeMb: origSizeMb,
+        savedPct: 0,
+        resolutionLabel: inferredResLabel
+      };
+    }
+    console.warn("Optimización de video en navegador no disponible o fallida:", errOpt);
+  }
+
+  // Respaldo elegante si el navegador no soportó transcodificación
+  if (origSizeBytes <= maxUploadBytes) {
+    return {
+      ok: true,
+      file,
+      optimized: false,
+      skippedReason: "fallback_original",
+      originalSizeMb: origSizeMb,
+      finalSizeMb: origSizeMb,
+      savedPct: 0,
+      resolutionLabel: inferredResLabel
+    };
+  }
+  return {
+    ok: false,
+    rejected: true,
+    originalSizeMb: origSizeMb,
+    finalSizeMb: origSizeMb,
+    optimized: false,
+    savedPct: 0,
+    error: `El video pesa ${origSizeMb} MB (supera el límite de ${maxUploadMb} MB) y este navegador no permitió comprimirlo automáticamente. Usa el botón "Grabar Video" dentro de la app o sube un clip más corto.`
+  };
+}
+
 async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", driveMeta = null) {
   if (!file) return { ok: false, error: "No se seleccionó ningún archivo de video." };
   const isCloudflareBackend = String(GAS_API_URL || "").includes("workers.dev");
   const maxMb = isCloudflareBackend ? MAX_VIDEO_UPLOAD_MB : 18;
   const maxBytes = maxMb * 1024 * 1024;
-  const sizeBytes = Number(file.size) || 0;
+  const rawSizeMb = Number(((Number(file.size) || 0) / (1024 * 1024)).toFixed(2));
+
+  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    return {
+      ok: false,
+      sizeMb: rawSizeMb,
+      originalSizeMb: rawSizeMb,
+      error: "Para subir videos se necesita conexión a internet (los videos se respaldan directamente en la nube para no saturar tu teléfono)."
+    };
+  }
+
+  // v56.4: Optimización automática inteligente antes de subir (Smart Pass-Through <= 14 MB · Auto HD hasta 220 MB)
+  const meta = driveMeta && typeof driveMeta === "object" ? driveMeta : {};
+  const optResult = await optimizeVideoFileBeforeUpload(file, meta);
+  if (!optResult || !optResult.ok || !optResult.file) {
+    return {
+      ok: false,
+      cancelled: Boolean(optResult && optResult.cancelled),
+      sizeMb: (optResult && optResult.originalSizeMb) || rawSizeMb,
+      originalSizeMb: (optResult && optResult.originalSizeMb) || rawSizeMb,
+      error: (optResult && optResult.error) || "No se pudo preparar el video para subir."
+    };
+  }
+
+  const uploadFile = optResult.file;
+  const sizeBytes = Number(uploadFile.size) || 0;
   const sizeMb = Number((sizeBytes / (1024 * 1024)).toFixed(2));
   if (sizeBytes > maxBytes) {
     return {
       ok: false,
       sizeMb,
-      error: `El video pesa ${sizeMb} MB (límite ${maxMb} MB por clip). Graba un video un poco más corto o en calidad estándar.`
-    };
-  }
-  if (!GAS_API_URL || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-    return {
-      ok: false,
-      sizeMb,
-      error: "Para subir videos se necesita conexión a internet (los videos se respaldan directamente en la nube para no saturar tu teléfono)."
+      originalSizeMb: optResult.originalSizeMb,
+      error: `El video pesa ${sizeMb} MB (límite ${maxMb} MB por clip). Usa "Grabar Video" dentro de la app o sube un clip más corto.`
     };
   }
 
-  const meta = driveMeta && typeof driveMeta === "object" ? driveMeta : {};
   const prefix = meta.category || fileNamePrefix || "video_evidencia";
-  const { mime, ext } = getSafeVideoExtAndMime(file);
+  const { mime, ext } = getSafeVideoExtAndMime(uploadFile);
 
   // Capturar fotograma de portada localmente (<300ms) para vista previa instantánea
   let posterDataUrl = "";
   try {
-    posterDataUrl = await extractVideoPosterFrame(file);
+    posterDataUrl = await extractVideoPosterFrame(uploadFile);
   } catch (e0) {}
 
   let dataUrl = "";
   if (!isCloudflareBackend) {
     try {
-      dataUrl = await readFileAsRawDataUrl(file);
+      dataUrl = await readFileAsRawDataUrl(uploadFile);
     } catch (errRead) {
-      return { ok: false, sizeMb, error: "No se pudo leer el video desde tu dispositivo. Intenta de nuevo." };
+      return { ok: false, sizeMb, originalSizeMb: optResult.originalSizeMb, error: "No se pudo leer el video desde tu dispositivo. Intenta de nuevo." };
     }
     if (!dataUrl) {
-      return { ok: false, sizeMb, error: "Archivo de video vacío o dañado." };
+      return { ok: false, sizeMb, originalSizeMb: optResult.originalSizeMb, error: "Archivo de video vacío o dañado." };
     }
     if (dataUrl.indexOf("data:video/") !== 0) {
       const commaIdx = dataUrl.indexOf(",");
@@ -5205,7 +6103,7 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
     if (isCloudflareBackend) {
       // Subida binaria directa (CERO base64, consumo mínimo de RAM en Android) + token firmado HMAC
       const fd = new FormData();
-      fd.append("file", file, fileName);
+      fd.append("file", uploadFile, fileName);
       fd.append("fileName", fileName);
       fd.append("mimeType", mime);
       fd.append("mediaType", "video");
@@ -5277,6 +6175,10 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
     return {
       ok: false,
       sizeMb,
+      originalSizeMb: optResult.originalSizeMb,
+      finalSizeMb: sizeMb,
+      optimized: Boolean(optResult.optimized),
+      savedPct: optResult.savedPct || 0,
       error: `No se pudo completar la subida del video (${sizeMb} MB) a la nube. Verifica tu señal de internet o prueba con un clip más corto.`
     };
   }
@@ -5284,14 +6186,598 @@ async function uploadVideoFileToDrive(file, fileNamePrefix = "video_evidencia", 
   if (posterDataUrl) {
     tempVideoPosterCache.set(uploaded.url, posterDataUrl);
   }
+  if (optResult.optimized && optResult.savedPct >= 5 && typeof showToast === "function") {
+    showToast(
+      `Video optimizado (${Number(optResult.originalSizeMb).toFixed(1)} MB → ${sizeMb.toFixed(1)} MB · ${optResult.resolutionLabel}) y subido a la Nube`,
+      "success",
+      4800
+    );
+  }
   return {
     ok: true,
     url: uploaded.url,
     fileId: uploaded.fileId,
     folderName: uploaded.folderName,
     posterDataUrl,
-    sizeMb
+    sizeMb,
+    originalSizeMb: optResult.originalSizeMb,
+    finalSizeMb: sizeMb,
+    optimized: Boolean(optResult.optimized),
+    savedPct: optResult.savedPct || 0,
+    resolutionLabel: optResult.resolutionLabel
   };
+}
+
+/* ============================================================================
+   GRABADORA INTEGRADA DE VIDEO HD EN LA APP (v56.4)
+   - Graba directo a 720p HD (2.4 Mbps) o 1080p Detalle (3.6 Mbps), tope 01:30.
+   - Voltear cámara, linterna (si hardware soporta), contador de tiempo y MB en vivo,
+     vista previa y respaldo instantáneo a cámara / galería nativa del teléfono.
+   ============================================================================ */
+let renacerVideoRecorderState = {
+  active: false,
+  recording: false,
+  previewing: false,
+  stream: null,
+  recorder: null,
+  chunks: [],
+  recordedBytes: 0,
+  recordedBlob: null,
+  recordedUrl: "",
+  recordedDurationSec: 0,
+  facingMode: "environment",
+  torchOn: false,
+  torchSupported: false,
+  qualityMode: "720p",
+  maxDurationSec: MAX_INAPP_RECORDER_DURATION_SEC,
+  startedAt: 0,
+  timerInterval: null,
+  chosenMime: null,
+  onVideoReady: null,
+  fallbackInputId: "",
+  title: "Grabar Video HD",
+  escListener: null
+};
+
+function formatRecorderTimerMmSs(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function getRecorderQualityConfig(mode) {
+  const preset = getActiveMediaQualityProfile();
+  if (mode === "1080p") {
+    return {
+      mode: "1080p",
+      label: "1080p Detalle",
+      width: 1920,
+      height: 1080,
+      videoBitsPerSecond: 3600000,
+      audioBitsPerSecond: 128000,
+      fps: 30
+    };
+  }
+  const bps = preset.key === "ahorro" ? 1600000 : 2400000;
+  const abps = preset.key === "ahorro" ? 96000 : 128000;
+  return {
+    mode: "720p",
+    label: "720p HD",
+    width: 1280,
+    height: 720,
+    videoBitsPerSecond: bps,
+    audioBitsPerSecond: abps,
+    fps: 30
+  };
+}
+
+function cleanupRenacerVideoRecorderResources(keepRecordedPreview = false) {
+  const st = renacerVideoRecorderState;
+  if (st.timerInterval) {
+    clearInterval(st.timerInterval);
+    st.timerInterval = null;
+  }
+  if (st.recorder) {
+    try {
+      st.recorder.ondataavailable = null;
+      st.recorder.onstop = null;
+      st.recorder.onerror = null;
+      if (st.recorder.state !== "inactive") st.recorder.stop();
+    } catch (e0) {}
+    st.recorder = null;
+  }
+  if (st.stream) {
+    try {
+      st.stream.getVideoTracks().forEach((track) => {
+        if (st.torchOn && typeof track.applyConstraints === "function") {
+          try { track.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {}); } catch (eT) {}
+        }
+      });
+      st.stream.getTracks().forEach((track) => {
+        try { track.stop(); } catch (eS) {}
+      });
+    } catch (e1) {}
+    st.stream = null;
+  }
+  st.torchOn = false;
+  st.torchSupported = false;
+  st.recording = false;
+
+  const liveVid = typeof document !== "undefined" ? document.getElementById("rvr-live-video") : null;
+  if (liveVid) {
+    try {
+      liveVid.pause();
+      liveVid.srcObject = null;
+    } catch (e2) {}
+  }
+
+  if (!keepRecordedPreview) {
+    const prevVid = typeof document !== "undefined" ? document.getElementById("rvr-preview-video") : null;
+    if (prevVid) {
+      try {
+        prevVid.pause();
+        prevVid.removeAttribute("src");
+        prevVid.load();
+      } catch (e3) {}
+    }
+    if (st.recordedUrl) {
+      try { URL.revokeObjectURL(st.recordedUrl); } catch (e4) {}
+      st.recordedUrl = "";
+    }
+    st.recordedBlob = null;
+    st.chunks = [];
+    st.recordedBytes = 0;
+    st.recordedDurationSec = 0;
+    st.previewing = false;
+  }
+}
+
+function closeRenacerVideoRecorderModal() {
+  const st = renacerVideoRecorderState;
+  cleanupRenacerVideoRecorderResources(false);
+  st.active = false;
+  st.onVideoReady = null;
+  if (st.escListener && typeof window !== "undefined") {
+    try { window.removeEventListener("keydown", st.escListener); } catch (e0) {}
+    st.escListener = null;
+  }
+  const el = typeof document !== "undefined" ? document.getElementById("renacer-video-recorder-modal") : null;
+  if (el && el.parentNode) el.parentNode.removeChild(el);
+}
+
+function updateRenacerVideoRecorderHud() {
+  const st = renacerVideoRecorderState;
+  const timerPill = document.getElementById("rvr-timer-pill");
+  const timerTxt = document.getElementById("rvr-timer-text");
+  const sizeTxt = document.getElementById("rvr-size-text");
+  const qCfg = getRecorderQualityConfig(st.qualityMode);
+  const maxStr = formatRecorderTimerMmSs(st.maxDurationSec);
+
+  if (st.recording) {
+    const elapsedSec = Math.max(0, (Date.now() - st.startedAt) / 1000);
+    st.recordedDurationSec = elapsedSec;
+    if (timerPill) timerPill.classList.add("is-recording");
+    if (timerTxt) timerTxt.textContent = `${formatRecorderTimerMmSs(elapsedSec)} / ${maxStr}`;
+    const estFromBitrate = (elapsedSec * (qCfg.videoBitsPerSecond + qCfg.audioBitsPerSecond)) / 8;
+    const displayBytes = st.recordedBytes > 0 ? st.recordedBytes : estFromBitrate;
+    const mb = Math.max(0, displayBytes / (1024 * 1024));
+    if (sizeTxt) sizeTxt.textContent = `~${mb.toFixed(1)} MB`;
+    if (elapsedSec >= st.maxDurationSec) {
+      stopRenacerVideoRecording();
+    }
+  } else {
+    if (timerPill) timerPill.classList.remove("is-recording");
+    if (timerTxt) timerTxt.textContent = st.previewing ? `${formatRecorderTimerMmSs(st.recordedDurationSec)} · ${qCfg.label}` : `00:00 / ${maxStr}`;
+    if (sizeTxt) {
+      const mb = st.recordedBlob ? (st.recordedBlob.size / (1024 * 1024)) : 0;
+      sizeTxt.textContent = st.previewing ? `${mb.toFixed(1)} MB` : qCfg.label;
+    }
+  }
+}
+
+function showRenacerVideoRecorderError(message) {
+  const errEl = document.getElementById("rvr-camera-error");
+  const errTxt = document.getElementById("rvr-camera-error-text");
+  const recBtn = document.getElementById("rvr-record-btn");
+  if (errTxt) errTxt.textContent = message;
+  if (errEl) errEl.classList.remove("hidden");
+  if (recBtn) recBtn.disabled = true;
+}
+
+async function startRenacerVideoCameraStream() {
+  const st = renacerVideoRecorderState;
+  cleanupRenacerVideoRecorderResources(false);
+
+  const errEl = document.getElementById("rvr-camera-error");
+  if (errEl) errEl.classList.add("hidden");
+  const liveVid = document.getElementById("rvr-live-video");
+  const prevVid = document.getElementById("rvr-preview-video");
+  const recControls = document.getElementById("rvr-live-controls");
+  const prevControls = document.getElementById("rvr-preview-controls");
+  const recBtn = document.getElementById("rvr-record-btn");
+  const torchBtn = document.getElementById("rvr-torch-btn");
+
+  if (liveVid) liveVid.classList.remove("hidden");
+  if (prevVid) prevVid.classList.add("hidden");
+  if (recControls) recControls.classList.remove("hidden");
+  if (prevControls) prevControls.classList.add("hidden");
+  if (torchBtn) {
+    torchBtn.classList.add("hidden");
+    torchBtn.classList.remove("is-on");
+  }
+
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== "function" ||
+    typeof MediaRecorder === "undefined"
+  ) {
+    showRenacerVideoRecorderError("Este navegador no permite grabación directa dentro de la app. Toca el botón de abajo para usar la cámara o galería del teléfono.");
+    return false;
+  }
+
+  const qCfg = getRecorderQualityConfig(st.qualityMode);
+  const videoConstraints = {
+    facingMode: { ideal: st.facingMode || "environment" },
+    width: { ideal: qCfg.width },
+    height: { ideal: qCfg.height },
+    frameRate: { ideal: qCfg.fps, max: 30 }
+  };
+
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: true });
+  } catch (e1) {
+    // Reintento sin audio si el micrófono fue denegado o no existe
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    } catch (e2) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } catch (e3) {
+        const denied = e3 && (e3.name === "NotAllowedError" || e3.name === "PermissionDeniedError");
+        showRenacerVideoRecorderError(
+          denied
+            ? "No se otorgó permiso de cámara al navegador. Puedes activar el permiso o usar directamente la cámara / galería del teléfono abajo."
+            : "No se pudo abrir la cámara integrada en este dispositivo. Usa el botón de abajo para grabar con la cámara del teléfono."
+        );
+        return false;
+      }
+    }
+  }
+
+  if (!st.active) {
+    stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+    return false;
+  }
+
+  st.stream = stream;
+  if (liveVid) {
+    liveVid.srcObject = stream;
+    try {
+      const p = liveVid.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (ePlay) {}
+  }
+
+  // Detectar si la cámara soporta linterna (torch)
+  try {
+    const vTrack = stream.getVideoTracks()[0];
+    if (vTrack && typeof vTrack.getCapabilities === "function") {
+      const caps = vTrack.getCapabilities();
+      if (caps && caps.torch) {
+        st.torchSupported = true;
+        if (torchBtn) torchBtn.classList.remove("hidden");
+      }
+    }
+  } catch (eCap) {}
+
+  if (recBtn) {
+    recBtn.disabled = false;
+    recBtn.classList.remove("is-recording");
+    recBtn.innerHTML = '<i class="fas fa-circle"></i> Grabar Video';
+  }
+  updateRenacerVideoRecorderHud();
+  return true;
+}
+
+function toggleRenacerVideoRecorderQuality(mode) {
+  const st = renacerVideoRecorderState;
+  if (st.recording || st.previewing) return;
+  const next = mode === "1080p" ? "1080p" : "720p";
+  if (st.qualityMode === next) return;
+  st.qualityMode = next;
+  document.querySelectorAll("#renacer-video-recorder-modal .rvr-quality-pill").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.getAttribute("data-q") === next);
+  });
+  startRenacerVideoCameraStream();
+}
+
+function flipRenacerVideoRecorderCamera() {
+  const st = renacerVideoRecorderState;
+  if (st.recording || st.previewing) return;
+  st.facingMode = st.facingMode === "environment" ? "user" : "environment";
+  startRenacerVideoCameraStream();
+}
+
+async function toggleRenacerVideoRecorderTorch() {
+  const st = renacerVideoRecorderState;
+  if (!st.stream || !st.torchSupported) return;
+  const vTrack = st.stream.getVideoTracks()[0];
+  if (!vTrack || typeof vTrack.applyConstraints !== "function") return;
+  const nextVal = !st.torchOn;
+  try {
+    await vTrack.applyConstraints({ advanced: [{ torch: nextVal }] });
+    st.torchOn = nextVal;
+    const btn = document.getElementById("rvr-torch-btn");
+    if (btn) btn.classList.toggle("is-on", st.torchOn);
+  } catch (e) {
+    showToast("La linterna no está disponible en este lente.", "info");
+  }
+}
+
+function stopRenacerVideoRecording() {
+  const st = renacerVideoRecorderState;
+  if (!st.recording || !st.recorder) return;
+  st.recording = false;
+  if (st.timerInterval) {
+    clearInterval(st.timerInterval);
+    st.timerInterval = null;
+  }
+  try {
+    if (st.recorder.state !== "inactive") st.recorder.stop();
+  } catch (e) {}
+}
+
+function toggleRenacerVideoRecorderRecording() {
+  const st = renacerVideoRecorderState;
+  if (st.recording) {
+    stopRenacerVideoRecording();
+    return;
+  }
+  if (!st.stream) {
+    showToast("Espera un instante a que cargue la cámara.", "warning");
+    return;
+  }
+
+  const qCfg = getRecorderQualityConfig(st.qualityMode);
+  const chosen = pickBestRecorderMimeType();
+  st.chosenMime = chosen;
+  st.chunks = [];
+  st.recordedBytes = 0;
+  st.recordedDurationSec = 0;
+
+  const recOpts = {
+    videoBitsPerSecond: qCfg.videoBitsPerSecond,
+    audioBitsPerSecond: qCfg.audioBitsPerSecond
+  };
+  if (chosen.mimeType) recOpts.mimeType = chosen.mimeType;
+
+  let rec = null;
+  try {
+    rec = new MediaRecorder(st.stream, recOpts);
+  } catch (e1) {
+    try {
+      rec = new MediaRecorder(st.stream);
+    } catch (e2) {
+      showRenacerVideoRecorderError("No se pudo iniciar la grabación en este navegador. Usa la cámara del teléfono abajo.");
+      return;
+    }
+  }
+
+  st.recorder = rec;
+  st.recording = true;
+  st.startedAt = Date.now();
+
+  document.querySelectorAll("#renacer-video-recorder-modal .rvr-quality-pill").forEach((b) => { b.disabled = true; });
+  const flipBtn = document.getElementById("rvr-flip-btn");
+  if (flipBtn) flipBtn.disabled = true;
+  const recBtn = document.getElementById("rvr-record-btn");
+  if (recBtn) {
+    recBtn.classList.add("is-recording");
+    recBtn.innerHTML = '<i class="fas fa-stop"></i> Detener Grabación';
+  }
+
+  rec.ondataavailable = (ev) => {
+    if (ev && ev.data && ev.data.size > 0) {
+      st.chunks.push(ev.data);
+      st.recordedBytes += ev.data.size;
+    }
+  };
+
+  rec.onstop = () => {
+    if (!st.active) return;
+    const baseMime = (st.chosenMime && st.chosenMime.baseMime) || (rec.mimeType ? rec.mimeType.split(";")[0] : "video/webm");
+    const blob = new Blob(st.chunks, { type: baseMime });
+    if (!blob || blob.size <= 0) {
+      showToast("No se capturó video. Intenta grabar al menos 1 segundo.", "warning");
+      startRenacerVideoCameraStream();
+      return;
+    }
+    st.recordedBlob = blob;
+    st.recordedUrl = URL.createObjectURL(blob);
+    st.previewing = true;
+    cleanupRenacerVideoRecorderResources(true);
+
+    const liveVid = document.getElementById("rvr-live-video");
+    const prevVid = document.getElementById("rvr-preview-video");
+    const recControls = document.getElementById("rvr-live-controls");
+    const prevControls = document.getElementById("rvr-preview-controls");
+    const prevSummary = document.getElementById("rvr-preview-summary");
+
+    if (liveVid) liveVid.classList.add("hidden");
+    if (prevVid) {
+      prevVid.src = st.recordedUrl;
+      prevVid.classList.remove("hidden");
+    }
+    if (recControls) recControls.classList.add("hidden");
+    if (prevControls) prevControls.classList.remove("hidden");
+    const sizeMb = (blob.size / (1024 * 1024)).toFixed(1);
+    if (prevSummary) {
+      prevSummary.innerHTML = `<span><i class="fas fa-check-circle"></i> Video listo · ${formatRecorderTimerMmSs(st.recordedDurationSec)}</span><span>${sizeMb} MB · ${escapeHtml(qCfg.label)}</span>`;
+    }
+    updateRenacerVideoRecorderHud();
+  };
+
+  rec.onerror = () => {
+    showToast("Error durante la grabación. Puedes reintentar o usar la cámara del teléfono.", "error");
+    startRenacerVideoCameraStream();
+  };
+
+  rec.start(500);
+  updateRenacerVideoRecorderHud();
+  st.timerInterval = setInterval(updateRenacerVideoRecorderHud, 250);
+}
+
+function retryRenacerRecordedVideo() {
+  document.querySelectorAll("#renacer-video-recorder-modal .rvr-quality-pill").forEach((b) => { b.disabled = false; });
+  const flipBtn = document.getElementById("rvr-flip-btn");
+  if (flipBtn) flipBtn.disabled = false;
+  startRenacerVideoCameraStream();
+}
+
+function confirmRenacerRecordedVideo() {
+  const st = renacerVideoRecorderState;
+  if (!st.recordedBlob || st.recordedBlob.size <= 0) return;
+  const qCfg = getRecorderQualityConfig(st.qualityMode);
+  const rawMime = String(st.recordedBlob.type || (st.chosenMime && st.chosenMime.baseMime) || "video/mp4").split(";")[0];
+  const ext = rawMime.indexOf("webm") !== -1 ? "webm" : "mp4";
+  const fileName = `video_renacer_hd_${Date.now()}.${ext}`;
+  const videoFile = new File([st.recordedBlob], fileName, { type: rawMime });
+  videoFile._renacerOptimized = true;
+  videoFile._resolutionLabel = qCfg.label;
+  const cb = st.onVideoReady;
+  closeRenacerVideoRecorderModal();
+  if (typeof cb === "function") {
+    try { cb(videoFile); } catch (e) { console.warn("Error procesando video grabado:", e); }
+  }
+}
+
+function triggerRenacerVideoRecorderFallback() {
+  const fallbackId = renacerVideoRecorderState.fallbackInputId;
+  closeRenacerVideoRecorderModal();
+  if (fallbackId) {
+    const inp = document.getElementById(fallbackId);
+    if (inp && typeof inp.click === "function") {
+      inp.click();
+      return true;
+    }
+  }
+  return false;
+}
+
+function openRenacerVideoRecorderModal(opts = {}) {
+  closeRenacerVideoRecorderModal();
+  const options = opts && typeof opts === "object" ? opts : {};
+  const activePreset = getActiveMediaQualityProfile();
+  const initialMode = activePreset.key === "detalle" ? "1080p" : "720p";
+
+  const st = renacerVideoRecorderState;
+  st.active = true;
+  st.recording = false;
+  st.previewing = false;
+  st.facingMode = "environment";
+  st.qualityMode = initialMode;
+  st.maxDurationSec = MAX_INAPP_RECORDER_DURATION_SEC;
+  st.onVideoReady = typeof options.onVideoReady === "function" ? options.onVideoReady : null;
+  st.fallbackInputId = String(options.fallbackInputId || "").trim();
+  st.title = String(options.title || "Grabar Video HD").trim();
+
+  if (typeof document === "undefined" || !document.body) return false;
+
+  const modalEl = document.createElement("div");
+  modalEl.id = "renacer-video-recorder-modal";
+  modalEl.className = "rvr-backdrop";
+  modalEl.innerHTML = `
+    <div class="rvr-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(st.title)}">
+      <div class="rvr-header">
+        <div class="rvr-title">
+          <i class="fas fa-video"></i>
+          <span>${escapeHtml(st.title)}</span>
+        </div>
+        <div class="rvr-header-right">
+          <div class="rvr-quality-pills" role="group" aria-label="Calidad de grabación">
+            <button type="button" class="rvr-quality-pill ${initialMode === "720p" ? "is-active" : ""}" data-q="720p" onclick="toggleRenacerVideoRecorderQuality('720p')">720p HD</button>
+            <button type="button" class="rvr-quality-pill ${initialMode === "1080p" ? "is-active" : ""}" data-q="1080p" onclick="toggleRenacerVideoRecorderQuality('1080p')">1080p Detalle</button>
+          </div>
+          <button type="button" class="rvr-close-btn" onclick="closeRenacerVideoRecorderModal()" title="Cerrar grabadora" aria-label="Cerrar">&times;</button>
+        </div>
+      </div>
+
+      <div class="rvr-viewport">
+        <div class="rvr-hud-top">
+          <span id="rvr-timer-pill" class="rvr-timer-pill">
+            <span class="rvr-rec-dot"></span>
+            <span id="rvr-timer-text">00:00 / 01:30</span>
+          </span>
+          <span id="rvr-size-text" class="rvr-size-pill">${initialMode === "1080p" ? "1080p Detalle" : "720p HD"}</span>
+        </div>
+        <video id="rvr-live-video" class="rvr-video" autoplay playsinline muted></video>
+        <video id="rvr-preview-video" class="rvr-video rvr-video--preview hidden" controls playsinline></video>
+        <div id="rvr-camera-error" class="rvr-camera-error hidden">
+          <i class="fas fa-video-slash"></i>
+          <p id="rvr-camera-error-text"></p>
+          ${st.fallbackInputId ? `
+            <button type="button" class="btn btn--gold btn--sm" onclick="triggerRenacerVideoRecorderFallback()">
+              <i class="fas fa-mobile-alt"></i> Usar cámara / galería del teléfono
+            </button>
+          ` : ""}
+        </div>
+      </div>
+
+      <div class="rvr-controls">
+        <div id="rvr-live-controls" class="rvr-controls-row">
+          <div class="rvr-tool-group">
+            <button type="button" id="rvr-flip-btn" class="rvr-tool-btn" onclick="flipRenacerVideoRecorderCamera()" title="Alternar cámara trasera / frontal">
+              <i class="fas fa-camera-rotate"></i> Voltear
+            </button>
+            <button type="button" id="rvr-torch-btn" class="rvr-tool-btn hidden" onclick="toggleRenacerVideoRecorderTorch()" title="Encender o apagar linterna">
+              <i class="fas fa-bolt"></i> Linterna
+            </button>
+          </div>
+          <button type="button" id="rvr-record-btn" class="rvr-record-btn" onclick="toggleRenacerVideoRecorderRecording()">
+            <i class="fas fa-circle"></i> Grabar Video
+          </button>
+        </div>
+
+        <div id="rvr-preview-controls" class="hidden" style="display:flex; flex-direction:column; gap:8px;">
+          <div id="rvr-preview-summary" class="rvr-preview-summary"></div>
+          <div class="rvr-preview-actions">
+            <button type="button" class="btn btn--ghost" onclick="retryRenacerRecordedVideo()">
+              <i class="fas fa-rotate-left"></i> Grabar de Nuevo
+            </button>
+            <button type="button" class="btn btn--success" onclick="confirmRenacerRecordedVideo()">
+              <i class="fas fa-cloud-arrow-up"></i> Usar y Subir Video
+            </button>
+          </div>
+        </div>
+
+        <div class="rvr-footer-fallback">
+          <span>Grabación optimizada (máx. 1 min 30 s) · Modo ${escapeHtml(activePreset.shortLabel)}</span>
+          ${st.fallbackInputId ? `
+            <button type="button" class="rvr-fallback-btn" onclick="triggerRenacerVideoRecorderFallback()">
+              <i class="fas fa-mobile-screen"></i> Usar cámara / galería del teléfono
+            </button>
+          ` : ""}
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modalEl);
+
+  st.escListener = (ev) => {
+    if (ev && ev.key === "Escape" && renacerVideoRecorderState.active) {
+      closeRenacerVideoRecorderModal();
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("keydown", st.escListener);
+  }
+
+  startRenacerVideoCameraStream();
+  return true;
 }
 
 function renderMediaThumbHtml(url, options) {
@@ -5338,14 +6824,18 @@ function formatDriveStorageBarHtml(info) {
   const pct = Math.min(100, Math.max(0, Number(info.storageUsedPct || (limit > 0 ? (used / limit) * 100 : 0))));
   const barColor = pct >= 85 ? "#ef4444" : (pct >= 65 ? "#f59e0b" : "#22c55e");
   const storageLabel = info.provider === "cloudflare_r2" ? "Nube Cloudflare (R2)" : "Nube Cloudflare";
+  const proj = computeStorageCapacityProjection(limit - used);
   return `
-    <div style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(15,23,42,0.35); border:1px solid rgba(148,163,184,0.22);">
+    <div class="r2-storage-box" style="margin-top:8px; padding:9px 11px; border-radius:10px; background:rgba(15,23,42,0.35); border:1px solid rgba(148,163,184,0.22);">
       <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:800; margin-bottom:4px; gap:8px; flex-wrap:wrap;">
-        <span style="color:#e2e8f0;"><i class="fas fa-hard-drive" style="color:${barColor};"></i> Espacio en ${storageLabel}: <strong>${used.toFixed(3)} GB</strong> de <strong>${limit.toFixed(2)} GB</strong></span>
+        <span class="r2-storage-title" style="color:#e2e8f0;"><i class="fas fa-hard-drive" style="color:${barColor};"></i> Espacio en ${storageLabel}: <strong>${used.toFixed(3)} GB</strong> de <strong>${limit.toFixed(2)} GB</strong></span>
         <span style="color:${barColor};">${pct.toFixed(1)}% usado · ${free.toFixed(2)} GB libres</span>
       </div>
       <div style="height:6px; border-radius:99px; background:rgba(148,163,184,0.25); overflow:hidden;">
         <div style="height:100%; width:${pct.toFixed(1)}%; background:${barColor}; border-radius:99px;"></div>
+      </div>
+      <div class="r2-storage-projection">
+        <span><i class="fas fa-chart-simple" style="color:#38bdf8;"></i> Espacio disponible estimado: <strong>~${proj.estPhotosLabel} fotos HD</strong> o <strong>~${proj.estVideosLabel} videos de 1 min</strong> (Modo ${escapeHtml(proj.preset.shortLabel)})</span>
       </div>
     </div>
   `;
@@ -6901,8 +8391,13 @@ function isAnyModalOpen() {
     if (root && !root.classList.contains("hidden") && String(root.innerHTML || "").trim() !== "") {
       return true;
     }
-    if (typeof document !== "undefined" && typeof document.querySelector === "function") {
-      if (document.querySelector(".swal2-container")) return true;
+    if (typeof document !== "undefined") {
+      if (document.getElementById("renacer-video-recorder-modal") || document.getElementById("renacer-video-opt-progress")) {
+        return true;
+      }
+      if (typeof document.querySelector === "function" && document.querySelector(".swal2-container")) {
+        return true;
+      }
     }
   } catch (e) {}
   return false;
@@ -7994,17 +9489,13 @@ function openCloudSyncModal() {
         </button>
       </div>
 
-      <!-- Archivo Organizado de Fotos, Videos y Comprobantes en Cloudflare R2 (v55.0) -->
+      <!-- Archivo Organizado de Fotos, Videos y Comprobantes en Cloudflare R2 (v56.4) -->
       <div class="form-section-box" style="border-color:rgba(34,197,94,0.45); margin-bottom:14px; background:rgba(22,163,74,0.07);">
         <div class="form-section-title" style="color:#4ade80;">
           <i class="fas fa-cloud"></i> Archivo Organizado en Nube Renacer (Cloudflare R2 · Carpetas por Pedido)
         </div>
         <div id="cloud-drive-info-summary" style="font-size:12px; color:var(--text-muted); margin-bottom:10px; line-height:1.45;">
-          ${
-            cachedDriveFolderInfo && cachedDriveFolderInfo.rootFolderUrl
-              ? `Almacén exclusivo: <strong>${escapeHtml(cachedDriveFolderInfo.rootFolderName || "renacer-media")}</strong>${cachedDriveFolderInfo.ownerEmail ? ` · <strong style="color:#fde047;">${escapeHtml(cachedDriveFolderInfo.ownerEmail)}</strong>` : ""}${cachedDriveFolderInfo.orderFoldersCount ? ` · <strong>${cachedDriveFolderInfo.orderFoldersCount}</strong> carpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda catalogado por pedido en Cloudflare R2.${formatDriveStorageBarHtml(cachedDriveFolderInfo)}`
-              : `Consultando almacenamiento en <strong>Nube Renacer (Cloudflare R2)</strong>... (Las fotos, videos, comprobantes y PDFs se organizan automáticamente por pedido).`
-          }
+          ${renderCloudDriveSummaryInnerHtml(cachedDriveFolderInfo)}
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <a
@@ -8017,6 +9508,9 @@ function openCloudSyncModal() {
           >
             <i class="fas fa-folder-open"></i> Abrir Archivo Organizado (Explorador Web)
           </a>
+        </div>
+        <div id="cloud-media-quality-selector">
+          ${renderMediaQualitySelectorHtml(cachedDriveFolderInfo)}
         </div>
       </div>
 
@@ -8078,8 +9572,12 @@ function openCloudSyncModal() {
     if (!info) return;
     const sumEl = document.getElementById("cloud-drive-info-summary");
     const linkEl = document.getElementById("btn-open-drive-photos-folder");
+    const selEl = document.getElementById("cloud-media-quality-selector");
     if (sumEl && info.rootFolderUrl) {
-      sumEl.innerHTML = `Almacén exclusivo: <strong>${escapeHtml(info.rootFolderName || "renacer-media")}</strong>${info.ownerEmail ? ` · Cuenta propietaria: <strong style="color:#fde047;">${escapeHtml(info.ownerEmail)}</strong>` : ""}${info.orderFoldersCount !== undefined ? ` · <strong>${info.orderFoldersCount}</strong> carpeta(s) de pedidos` : ""}. Cada foto o video (hasta ${MAX_VIDEO_UPLOAD_MB} MB por clip) se guarda catalogado por pedido en <strong>Nube Cloudflare (R2)</strong> y solo su enlace liviano queda en la base de datos.${formatDriveStorageBarHtml(info)}`;
+      sumEl.innerHTML = renderCloudDriveSummaryInnerHtml(info);
+    }
+    if (selEl) {
+      selEl.innerHTML = renderMediaQualitySelectorHtml(info);
     }
     if (linkEl && info.rootFolderUrl) {
       linkEl.href = info.rootFolderUrl;
@@ -8609,7 +10107,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v56.3 · Motor listo";
+      st.textContent = "v56.4 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -9448,8 +10946,8 @@ function openInteractiveProfileModal(userId) {
             ? `
             <div style="background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.4); border-radius:12px; padding:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
               <div>
-                <strong style="font-size:13px; color:#38bdf8;"><i class="fas fa-cloud-arrow-down"></i> Respaldo JSON y Nube (PC y Teléfono)</strong>
-                <div style="font-size:11.5px; color:var(--text-muted);">Descarga una copia completa .JSON o abre el panel de respaldos en Nube Cloudflare.</div>
+                <strong style="font-size:13px; color:#38bdf8;"><i class="fas fa-cloud-arrow-down"></i> Respaldo JSON, Calidad Multimedia y Nube R2</strong>
+                <div style="font-size:11.5px; color:var(--text-muted);">Ajusta la calidad de fotos/videos, revisa el espacio disponible en Cloudflare R2 o descarga copias .JSON.</div>
               </div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button type="button" class="btn btn--gold btn--xs" onclick="exportFullBackupJson()">
@@ -14324,7 +15822,7 @@ async function handleSparePhotoUpload(input, previewId) {
   let previewUrl = "";
   let drivePayload = "";
   if (typeof compressImageFastLocal === "function") {
-    const local = await compressImageFastLocal(file, 900, 160000);
+    const local = await compressImageFastLocal(file, 1200, 195000, { kind: "mechanical", category: "inventario" });
     if (local && local.driveDataUrl) {
       previewUrl = local.getFallback();
       drivePayload = local.driveDataUrl;
@@ -16877,11 +18375,12 @@ let tempPayCxpPhoto = "";
 async function handlePayCxpPhotoUpload(event) {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
-  const localCompressed = await compressImageFastLocal(file, 720, 0.72);
+  const localCompressed = await compressImageFastLocal(file, 960, 180000, { kind: "receipt", category: "comprobante_cxp" });
   const previewSrc =
     typeof localCompressed === "string"
       ? localCompressed
-      : (localCompressed && localCompressed.dataUrl) || "";
+      : (localCompressed && (localCompressed.dataUrl || localCompressed.fallbackDataUrl)) || "";
+  const drivePayload = (localCompressed && localCompressed.driveDataUrl) || previewSrc;
   if (!previewSrc) return;
   tempPayCxpPhoto = previewSrc;
   const prev = document.getElementById("pay-cxp-photo-preview");
@@ -16889,10 +18388,14 @@ async function handlePayCxpPhotoUpload(event) {
     prev.innerHTML = `<img src="${previewSrc}" style="max-height:84px; border-radius:8px; border:1.5px solid #22c55e;" />`;
   }
   showToast("Comprobante de abono cargado.");
-  if (typeof uploadImageToGoogleDrive === "function") {
-    uploadImageToGoogleDrive(previewSrc, `Abono_CxP_${Date.now()}.jpg`)
+  if (typeof uploadImageDataUrlToDrive === "function" && drivePayload) {
+    uploadImageDataUrlToDrive(drivePayload, "abono_cxp", 15000, {
+      orderFolder: "Finanzas_y_Vouchers",
+      category: "comprobante_cxp",
+      fallbackDataUrl: previewSrc
+    })
       .then((driveUrl) => {
-        if (driveUrl && tempPayCxpPhoto === previewSrc) {
+        if (driveUrl && driveUrl.startsWith("http") && tempPayCxpPhoto === previewSrc) {
           tempPayCxpPhoto = driveUrl;
         }
       })
@@ -21203,7 +22706,7 @@ async function handleDeliverProductPhotoUpload(event) {
       renderDeliverProductPhotoBox();
       showToast("Video del producto final respaldado en la Nube y validado.", "success");
     } else {
-      tempDeliverProductPhoto = await compressImageForSheets(file, 700, 34000, true, driveMeta);
+      tempDeliverProductPhoto = await compressImageForSheets(file, 1440, 34000, true, { ...driveMeta, kind: "mechanical" });
       renderDeliverProductPhotoBox();
       showToast("Foto del producto final adjuntada y validada.", "success");
     }
@@ -21316,10 +22819,10 @@ function openDeliverAndArchiveModal(orderId) {
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
             </label>
-            <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la pieza entregada (máx. 18 MB)">
-              <i class="fas fa-video"></i> Video
-              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
-            </label>
+            <button type="button" class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de la pieza entregada" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Entrega Final', fallbackInputId: 'deliver-native-video-input', onVideoReady: (f) => handleDeliverProductPhotoUpload({ target: { files: [f] } }) })">
+              <i class="fas fa-video"></i> Video HD
+            </button>
+            <input type="file" id="deliver-native-video-input" accept="video/*" capture="environment" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
             <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir foto o video de la galería">
               <i class="fas fa-photo-film"></i> Galería
               <input type="file" accept="image/*,video/*" style="display:none;" onchange="handleDeliverProductPhotoUpload(event)" />
@@ -21822,10 +23325,10 @@ function openWarrantyManageModal(orderId) {
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
             </label>
-            <label class="btn btn--ghost btn--xs" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la falla (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-              <i class="fas fa-video"></i> Grabar Video
-              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
-            </label>
+            <button type="button" class="btn btn--ghost btn--xs" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de la falla (optimizado para la Nube)" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Garantía', fallbackInputId: 'war-native-video-input', onVideoReady: (f) => handleWarrantyPhotoUpload('${order.id_orden}', { files: [f] }) })">
+              <i class="fas fa-video"></i> Grabar Video HD
+            </button>
+            <input type="file" id="war-native-video-input" accept="video/*" capture="environment" style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
             <label class="btn btn--ghost btn--xs" style="cursor:pointer;" title="Elegir foto(s) o video(s) desde la galería">
               <i class="fas fa-photo-film"></i> Galería
               <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleWarrantyPhotoUpload('${order.id_orden}', this)" />
@@ -23630,15 +25133,71 @@ function isLowMemoryMobileDevice() {
   }
 }
 
-function encodeCanvasToDriveAndFallback(srcDrawable, srcW, srcH, maxDim = 1080, targetMaxChars = 195000) {
-  const safeTarget = typeof targetMaxChars === "number" && targetMaxChars > 1000 ? targetMaxChars : 195000;
+let _cachedCanvasWebpSupport = null;
+
+function supportsCanvasWebpEncoding() {
+  if (_cachedCanvasWebpSupport !== null) return _cachedCanvasWebpSupport;
+  try {
+    if (typeof document === "undefined" || typeof document.createElement !== "function") {
+      _cachedCanvasWebpSupport = false;
+      return false;
+    }
+    const c = document.createElement("canvas");
+    c.width = 2;
+    c.height = 2;
+    const url = typeof c.toDataURL === "function" ? c.toDataURL("image/webp", 0.8) : "";
+    try { c.width = 0; c.height = 0; } catch (e0) {}
+    _cachedCanvasWebpSupport = typeof url === "string" && url.indexOf("data:image/webp") === 0;
+  } catch (e) {
+    _cachedCanvasWebpSupport = false;
+  }
+  return _cachedCanvasWebpSupport;
+}
+
+function resetCanvasWebpSupportCache() {
+  _cachedCanvasWebpSupport = null;
+}
+
+function resolvePhotoCompressionTier(maxDim, opts) {
+  const o = opts && typeof opts === "object" ? opts : {};
+  const explicitKind = String(o.kind || "").trim().toLowerCase();
+  if (explicitKind === "receipt" || explicitKind === "comprobante" || explicitKind === "voucher" || explicitKind === "finanzas") {
+    return "receipt";
+  }
+  if (explicitKind === "mechanical" || explicitKind === "piece" || explicitKind === "pieza" || explicitKind === "repuesto" || explicitKind === "evidencia" || explicitKind === "bitacora" || explicitKind === "garantia") {
+    return "mechanical";
+  }
+  const cat = String(o.category || "").trim().toLowerCase();
+  if (cat) {
+    if (/comprobante|finanza|voucher|pago|cobro|adelanto|vuelto|cxp|cxc/.test(cat)) return "receipt";
+    if (/pieza|repuesto|evidencia|bitacora|garantia|entrega|checkin|avance|recepcion|inventario/.test(cat)) return "mechanical";
+  }
+  if (Number(maxDim) > 0 && Number(maxDim) <= 960) {
+    return "receipt";
+  }
+  return "mechanical";
+}
+
+function encodeCanvasToDriveAndFallback(srcDrawable, srcW, srcH, maxDim = 1080, targetMaxChars = 195000, opts = null) {
+  const options = opts && typeof opts === "object" ? opts : {};
+  const preset = getActiveMediaQualityProfile(options.presetKey);
+  const tierKind = resolvePhotoCompressionTier(maxDim, options);
+  const isReceipt = tierKind === "receipt";
+  const tierCfg = isReceipt ? preset.photoReceipt : preset.photoMechanical;
   const lowMem = isLowMemoryMobileDevice();
-  const effectiveMaxDim = lowMem ? Math.min(Number(maxDim) || 1080, 860) : (Number(maxDim) || 1080);
-  const effectiveTargetChars = lowMem ? Math.min(safeTarget, 115000) : safeTarget;
+  const useWebp = !(options.forceJpeg === true) && supportsCanvasWebpEncoding();
+  let outputMime = useWebp ? "image/webp" : "image/jpeg";
+
+  const baseMaxDim = Number(tierCfg.maxDim) || (isReceipt ? 1120 : 1440);
+  // Teléfonos con poca RAM: tope seguro en 1200px WebP (nunca degradar a 740px borroso)
+  const effectiveMaxDim = lowMem ? Math.min(baseMaxDim, isReceipt ? 960 : 1200) : baseMaxDim;
+  const baseTargetBytes = Number(tierCfg.targetBytes) || (isReceipt ? 110 * 1024 : 220 * 1024);
+  const effectiveTargetBytes = lowMem ? Math.round(baseTargetBytes * 0.86) : baseTargetBytes;
+  const effectiveTargetChars = Math.round(effectiveTargetBytes * 1.37) + 64;
 
   const mainCanvas = document.createElement("canvas");
   const mainCtx = mainCanvas.getContext("2d");
-  const drawScaled = (canvasEl, ctxEl, drawable, dSrcW, dSrcH, dim, q) => {
+  const drawScaled = (canvasEl, ctxEl, drawable, dSrcW, dSrcH, dim, q, mime) => {
     let w = Math.max(1, Number(dSrcW) || 1);
     let h = Math.max(1, Number(dSrcH) || 1);
     if (w > dim || h > dim) {
@@ -23652,28 +25211,52 @@ function encodeCanvasToDriveAndFallback(srcDrawable, srcW, srcH, maxDim = 1080, 
     }
     canvasEl.width = w;
     canvasEl.height = h;
+    ctxEl.imageSmoothingEnabled = true;
+    ctxEl.imageSmoothingQuality = "high";
     ctxEl.fillStyle = "#ffffff";
     ctxEl.fillRect(0, 0, w, h);
     ctxEl.drawImage(drawable, 0, 0, w, h);
-    return canvasEl.toDataURL("image/jpeg", q);
+    let encoded = canvasEl.toDataURL(mime, q);
+    if (mime === "image/webp" && (!encoded || encoded.indexOf("data:image/webp") !== 0)) {
+      encoded = canvasEl.toDataURL("image/jpeg", Math.max(0.65, q - 0.02));
+    }
+    return encoded;
   };
 
-  let driveDataUrl = drawScaled(mainCanvas, mainCtx, srcDrawable, srcW, srcH, effectiveMaxDim, lowMem ? 0.66 : 0.72);
-  if (driveDataUrl.length > effectiveTargetChars) {
-    driveDataUrl = drawScaled(
-      mainCanvas,
-      mainCtx,
-      srcDrawable,
-      srcW,
-      srcH,
-      Math.min(effectiveMaxDim, lowMem ? 740 : 920),
-      lowMem ? 0.56 : 0.62
-    );
+  let curQ = useWebp ? Number(tierCfg.webpQ || 0.82) : Number(tierCfg.jpegQ || 0.80);
+  let curDim = effectiveMaxDim;
+  let driveDataUrl = drawScaled(mainCanvas, mainCtx, srcDrawable, srcW, srcH, curDim, curQ, outputMime);
+  if (outputMime === "image/webp" && driveDataUrl.indexOf("data:image/webp") !== 0) {
+    outputMime = "image/jpeg";
   }
 
-  // Calcular fallback compacto (<= 32KB garantizado para Google Sheets) DESDE mainCanvas ya reducido (5-10x más rápido y sin picos de RAM)
+  // Bucle adaptativo que prioriza nitidez en bordes/números de troquel antes de bajar resolución
+  if (driveDataUrl.length > effectiveTargetChars) {
+    const minQ1 = outputMime === "image/webp" ? 0.68 : 0.64;
+    curQ = Math.max(minQ1, Number((curQ - 0.06).toFixed(2)));
+    driveDataUrl = drawScaled(mainCanvas, mainCtx, srcDrawable, srcW, srcH, curDim, curQ, outputMime);
+  }
+  if (driveDataUrl.length > effectiveTargetChars) {
+    const minQ2 = outputMime === "image/webp" ? 0.62 : 0.58;
+    const minDim = isReceipt ? 820 : 1024;
+    curQ = Math.max(minQ2, Number((curQ - 0.06).toFixed(2)));
+    curDim = Math.max(minDim, Math.round(curDim * 0.86));
+    driveDataUrl = drawScaled(mainCanvas, mainCtx, srcDrawable, srcW, srcH, curDim, curQ, outputMime);
+  }
+  if (driveDataUrl.length > effectiveTargetChars * 1.15) {
+    const minQ3 = outputMime === "image/webp" ? 0.58 : 0.54;
+    const minDim = isReceipt ? 760 : 960;
+    curQ = Math.max(minQ3, Number((curQ - 0.05).toFixed(2)));
+    curDim = Math.max(minDim, Math.round(curDim * 0.85));
+    driveDataUrl = drawScaled(mainCanvas, mainCtx, srcDrawable, srcW, srcH, curDim, curQ, outputMime);
+  }
+
+  const finalW = mainCanvas.width || curDim;
+  const finalH = mainCanvas.height || curDim;
+
+  // Calcular fallback compacto JPEG (<= 32 KB garantizado para modo offline / respaldo local) DESDE mainCanvas
   let fallbackDataUrl = driveDataUrl;
-  if (fallbackDataUrl.length > 32000) {
+  if (fallbackDataUrl.length > 32000 || fallbackDataUrl.indexOf("data:image/jpeg") !== 0) {
     const thumbCanvas = document.createElement("canvas");
     const thumbCtx = thumbCanvas.getContext("2d");
     const baseW = mainCanvas.width || srcW;
@@ -23681,13 +25264,13 @@ function encodeCanvasToDriveAndFallback(srcDrawable, srcW, srcH, maxDim = 1080, 
     let d = Math.min(baseW, baseH) > 0 ? Math.min(600, Math.max(baseW, baseH)) : 600;
     let q = 0.58;
     for (let i = 0; i < 6; i++) {
-      fallbackDataUrl = drawScaled(thumbCanvas, thumbCtx, mainCanvas, baseW, baseH, d, q);
+      fallbackDataUrl = drawScaled(thumbCanvas, thumbCtx, mainCanvas, baseW, baseH, d, q, "image/jpeg");
       if (fallbackDataUrl.length <= 32000) break;
       q = Math.max(0.32, Number((q - 0.08).toFixed(2)));
       d = Math.max(220, Math.round(d * 0.78));
     }
     if (fallbackDataUrl.length > 34000) {
-      fallbackDataUrl = drawScaled(thumbCanvas, thumbCtx, mainCanvas, baseW, baseH, 220, 0.28);
+      fallbackDataUrl = drawScaled(thumbCanvas, thumbCtx, mainCanvas, baseW, baseH, 220, 0.28, "image/jpeg");
     }
     try { thumbCanvas.width = 0; thumbCanvas.height = 0; } catch (e0) {}
   }
@@ -23699,11 +25282,16 @@ function encodeCanvasToDriveAndFallback(srcDrawable, srcW, srcH, maxDim = 1080, 
     driveDataUrl,
     dataUrl: fallbackDataUrl,
     fallbackDataUrl,
+    mimeType: outputMime,
+    width: finalW,
+    height: finalH,
+    tier: tierKind,
+    presetKey: preset.key,
     getFallback: () => fallbackDataUrl
   };
 }
 
-async function compressImageFastLocal(file, maxDim = 1080, targetMaxChars = 195000) {
+async function compressImageFastLocal(file, maxDim = 1080, targetMaxChars = 195000, opts = null) {
   return new Promise((resolve) => {
     if (!file) {
       resolve({ driveDataUrl: "", dataUrl: "", fallbackDataUrl: "", getFallback: () => "" });
@@ -23747,7 +25335,7 @@ async function compressImageFastLocal(file, maxDim = 1080, targetMaxChars = 1950
           const w = img.naturalWidth || img.width || 1;
           const h = img.naturalHeight || img.height || 1;
           // Precomputar driveDataUrl y fallbackDataUrl ANTES de revocar el blob URL y liberar img
-          const result = encodeCanvasToDriveAndFallback(img, w, h, maxDim, targetMaxChars);
+          const result = encodeCanvasToDriveAndFallback(img, w, h, maxDim, targetMaxChars, opts);
           try { img.onload = null; img.onerror = null; img.src = ""; } catch (e0) {}
           if (revokeFn) revokeFn();
           done(result);
@@ -23793,11 +25381,16 @@ async function compressImageFastLocal(file, maxDim = 1080, targetMaxChars = 1950
 }
 
 async function compressImageForSheets(file, maxDim = 1080, maxChars = 34000, uploadToDrive = true, driveMeta = null) {
-  const local = await compressImageFastLocal(file, Math.max(maxDim, 960), 195000);
+  const metaObj = driveMeta && typeof driveMeta === "object" ? driveMeta : {};
+  const tierOpts = {
+    kind: metaObj.kind || undefined,
+    category: metaObj.category || undefined
+  };
+  const local = await compressImageFastLocal(file, maxDim, 195000, tierOpts);
   if (!local.driveDataUrl) return "";
 
   if (uploadToDrive && GAS_API_URL && (typeof navigator === "undefined" || navigator.onLine !== false)) {
-    const metaWithFallback = { ...(driveMeta && typeof driveMeta === "object" ? driveMeta : {}), fallbackDataUrl: local.getFallback() };
+    const metaWithFallback = { ...metaObj, fallbackDataUrl: local.getFallback() };
     const uploadedUrl = await uploadImageDataUrlToDrive(local.driveDataUrl, "renacer_foto", 26000, metaWithFallback);
     if (uploadedUrl && uploadedUrl.startsWith("http")) {
       return uploadedUrl;
@@ -23807,7 +25400,8 @@ async function compressImageForSheets(file, maxDim = 1080, maxChars = 34000, upl
 }
 
 function readFileAsCompressedDataUrl(file, driveMeta = null) {
-  return compressImageForSheets(file, 1080, 34000, true, driveMeta);
+  const metaObj = driveMeta && typeof driveMeta === "object" ? { kind: "mechanical", ...driveMeta } : { kind: "mechanical" };
+  return compressImageForSheets(file, 1440, 34000, true, metaObj);
 }
 
 /* ============================================================================
@@ -24446,10 +26040,10 @@ function openNewOrderModal() {
                     <i class="fas fa-camera"></i> Tomar Foto
                     <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
                   </label>
-                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la pieza (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-                    <i class="fas fa-video"></i> Grabar Video
-                    <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
-                  </label>
+                  <button type="button" class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de la pieza" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Estado de la Pieza', fallbackInputId: 'new-ord-native-video-pieza', onVideoReady: (f) => handleNewOrderGalleryUpload({ target: { files: [f] } }, 'pieza') })">
+                    <i class="fas fa-video"></i> Grabar Video HD
+                  </button>
+                  <input type="file" id="new-ord-native-video-pieza" accept="video/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
                   <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir fotos o videos existentes de la galería">
                     <i class="fas fa-photo-film"></i> Galería
                     <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'pieza')" />
@@ -24477,10 +26071,10 @@ function openNewOrderModal() {
                     <i class="fas fa-camera"></i> Tomar Foto
                     <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
                   </label>
-                  <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de los repuestos (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-                    <i class="fas fa-video"></i> Grabar Video
-                    <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
-                  </label>
+                  <button type="button" class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de los repuestos" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Repuestos del Cliente', fallbackInputId: 'new-ord-native-video-repuestos', onVideoReady: (f) => handleNewOrderGalleryUpload({ target: { files: [f] } }, 'repuestos') })">
+                    <i class="fas fa-video"></i> Grabar Video HD
+                  </button>
+                  <input type="file" id="new-ord-native-video-repuestos" accept="video/*" capture="environment" style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
                   <label class="btn btn--ghost" style="cursor:pointer; padding:6px 11px; font-size:11.5px; font-weight:800; border-color:rgba(245,223,0,0.5); color:#fde047;" title="Elegir fotos o videos de repuestos de la galería">
                     <i class="fas fa-photo-film"></i> Galería
                     <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleNewOrderGalleryUpload(event, 'repuestos')" />
@@ -29110,6 +30704,58 @@ async function convertBlobToPngBlob(blob) {
   });
 }
 
+async function convertBlobToJpegBlob(blob, quality = 0.90) {
+  if (!blob) return null;
+  if (String(blob.type || "").toLowerCase() === "image/jpeg") return blob;
+  return await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    const objUrl = URL.createObjectURL(blob);
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth || img.width || 800;
+        canvas.height = img.naturalHeight || img.height || 600;
+        const ctx = canvas.getContext("2d");
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        const finishFromBlob = (jpgBlob) => {
+          URL.revokeObjectURL(objUrl);
+          try { canvas.width = 0; canvas.height = 0; } catch (e0) {}
+          if (jpgBlob) resolve(jpgBlob);
+          else reject(new Error("Conversión JPEG fallida"));
+        };
+        if (typeof canvas.toBlob === "function") {
+          canvas.toBlob((jpgBlob) => {
+            if (jpgBlob) {
+              finishFromBlob(jpgBlob);
+            } else {
+              try {
+                finishFromBlob(dataUrlToBlob(canvas.toDataURL("image/jpeg", quality)));
+              } catch (eFb) {
+                finishFromBlob(null);
+              }
+            }
+          }, "image/jpeg", quality);
+        } else {
+          finishFromBlob(dataUrlToBlob(canvas.toDataURL("image/jpeg", quality)));
+        }
+      } catch (e) {
+        URL.revokeObjectURL(objUrl);
+        reject(e);
+      }
+    };
+    img.onerror = (e) => {
+      URL.revokeObjectURL(objUrl);
+      reject(e);
+    };
+    img.src = objUrl;
+  });
+}
+
 function prefetchWaImageAsset(rawUrl, fileNameHint = "Foto_Renacer.jpg") {
   const key = String(rawUrl || "").trim();
   if (!key) return Promise.resolve(null);
@@ -29123,16 +30769,23 @@ function prefetchWaImageAsset(rawUrl, fileNameHint = "Foto_Renacer.jpg") {
   if (key.startsWith("data:")) {
     try {
       const blob = dataUrlToBlob(key);
-      const entry = { url: key, blob, pngBlob: null, fileName: fileNameHint, ready: true, corsOk: true, promise: null };
+      const isWebp = String(blob.type || "").toLowerCase() === "image/webp";
+      const entry = { url: key, blob, pngBlob: null, jpegBlob: blob.type === "image/jpeg" ? blob : null, fileName: fileNameHint, ready: !isWebp, corsOk: true, promise: null };
       tempWaMediaCache.set(key, entry);
       convertBlobToPngBlob(blob).then((png) => { entry.pngBlob = png; }).catch(() => {});
+      if (isWebp) {
+        entry.promise = convertBlobToJpegBlob(blob, 0.90)
+          .then((jpg) => { entry.jpegBlob = jpg; entry.ready = true; return entry; })
+          .catch(() => { entry.ready = true; return entry; });
+        return entry.promise;
+      }
       return Promise.resolve(entry);
     } catch (e) {
       return Promise.resolve(null);
     }
   }
 
-  const entry = { url: key, blob: null, pngBlob: null, fileName: fileNameHint, ready: false, corsOk: false, promise: null };
+  const entry = { url: key, blob: null, pngBlob: null, jpegBlob: null, fileName: fileNameHint, ready: false, corsOk: false, promise: null };
   entry.promise = (async () => {
     try {
       const res = await fetch(key, { mode: "cors" });
@@ -29142,6 +30795,12 @@ function prefetchWaImageAsset(rawUrl, fileNameHint = "Foto_Renacer.jpg") {
       const blob = rawBlob.type === mime ? rawBlob : new Blob([rawBlob], { type: mime });
       entry.blob = blob;
       entry.corsOk = true;
+      // v56.4: Si la foto almacenada en R2 es WebP, convertir a JPEG para que WhatsApp móvil JAMÁS la envíe como sticker
+      if (mime === "image/webp" || /\.webp(?:[?#]|$)/i.test(key)) {
+        try { entry.jpegBlob = await convertBlobToJpegBlob(blob, 0.90); } catch (eJ) {}
+      } else if (mime === "image/jpeg") {
+        entry.jpegBlob = blob;
+      }
       entry.ready = true;
       try { entry.pngBlob = await convertBlobToPngBlob(blob); } catch (e) {}
     } catch (err) {
@@ -29155,12 +30814,22 @@ function prefetchWaImageAsset(rawUrl, fileNameHint = "Foto_Renacer.jpg") {
 }
 
 function buildShareFileFromWaEntry(entry, fallbackName = "Foto_Renacer.jpg") {
-  if (!entry || !entry.blob) return null;
-  const mime = entry.blob.type && entry.blob.type.startsWith("image/") ? entry.blob.type : "image/jpeg";
-  const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
-  const rawName = entry.fileName || fallbackName;
-  const safeName = /\.(jpe?g|png|webp|gif)$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
-  return new File([entry.blob], safeName, { type: mime });
+  if (!entry || (!entry.blob && !entry.jpegBlob)) return null;
+  const rawBlob = entry.blob;
+  const isWebp = Boolean(rawBlob && String(rawBlob.type || "").toLowerCase() === "image/webp");
+  // Priorizar siempre jpegBlob cuando el origen es WebP para evitar stickers en WhatsApp
+  const shareBlob = (isWebp && entry.jpegBlob) ? entry.jpegBlob : (rawBlob || entry.jpegBlob);
+  const rawMime = shareBlob && shareBlob.type && shareBlob.type.startsWith("image/") ? shareBlob.type : "image/jpeg";
+  const mime = rawMime === "image/webp" ? "image/jpeg" : rawMime;
+  const ext = mime === "image/png" ? "png" : "jpg";
+  let rawName = String(entry.fileName || fallbackName || "Foto_Renacer.jpg").trim();
+  if (isWebp || /\.webp$/i.test(rawName)) {
+    rawName = rawName.replace(/\.webp$/i, ".jpg");
+  }
+  const safeName = /\.(jpe?g|png|gif)$/i.test(rawName)
+    ? rawName
+    : `${rawName.replace(/\.[^.]+$/, "")}.${ext}`;
+  return new File([shareBlob], safeName, { type: mime });
 }
 
 function initWaPhotoPickerState(order, modalType = "budget", initialMode = "terms_only") {
@@ -29612,7 +31281,7 @@ async function handleWaExtraPhotoUpload(orderId, inputEl) {
     // Procesamiento secuencial seguro para teléfonos Android con poca RAM
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      const compressed = await compressImageFastLocal(f, 1200, 195000);
+      const compressed = await compressImageFastLocal(f, 1440, 220000, { kind: "mechanical", category });
       if (!compressed || !compressed.driveDataUrl) continue;
       const localBlob = dataUrlToBlob(compressed.driveDataUrl);
       const fallbackPreview = compressed.getFallback();
@@ -29629,16 +31298,23 @@ async function handleWaExtraPhotoUpload(orderId, inputEl) {
       } catch (eUp) {}
 
       if (!targetArr.includes(finalUrl)) targetArr.push(finalUrl);
+      const isWebpLocal = String(localBlob.type || "").toLowerCase() === "image/webp";
       const entry = {
         url: finalUrl,
         blob: localBlob,
         pngBlob: null,
+        jpegBlob: localBlob.type === "image/jpeg" ? localBlob : null,
         fileName: buildWaShareFileName(order, scopeKey, i, files.length),
-        ready: true,
+        ready: !isWebpLocal,
         corsOk: true,
         promise: null
       };
       tempWaMediaCache.set(finalUrl, entry);
+      if (isWebpLocal) {
+        entry.promise = convertBlobToJpegBlob(localBlob, 0.90)
+          .then((jpg) => { entry.jpegBlob = jpg; entry.ready = true; return entry; })
+          .catch(() => { entry.ready = true; return entry; });
+      }
       convertBlobToPngBlob(localBlob).then((png) => { entry.pngBlob = png; }).catch(() => {});
 
       sc.sendPhoto = true;
@@ -29756,6 +31432,13 @@ async function sendWhatsAppModalWithPhotos(orderId) {
         selectedUrls.map((u, idx) => prefetchWaImageAsset(u, buildWaShareFileName(order, scopeKey, idx, selectedUrls.length)))
       );
 
+  for (let ei = 0; ei < entries.length; ei++) {
+    const en = entries[ei];
+    if (en && en.blob && String(en.blob.type || "").toLowerCase() === "image/webp" && !en.jpegBlob) {
+      try { en.jpegBlob = await convertBlobToJpegBlob(en.blob, 0.90); } catch (eConv) {}
+    }
+  }
+
   const filesToShare = entries
     .map((entry, idx) => buildShareFileFromWaEntry(entry, buildWaShareFileName(order, scopeKey, idx, selectedUrls.length)))
     .filter(Boolean);
@@ -29856,11 +31539,18 @@ async function copyOrderPhotoToClipboard(url, label = "Foto Recepción") {
 
 async function downloadOrderPhotoFile(url, filename = "Foto_Recepcion_Renacer.jpg") {
   try {
-    const blob = await resolveImageUrlToBlob(url);
+    let blob = await resolveImageUrlToBlob(url);
+    let safeFilename = String(filename || "Foto_Recepcion_Renacer.jpg");
+    if (blob && String(blob.type || "").toLowerCase() === "image/webp") {
+      try {
+        blob = await convertBlobToJpegBlob(blob, 0.92);
+        safeFilename = safeFilename.replace(/\.webp$/i, ".jpg");
+      } catch (eConv) {}
+    }
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
-    a.download = filename;
+    a.download = safeFilename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -34066,7 +35756,7 @@ function captureInlineFinishCameraPhoto() {
     return;
   }
   try {
-    const local = encodeCanvasToDriveAndFallback(vid, vid.videoWidth, vid.videoHeight, 960, 135000);
+    const local = encodeCanvasToDriveAndFallback(vid, vid.videoWidth, vid.videoHeight, 1440, 220000, { kind: "mechanical", category: "evidencia_terminado" });
     stopFinishInlineCamera();
     applyCompressedFinishPhoto(local);
   } catch (err) {
@@ -34239,10 +35929,10 @@ function openCompleteSubtaskModal(subtaskId) {
             <i class="fas fa-photo-film"></i> Galería (Foto/Video)
             <input type="file" accept="image/*,video/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           </label>
-          <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de evidencia (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-            <i class="fas fa-video"></i> Grabar Video
-            <input type="file" accept="video/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
-          </label>
+          <button type="button" class="btn btn--ghost" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de evidencia" onclick="stopFinishInlineCamera(); openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Evidencia Finalizada', fallbackInputId: 'finish-native-video-input', onVideoReady: (f) => handleSubtaskFinishPhoto({ target: { files: [f] } }) })">
+            <i class="fas fa-video"></i> Grabar Video HD
+          </button>
+          <input type="file" id="finish-native-video-input" accept="video/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           <label class="btn btn--primary" style="position:relative; cursor:pointer;">
             <i class="fas fa-mobile-alt"></i> Cámara del Teléfono
             <input type="file" accept="image/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
@@ -34345,8 +36035,8 @@ async function handleSubtaskFinishPhoto(event) {
     '<i class="fas fa-spinner fa-spin"></i> Procesando y optimizando fotografía para tu teléfono... Espera un momento.'
   );
   try {
-    // Compresión ligera adaptada a dispositivos móviles antiguos (sin picos de RAM)
-    const local = await compressImageFastLocal(file, 960, 150000);
+    // Compresión HD adaptada al perfil de calidad activo (segura en dispositivos móviles con poca RAM)
+    const local = await compressImageFastLocal(file, 1440, 220000, { kind: "mechanical", category: "evidencia_terminado" });
     applyCompressedFinishPhoto(local);
   } catch (err) {
     console.warn("Error procesando foto de finalización:", err);
@@ -34866,10 +36556,10 @@ function openCompleteWorkerTroquelModal(orderId, workerId, opts = {}) {
             <i class="fas fa-photo-film"></i> Galería (Foto/Video)
             <input type="file" accept="image/*,video/*" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           </label>
-          <label class="btn btn--ghost" style="position:relative; cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" onclick="markPendingFinishModalPicking('native_camera')" title="Grabar video de evidencia (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-            <i class="fas fa-video"></i> Grabar Video
-            <input type="file" accept="video/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
-          </label>
+          <button type="button" class="btn btn--ghost" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" onclick="stopFinishInlineCamera(); openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Troquel Terminado', fallbackInputId: 'finish-troquel-native-video-input', onVideoReady: (f) => handleSubtaskFinishPhoto({ target: { files: [f] } }) })" title="Grabar video HD de evidencia">
+            <i class="fas fa-video"></i> Grabar Video HD
+          </button>
+          <input type="file" id="finish-troquel-native-video-input" accept="video/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
           <label class="btn btn--primary" style="position:relative; cursor:pointer;" onclick="markPendingFinishModalPicking('native_camera')">
             <i class="fas fa-mobile-alt"></i> Cámara del Teléfono
             <input type="file" accept="image/*" capture="environment" style="position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; pointer-events:none;" onchange="handleSubtaskFinishPhoto(event)" />
@@ -36320,10 +38010,10 @@ function openDualGalleryInspector(orderId, focusSection = "") {
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
             </label>
-            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de la pieza (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-              <i class="fas fa-video"></i> Grabar Video
-              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
-            </label>
+            <button type="button" class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de la pieza" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Estado de la Pieza', fallbackInputId: 'insp-native-video-pieza', onVideoReady: (f) => handleInspectionMultiUpload({ target: { files: [f] } }, '${safeOrderId}', 'pieza') })">
+              <i class="fas fa-video"></i> Grabar Video HD
+            </button>
+            <input type="file" id="insp-native-video-pieza" accept="video/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
             <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(56,189,248,0.5); color:#38bdf8;" title="Elegir fotos o videos de la galería">
               <i class="fas fa-photo-film"></i> Galería
               <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'pieza')" />
@@ -36345,10 +38035,10 @@ function openDualGalleryInspector(orderId, focusSection = "") {
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
             </label>
-            <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video de repuestos (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-              <i class="fas fa-video"></i> Grabar Video
-              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
-            </label>
+            <button type="button" class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de repuestos" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Repuestos del Cliente', fallbackInputId: 'insp-native-video-repuestos', onVideoReady: (f) => handleInspectionMultiUpload({ target: { files: [f] } }, '${safeOrderId}', 'repuestos') })">
+              <i class="fas fa-video"></i> Grabar Video HD
+            </button>
+            <input type="file" id="insp-native-video-repuestos" accept="video/*" capture="environment" style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
             <label class="btn btn--ghost btn--xs" style="cursor:pointer; font-weight:800; padding:5px 10px; border-color:rgba(245,223,0,0.5); color:#fde047;" title="Elegir fotos o videos de repuestos de la galería">
               <i class="fas fa-photo-film"></i> Galería
               <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleInspectionMultiUpload(event, '${safeOrderId}', 'repuestos')" />
@@ -37027,10 +38717,10 @@ function openOrderCrmModal(orderId, opts = {}) {
               <i class="fas fa-camera"></i> Tomar Foto
               <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             </label>
-            <label class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video directo para la bitácora (máx. ${MAX_VIDEO_UPLOAD_MB} MB)">
-              <i class="fas fa-video"></i> Grabar Video
-              <input type="file" accept="video/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
-            </label>
+            <button type="button" class="btn btn--ghost btn--sm" style="cursor:pointer; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD directo para la bitácora" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Bitácora', fallbackInputId: 'crm-native-video-input', onVideoReady: (f) => handleCrmPhotoSelect({ target: { files: [f] } }) })">
+              <i class="fas fa-video"></i> Grabar Video HD
+            </button>
+            <input type="file" id="crm-native-video-input" accept="video/*" capture="environment" style="display:none;" onchange="handleCrmPhotoSelect(event)" />
             <label class="btn btn--ghost btn--sm" style="cursor:pointer;" title="Selecciona 1 o varias fotos / videos de tu galería a la vez">
               <i class="fas fa-photo-film"></i> Galería (Multi)
               <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleCrmPhotoSelect(event)" />
@@ -37121,7 +38811,7 @@ async function handleCrmPhotoSelect(event) {
 
       if (st) st.innerHTML = `<i class="fas fa-spinner fa-spin" style="color:var(--renacer-gold);"></i> Procesando foto ${i + 1} de ${files.length}...`;
       try {
-        const local = await compressImageFastLocal(file, 960, 150000);
+        const local = await compressImageFastLocal(file, 1440, 220000, { kind: "mechanical", category: "bitacora" });
         if (!local || !local.driveDataUrl) {
           showToast(`No se pudo leer la foto #${i + 1}.`, "warning");
           continue;
@@ -46643,11 +48333,15 @@ function openEditCompleteOrderModal(orderId) {
             <div>
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
                 <strong style="font-size:12px; color:#38bdf8;"><i class="fas fa-image"></i> Fotos de la Pieza</strong>
-                <div style="display:flex; gap:5px;">
+                <div style="display:flex; gap:5px; flex-wrap:wrap;">
                   <label class="btn btn--primary btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px;">
                     <i class="fas fa-camera"></i> Cámara
                     <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'pieza')" />
                   </label>
+                  <button type="button" class="btn btn--ghost btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de la pieza" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Pieza', fallbackInputId: 'edit-ord-native-video-pieza', onVideoReady: (f) => handleEditOrderGalleryUpload({ target: { files: [f] } }, 'pieza') })">
+                    <i class="fas fa-video"></i> Video HD
+                  </button>
+                  <input type="file" id="edit-ord-native-video-pieza" accept="video/*" capture="environment" style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'pieza')" />
                   <label class="btn btn--ghost btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px; border-color:rgba(56,189,248,0.5); color:#38bdf8;">
                     <i class="fas fa-photo-film"></i> Galería
                     <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'pieza')" />
@@ -46659,11 +48353,15 @@ function openEditCompleteOrderModal(orderId) {
             <div>
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
                 <strong style="font-size:12px; color:#facc15;"><i class="fas fa-boxes-stacked"></i> Fotos de Repuestos</strong>
-                <div style="display:flex; gap:5px;">
+                <div style="display:flex; gap:5px; flex-wrap:wrap;">
                   <label class="btn btn--gold btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px;">
                     <i class="fas fa-camera"></i> Cámara
                     <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'repuestos')" />
                   </label>
+                  <button type="button" class="btn btn--ghost btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px; border-color:rgba(248,113,113,0.55); color:#f87171;" title="Grabar video HD de los repuestos" onclick="openRenacerVideoRecorderModal({ title: 'Grabar Video HD · Repuestos', fallbackInputId: 'edit-ord-native-video-repuestos', onVideoReady: (f) => handleEditOrderGalleryUpload({ target: { files: [f] } }, 'repuestos') })">
+                    <i class="fas fa-video"></i> Video HD
+                  </button>
+                  <input type="file" id="edit-ord-native-video-repuestos" accept="video/*" capture="environment" style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'repuestos')" />
                   <label class="btn btn--ghost btn--xs" style="cursor:pointer; padding:4px 8px; font-size:11px; border-color:rgba(245,223,0,0.5); color:#fde047;">
                     <i class="fas fa-photo-film"></i> Galería
                     <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="handleEditOrderGalleryUpload(event, 'repuestos')" />
