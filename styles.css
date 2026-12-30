@@ -12699,7 +12699,7 @@ html[data-theme="light"] .worker-inline-photo-chip {
 }
 
 /* ============================================================================
-   v56.2: ALERTA INVASIVA ("MAMARRUA") DE NUEVAS FOTOS DE REPUESTOS / PIEZA
+   v56.2: ALERTA DE PANTALLA COMPLETA DE NUEVAS FOTOS DE REPUESTOS / PIEZA
    - Overlay de máxima prioridad para el perfil del trabajador (PC + Móvil 360px)
    - Modo Oscuro y Modo Claro, 0 desbordamiento horizontal, imposible de ignorar
    ============================================================================ */
@@ -13198,7 +13198,7 @@ html[data-theme="light"] .worker-inline-photo-chip {
   color: #94a3b8;
 }
 
-/* ==================== MODO CLARO PARA ALERTA INVASIVA v56.2 ==================== */
+/* ==================== MODO CLARO PARA ALERTA DE FOTOS v56.2 ==================== */
 [data-theme="light"] .ipa-card {
   background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
   color: #0f172a;
@@ -13425,6 +13425,198 @@ html[data-theme="light"] .worker-inline-photo-chip {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+/* ============================================================================
+   v56.3: DESGLOSE DETALLADO DE MOVIMIENTOS EN ANÁLISIS DE COSTOS Y GASTOS
+   ============================================================================ */
+.report-cost-detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.report-cost-detail-toggle:hover {
+  border-color: var(--gold-readable-bdr);
+}
+
+.report-cost-detail-toggle input[type="checkbox"] {
+  accent-color: var(--renacer-gold);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+  margin: 0;
+}
+
+.cost-detail-section {
+  margin-top: 18px;
+}
+
+.cost-detail-section-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 0 2px 10px 2px;
+  margin-bottom: 10px;
+  border-bottom: 2px solid var(--gold-readable-bdr);
+}
+
+.cost-detail-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 900;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cost-detail-section-title i {
+  color: var(--gold-readable);
+}
+
+.cost-detail-section-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.cost-detail-section-badge {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--gold-readable);
+  background: rgba(245, 223, 0, 0.1);
+  border: 1px solid var(--gold-readable-bdr);
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.cost-detail-table td {
+  vertical-align: top;
+}
+
+.cost-detail-cat-row td {
+  background: rgba(24, 34, 84, 0.28);
+  color: var(--text-main);
+  font-weight: 800;
+  border-top: 2px solid rgba(245, 223, 0, 0.35);
+}
+
+[data-theme="light"] .cost-detail-cat-row td {
+  background: #eef2ff;
+  color: #182254;
+  border-top-color: #94a3b8;
+}
+
+.cost-detail-cat-num {
+  color: var(--gold-readable);
+  font-weight: 900;
+  margin-right: 4px;
+}
+
+.cost-detail-cat-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-left: 6px;
+}
+
+.cost-detail-subtot-row td {
+  background: var(--bg-subtle);
+  font-weight: 800;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cost-detail-cat-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.cost-detail-concept {
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.cost-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.cost-detail-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.cost-detail-submeta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.cost-detail-account {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cost-detail-amt {
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 900;
+  color: #dc2626;
+  white-space: nowrap;
+}
+
+.cost-detail-collapsed-bar {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-color);
+  background: var(--bg-card);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 768px) {
+  .report-cost-detail-toggle {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .cost-detail-section-badge {
+    white-space: normal;
+  }
 }
 
 
