@@ -909,7 +909,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.29.v56.2";
+const CURRENT_APP_VERSION = "2026.12.30.v56.3";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -8120,7 +8120,7 @@ function deleteOrder(orderId) {
     confirmButtonText: "Sí, eliminar orden"
   }).then(async (res) => {
     if (res.isConfirmed) {
-      // Si la orden NO fue concretada/archivada, reintegrar su inventario y limpiar la salida fantasma (v48)
+      // Si la orden NO fue concretada/archivada, reintegrar su inventario y limpiar la salida sobrante (v48)
       const invReint = !isArchivedOrder
         ? reintegrateOrderInventory(ord, "delete")
         : { restoredUnits: 0, removedMovs: [] };
@@ -8609,7 +8609,7 @@ window.handleManualLogin = handleManualLogin;
     const st = document.getElementById("login-boot-status");
     if (st) {
       st.style.color = "#4ade80";
-      st.textContent = "v56.2 · Motor listo";
+      st.textContent = "v56.3 · Motor listo";
     }
   } catch (e) {}
 })();
@@ -11249,7 +11249,7 @@ async function reintegrateOrphanedInventoryExits(singleMovId = null) {
   if (document.getElementById("renacer-modal-overlay") && !document.getElementById("renacer-modal-overlay").classList.contains("hidden")) {
     openInventoryHistoryModal();
   }
-  showToast(`Stock reintegrado: +${totalRestored} unidad(es) devueltas al inventario y salida fantasma eliminada.`, "success");
+  showToast(`Stock reintegrado: +${totalRestored} unidad(es) devueltas al inventario y salidas de órdenes eliminadas depuradas.`, "success");
 }
 
 function revertSingleInventoryMovement(movId) {
@@ -21783,17 +21783,17 @@ function openWarrantyManageModal(orderId) {
           </div>
         </div>
 
-        <!-- 3. Descuento Dedocrático a Trabajador o Outsourcing -->
+        <!-- 3. Descuento a Trabajador / Taller Externo -->
         <div class="form-section-box" style="border-color:rgba(56,189,248,0.45); background:rgba(56,189,248,0.05);">
           <div class="form-section-title warranty-kpi-val--blue">
-            <i class="fas fa-user-minus"></i> 3. Descuento Dedocrático a Trabajador / Taller Externo (Outsourcing)
+            <i class="fas fa-user-minus"></i> 3. Descuento a Trabajador / Taller Externo
           </div>
           <p style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px; line-height:1.4;">
             Asigna el monto acordado a descontar en la próxima liquidación de cualquier trabajador interno, gerencia o taller externo. Aparece rotulado como <strong>Descuento por Garantía</strong> (no resta caja hoy).
           </p>
           <div class="form-grid-2">
             <div class="form-field" style="margin:0;">
-              <label>Responsable (Interno u Outsourcing)</label>
+              <label>Responsable (Trabajador o Taller Externo)</label>
               <select id="war-staff-user">${staffSelectHtml}</select>
             </div>
             <div class="form-field" style="margin:0;">
@@ -22338,7 +22338,7 @@ function closeModal(userInitiated = false) {
       }
     }, 900);
   }
-  // v56.2: Al cerrar un modal, revisar si había alertas invasivas de fotos nuevas pendientes para el trabajador
+  // v56.2: Al cerrar un modal, revisar si había alertas de fotos nuevas pendientes para el trabajador
   if (currentUser && !isAnyModalOpen() && typeof checkAndShowPendingWorkerPhotoAlerts === "function") {
     setTimeout(() => {
       if (!isAnyModalOpen()) checkAndShowPendingWorkerPhotoAlerts();
@@ -25944,7 +25944,7 @@ function renderAssignmentCenterScreen() {
         </span>
         <h2 style="font-size:20px; font-weight:900;">Matriz de Asignación Libre por Subtareas y Ejecución</h2>
         <p style="font-size:13px; color:var(--text-muted);">
-          Asigna discrecionalmente cada servicio (Lavado Químico, Aplanado, Cambio de Guías, Calibración) a uno o varios técnicos. Al confirmar, la orden aparece de inmediato en el celular del técnico.
+          Asigna cada servicio (Lavado Químico, Aplanado, Cambio de Guías, Calibración) a uno o varios técnicos. Al confirmar, la orden aparece de inmediato en el celular del técnico.
         </p>
       </div>
     </div>
@@ -41346,7 +41346,7 @@ function formatRoleFriendlyLabel(rol) {
 }
 
 /* ============================================================================
-   v56.2: ALERTAS INVASIVAS DE FOTOS NUEVAS (REPUESTOS Y PIEZA) PARA TRABAJADORES
+   v56.2: ALERTAS DE PANTALLA COMPLETA DE FOTOS NUEVAS (REPUESTOS Y PIEZA) PARA TRABAJADORES
    - Persiste eventos compactos en orden.datos_motor.alertas_fotos_recientes
      (0 cambios en Worker Cloudflare, D1 ni Code.gs; sincroniza vía datos_motor_json)
    - Se dispara en vivo por polling y al abrir/iniciar sesión (vigencia 72 h)
@@ -42350,7 +42350,7 @@ async function purgeAnonymousDevicesFromPanel() {
   let confirmed = true;
   if (typeof Swal !== "undefined" && Swal && typeof Swal.fire === "function") {
     const res = await Swal.fire({
-      title: "¿Limpiar registros fantasma?",
+      title: "¿Limpiar registros sin identificar?",
       text: 'Se eliminarán del registro de dispositivos las filas viejas "Sin nombre" y de cierres remotos administrativos. No afecta ninguna orden, pago ni asistencia.',
       icon: "question",
       showCancelButton: true,
@@ -42390,9 +42390,9 @@ async function purgeAnonymousDevicesFromPanel() {
     }
     refreshDeviceActivityPanelInPlace();
     const totalDel = (json.data && json.data.purged && json.data.purged.totalDeleted) || 0;
-    showToast(`Limpieza completada (${totalDel} registro(s) fantasma eliminado(s)).`, "success");
+    showToast(`Limpieza completada (${totalDel} registro(s) sin identificar eliminado(s)).`, "success");
   } catch (e) {
-    showToast("Error de conexión al limpiar registros fantasma.", "error");
+    showToast("Error de conexión al limpiar registros sin identificar.", "error");
   }
 }
 
@@ -42706,7 +42706,7 @@ function buildAttendanceDeviceActivityInnerHtml() {
         ${outdatedCnt > 0
           ? `<button type="button" class="btn btn--gold btn--xs" onclick="triggerRemoteUpdateForAll()" title="Enviar actualización automática obligatoria a todos los equipos con versión anterior"><i class="fas fa-rocket"></i> Actualizar Equipos (${outdatedCnt})</button>`
           : `<button type="button" class="btn btn--ghost btn--xs" onclick="triggerRemoteUpdateForAll()" title="Enviar actualización automática obligatoria a todos los equipos conectados"><i class="fas fa-rocket" style="color:var(--renacer-gold);"></i> Forzar Actualización</button>`}
-        ${anonPending > 0 ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#f59e0b; border-color:rgba(245,158,11,0.45);" onclick="purgeAnonymousDevicesFromPanel()" title="Limpiar filas fantasma (Sin nombre / cierres remotos)"><i class="fas fa-broom"></i> Limpiar registros fantasma (${anonPending})</button>` : ""}
+        ${anonPending > 0 ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#f59e0b; border-color:rgba(245,158,11,0.45);" onclick="purgeAnonymousDevicesFromPanel()" title="Limpiar registros sin identificar (Sin nombre / cierres remotos)"><i class="fas fa-broom"></i> Limpiar sin identificar (${anonPending})</button>` : ""}
         <button type="button" class="btn btn--ghost btn--xs" onclick="fetchAttendanceDeviceTelemetry(true)" ${deviceActivityState.loading ? "disabled" : ""} title="Actualizar actividad ahora">
           <i class="fas fa-sync-alt ${deviceActivityState.loading ? "fa-spin" : ""}"></i> Actualizar
         </button>
@@ -49629,6 +49629,194 @@ let reportCxcStages = PROFIT_STAGE_DEFS.map((s) => s.key);
 let reportCxcIncludeManual = true;
 let reportFinancialSelectedCategories = null; // null = todas las categorías activas en Informe Financiero
 let reportCostSelectedCategories = undefined; // undefined = usar guardadas o todas; null = todas; [] = seleccionadas
+let reportCostIncludeDetails = true; // v56.3: Incluir desglose detallado de movimientos en Análisis de Costos (pantalla, PDF y Excel)
+
+function toggleReportCostIncludeDetails(checked) {
+  reportCostIncludeDetails = checked !== undefined ? Boolean(checked) : !reportCostIncludeDetails;
+  renderScreen();
+}
+
+function formatCostMovementAccountMethod(mv) {
+  let cId = mv && mv.cuenta ? String(mv.cuenta).trim() : "";
+  if (!cId) {
+    cId = (mv && (mv.metodo === "pago_movil" || mv.metodo === "transferencia")) ? "mercantil" : "efectivo";
+  }
+  const accObj = findBankAccountById(cId);
+  const accName = accObj && accObj.nombre ? String(accObj.nombre).trim() : (cId || "Caja");
+  const rawMethod = String((mv && mv.metodo) || "").trim().toLowerCase();
+  const shortMethodMap = {
+    efectivo_usd: "Efectivo USD",
+    efectivo: "Efectivo USD",
+    pago_movil: "Pago Móvil",
+    efectivo_bs: "Efectivo Bs",
+    transferencia: "Transferencia",
+    zelle: "Zelle",
+    mixto: "Mixto"
+  };
+  const methodLabel = rawMethod ? (shortMethodMap[rawMethod] || getPaymentMethodLabel(rawMethod)) : "";
+  if (!methodLabel) return accName;
+  const normAcc = normalizeTextPlain(accName);
+  const normMet = normalizeTextPlain(methodLabel);
+  if (
+    normAcc.includes(normMet) ||
+    (normMet.startsWith("efectivo") && normAcc.includes("efectivo") && rawMethod !== "efectivo_bs") ||
+    (normMet === "zelle" && normAcc.includes("zelle"))
+  ) {
+    return accName;
+  }
+  return `${accName} · ${methodLabel}`;
+}
+
+function buildCostReportMovementDetailItem(mv) {
+  const rawMonto = Number(mv && mv.monto) || 0;
+  const concepto = formatLedgerConceptClean(mv && mv.concepto);
+  const normConcept = normalizeTextPlain(concepto);
+  const rawTroq = String((mv && mv.codigo_troquel) || "").trim().replace(/^#/, "");
+  const troquel = rawTroq && rawTroq !== "-" && rawTroq.toUpperCase() !== "S/N" && rawTroq.toUpperCase() !== "N/A"
+    ? rawTroq
+    : "";
+  const showTroquel = Boolean(troquel) && !concepto.includes(`#${troquel}`) && !normConcept.includes(`troquel ${normalizeTextPlain(troquel)}`);
+
+  const rawProv = String((mv && (mv.proveedor || mv.beneficiario)) || "").trim();
+  const showProveedor = Boolean(rawProv) && rawProv !== "-" && !normConcept.includes(normalizeTextPlain(rawProv));
+
+  const rawUser = String((mv && mv.usuario_nombre) || "").trim();
+  const showUser = Boolean(rawUser) && rawUser !== "-" && !normConcept.includes(normalizeTextPlain(rawUser));
+
+  const rawRef = String((mv && mv.referencia) || "").trim();
+  const showRef = Boolean(rawRef) && rawRef !== "-" && rawRef.toUpperCase() !== "S/R" && rawRef.toUpperCase() !== "N/A" && !normConcept.includes(normalizeTextPlain(rawRef));
+
+  const refParts = [];
+  if (troquel) refParts.push(`Troquel #${troquel}`);
+  if (rawProv && rawProv !== "-") refParts.push(rawProv);
+  if (rawRef && rawRef !== "-" && rawRef.toUpperCase() !== "S/R" && rawRef.toUpperCase() !== "N/A") refParts.push(`Ref: ${rawRef}`);
+
+  return {
+    id_mov: String((mv && (mv.id_mov || mv.id_movimiento)) || ""),
+    fechaIso: cleanDateISO(mv && mv.fecha, false) || "",
+    fechaHuman: formatDateHuman(mv && mv.fecha, false),
+    hora: String((mv && mv.hora) || "").trim(),
+    categoria: String((mv && mv.categoria) || "General").trim(),
+    concepto,
+    troquel: showTroquel ? troquel : "",
+    proveedor: showProveedor ? rawProv : "",
+    usuarioNombre: showUser ? rawUser : "",
+    referencia: showRef ? rawRef : "",
+    refSummary: refParts.join(" · ") || "—",
+    accountMethodLabel: formatCostMovementAccountMethod(mv),
+    rawMonto,
+    monto: Number(rawMonto.toFixed(2))
+  };
+}
+
+function renderCostAnalysisDetailSectionHtml(m) {
+  const groups = Array.isArray(m && m.costDetailGroups) ? m.costDetailGroups : [];
+  const totalCount = Number((m && m.costDetailTotalCount) || 0);
+  const totalUsd = Number((m && m.costDetailTotalUsd) || 0);
+  if (totalCount === 0) return "";
+
+  if (!reportCostIncludeDetails) {
+    return `
+      <div class="cost-detail-collapsed-bar no-print-in-report">
+        <div>
+          <strong><i class="fas fa-list-ul"></i> Detalle de movimientos oculto</strong>
+          <span style="color:var(--text-muted); margin-left:6px;">${totalCount} movimiento(s) en ${groups.length} categoría(s) · Total: $${totalUsd.toFixed(2)}</span>
+        </div>
+        <button type="button" class="btn btn--gold btn--xs" onclick="toggleReportCostIncludeDetails(true)">
+          <i class="fas fa-eye"></i> Ver detalle de movimientos
+        </button>
+      </div>
+    `;
+  }
+
+  const showCategorySubtotals = groups.length > 1;
+  const rowsHtml = groups.map((g) => {
+    const groupHeaderRow = `
+      <tr class="cost-detail-cat-row">
+        <td colspan="4">
+          <span class="cost-detail-cat-num">${g.index}.</span>
+          <strong>${escapeHtml(g.categoria)}</strong>
+          <span class="cost-detail-cat-count">(${g.count} mov${g.count === 1 ? "" : "s"} · ${g.pctCost.toFixed(1)}% del costo sel.)</span>
+        </td>
+        <td class="cost-detail-amt" style="text-align:right; font-weight:900;">$${g.subtotal.toFixed(2)}</td>
+      </tr>
+    `;
+    const itemRows = g.items.map((it) => {
+      const metaBadges = [];
+      if (it.troquel) metaBadges.push(`<span class="cost-detail-meta-chip"><i class="fas fa-hashtag"></i>Troquel #${escapeHtml(it.troquel)}</span>`);
+      if (it.proveedor) metaBadges.push(`<span class="cost-detail-meta-chip"><i class="fas fa-store"></i> ${escapeHtml(it.proveedor)}</span>`);
+      if (it.usuarioNombre) metaBadges.push(`<span class="cost-detail-meta-chip"><i class="fas fa-user"></i> ${escapeHtml(it.usuarioNombre)}</span>`);
+      if (it.referencia) metaBadges.push(`<span class="cost-detail-meta-chip"><i class="fas fa-receipt"></i> Ref: ${escapeHtml(it.referencia)}</span>`);
+      return `
+        <tr>
+          <td class="cost-detail-date" style="white-space:nowrap;">
+            <div style="font-weight:700;">${escapeHtml(it.fechaHuman)}</div>
+            ${it.hora ? `<div class="cost-detail-submeta">${escapeHtml(it.hora)}</div>` : ""}
+          </td>
+          <td>
+            <span class="cost-detail-cat-pill">${escapeHtml(it.categoria)}</span>
+          </td>
+          <td>
+            <div class="cost-detail-concept">${escapeHtml(it.concepto)}</div>
+            ${metaBadges.length ? `<div class="cost-detail-meta">${metaBadges.join("")}</div>` : ""}
+          </td>
+          <td class="cost-detail-account">${escapeHtml(it.accountMethodLabel)}</td>
+          <td class="cost-detail-amt" style="text-align:right;">$${it.monto.toFixed(2)}</td>
+        </tr>
+      `;
+    }).join("");
+    const subtotalRow = showCategorySubtotals
+      ? `
+        <tr class="cost-detail-subtot-row">
+          <td colspan="4" style="text-align:right;">Subtotal ${escapeHtml(g.categoria)} (${g.count} mov${g.count === 1 ? "" : "s"}):</td>
+          <td class="cost-detail-amt" style="text-align:right; font-weight:900;">$${g.subtotal.toFixed(2)}</td>
+        </tr>
+      `
+      : "";
+    return groupHeaderRow + itemRows + subtotalRow;
+  }).join("");
+
+  return `
+    <section class="cost-detail-section" id="cost-analysis-detail-section">
+      <div class="cost-detail-section-hdr">
+        <div>
+          <h3 class="cost-detail-section-title">
+            <i class="fas fa-list-ul"></i> Detalle de Movimientos de las Categorías Seleccionadas
+          </h3>
+          <div class="cost-detail-section-sub">
+            Desglose operativo de compras y pagos por rubro (sin imágenes de comprobantes)
+          </div>
+        </div>
+        <div class="cost-detail-section-badge">
+          ${totalCount} movimiento(s) · ${groups.length} rubro(s) · <strong>$${totalUsd.toFixed(2)}</strong>
+        </div>
+      </div>
+
+      <div class="data-table-wrapper">
+        <table class="renacer-table cost-detail-table">
+          <thead>
+            <tr>
+              <th style="width:11%;">Fecha</th>
+              <th style="width:19%;">Categoría / Rubro</th>
+              <th style="width:40%;">Concepto / Descripción</th>
+              <th style="width:18%;">Método / Cuenta</th>
+              <th style="width:12%; text-align:right;">Monto ($)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+          <tfoot>
+            <tr class="cost-detail-grand-total" style="font-weight:900; background:var(--bg-subtle);">
+              <td colspan="4">TOTAL GENERAL MOVIMIENTOS SELECCIONADOS (${totalCount} movimiento(s) en ${groups.length} categoría(s))</td>
+              <td class="cost-detail-amt" style="text-align:right;">$${totalUsd.toFixed(2)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </section>
+  `;
+}
 
 function getEffectiveCostReportSelectedCategories() {
   if (reportCostSelectedCategories !== undefined) return reportCostSelectedCategories;
@@ -50877,6 +51065,38 @@ function buildExecutiveReportsModel() {
         ? "Ninguna categoría seleccionada"
         : `${costFilteredEgresosByCat.length} categoría(s): ${costFilteredEgresosByCat.slice(0, 4).map((c) => c.categoria).join(", ")}${costFilteredEgresosByCat.length > 4 ? "…" : ""}`);
 
+  // Detalle de movimientos para Análisis de Costos (v56.3: orden igual a tabla resumen, paridad al centavo)
+  const costSelectedCatOrder = costFilteredEgresosByCat.map((c) => c.categoria);
+  const costSelectedCatSet = new Set(costSelectedCatOrder);
+  const costMovsGroupedMap = new Map();
+  costSelectedCatOrder.forEach((cat) => costMovsGroupedMap.set(cat, []));
+  egresosOpMovs.forEach((mv) => {
+    const cat = String(mv.categoria || "General").trim();
+    if (!costSelectedCatSet.has(cat)) return;
+    if (!costMovsGroupedMap.has(cat)) costMovsGroupedMap.set(cat, []);
+    costMovsGroupedMap.get(cat).push(mv);
+  });
+  const costDetailGroups = costFilteredEgresosByCat.map((catRow, idx) => {
+    const rawList = (costMovsGroupedMap.get(catRow.categoria) || []).slice();
+    rawList.sort((a, b) => compareFinanceMovementsByDate(a, b, "asc"));
+    const items = rawList.map((mv) => buildCostReportMovementDetailItem(mv));
+    const subtotalRaw = items.reduce((acc, it) => acc + it.rawMonto, 0);
+    return {
+      index: idx + 1,
+      categoria: catRow.categoria,
+      count: items.length,
+      subtotal: Number(subtotalRaw.toFixed(2)),
+      pctCost: costSelectedTotal > 0 ? (subtotalRaw / costSelectedTotal) * 100 : 0,
+      items
+    };
+  });
+  const costDetailItemsFlat = [];
+  costDetailGroups.forEach((g) => {
+    g.items.forEach((it) => costDetailItemsFlat.push(it));
+  });
+  const costDetailTotalCount = costDetailItemsFlat.length;
+  const costDetailTotalUsd = Number(costDetailItemsFlat.reduce((acc, it) => acc + it.rawMonto, 0).toFixed(2));
+
   // Saldos líquidos reales globales + CxC + CxP
   const balances = getBalancesPorCuenta();
   const cxcOrders = validOrders
@@ -51066,6 +51286,10 @@ function buildExecutiveReportsModel() {
     costBalanceVsIngresos,
     costCategoriesFiltered,
     costCategoriesSummaryLabel,
+    costDetailGroups,
+    costDetailItemsFlat,
+    costDetailTotalCount,
+    costDetailTotalUsd,
     balances,
     cxcOrders,
     cxcManuales,
@@ -51596,6 +51820,7 @@ function renderReportsCenterScreen() {
           </tfoot>` : ""}
         </table>
       </div>
+      ${renderCostAnalysisDetailSectionHtml(m)}
     `;
   } else if (activeReportTab === "ventas") {
     const sumTotal = m.periodOrders.reduce((a, o) => a + (Number(o.monto_total) || 0), 0);
@@ -51922,7 +52147,13 @@ function renderReportsCenterScreen() {
               Período activo: <strong>${escapeHtml(m.periodText)}</strong> · Base órdenes: <strong>${escapeHtml(headerEffectiveDateLabel || "Fecha de Entrada")}</strong> · ${isManualWorkshopRateActive() ? "Tasa Taller (Manual)" : "Tasa BCV €"}: <strong>Bs. ${m.tasaBcv.toFixed(2)}</strong>
             </p>
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            ${activeReportTab === "costos" ? `
+              <label class="report-cost-detail-toggle no-print-in-report" title="Incluir en pantalla, PDF y Excel el listado detallado de movimientos de las categorías seleccionadas (sin fotografías)">
+                <input type="checkbox" id="chk-report-cost-include-details" ${reportCostIncludeDetails ? "checked" : ""} onchange="toggleReportCostIncludeDetails(this.checked)" />
+                <span>Incluir detalle de movimientos</span>
+              </label>
+            ` : ""}
             <button type="button" class="btn btn--gold btn--sm" onclick="printActiveExecutiveReport()">
               <i class="fas fa-print"></i> Imprimir / Guardar PDF
             </button>
@@ -51979,10 +52210,7 @@ function renderReportsCenterScreen() {
   `;
 }
 
-function printActiveExecutiveReport() {
-  const m = buildExecutiveReportsModel();
-  const area = document.getElementById("executive-report-printable-area");
-  if (!area) return;
+function buildExecutiveReportPrintHtml(m, innerHtml) {
   const rentTitle = reportProfitSubView === "items"
     ? (m.itemProfitability && m.itemProfitability.activeGroup
         ? `Informe de Rentabilidad por Ítems — ${m.itemProfitability.activeGroup.nombre}`
@@ -51999,47 +52227,82 @@ function printActiveExecutiveReport() {
     nomina: "Informe de Nómina, Producción, Horas y Asistencias"
   };
   const repTitle = titles[activeReportTab] || "Informe Ejecutivo";
-  const win = window.open("", "_blank");
-  if (!win) {
-    showToast("Permite ventanas emergentes para imprimir o guardar el PDF.", "warning");
-    return;
-  }
-  win.document.write(`<!doctype html><html lang="es"><head><meta charset="utf-8" /><title>${escapeHtml(repTitle)} — Rectificadora Renacer</title>
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8" /><title>${escapeHtml(repTitle)} — Rectificadora Renacer</title>
     <style>
-      body{font-family:Inter,Arial,sans-serif;color:#0f172a;padding:24px;font-size:12px;}
+      :root{--text-main:#0f172a;--text-muted:#475569;--bg-subtle:#f1f5f9;--bg-card:#ffffff;--bg-input:#f8fafc;--border-subtle:#cbd5e1;--border-color:#cbd5e1;--gold-readable:#92400e;--gold-readable-bdr:#d97706;--renacer-gold:#d97706;}
+      *{box-sizing:border-box;}
+      body{font-family:Inter,Arial,sans-serif;color:#0f172a;background:#fff;padding:20px;font-size:11.5px;line-height:1.35;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
       .no-print-in-report{display:none!important;}
-      .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #182254;padding-bottom:12px;margin-bottom:16px;}
-      .hdr h1{margin:0;font-size:18px;color:#182254;}
+      .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #182254;padding-bottom:10px;margin-bottom:14px;gap:12px;}
+      .hdr h1{margin:0;font-size:17px;color:#182254;}
       .hdr small{color:#475569;font-weight:700;}
-      .kpi-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px;}
-      .kpi-card{border:1px solid #cbd5e1;border-radius:10px;padding:10px;}
-      .kpi-label{font-size:10px;font-weight:800;color:#475569;text-transform:uppercase;display:block;}
-      .kpi-value{font-size:17px;font-weight:900;margin:4px 0;}
-      .kpi-sub{font-size:10px;color:#64748b;}
+      .kpi-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px;}
+      .kpi-card{border:1px solid #cbd5e1;border-radius:9px;padding:8px 10px;background:#fff;break-inside:avoid;}
+      .kpi-label{font-size:9.5px;font-weight:800;color:#475569;text-transform:uppercase;display:block;}
+      .kpi-value{font-size:16px;font-weight:900;margin:3px 0;color:#0f172a;}
+      .kpi-sub{font-size:9.5px;color:#64748b;}
       .lista-ab-chip{display:inline-block;padding:1px 5px;border:1px solid #cbd5e1;border-radius:4px;font-size:9.5px;margin:1px 2px 1px 0;}
       .profit-meta-progress-track{height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden;}
       .profit-meta-progress-fill{height:100%;}
-      table{width:100%;border-collapse:collapse;margin-bottom:14px;font-size:11px;}
-      th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;}
-      th{background:#182254;color:#fff;font-weight:800;}
-      tfoot td{background:#f1f5f9;font-weight:900;}
+      .data-table-wrapper{overflow:visible!important;border:none!important;box-shadow:none!important;}
+      table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:10.5px;}
+      thead{display:table-header-group;}
+      tfoot{display:table-row-group;}
+      tr{break-inside:avoid;page-break-inside:avoid;}
+      th,td{border:1px solid #cbd5e1;padding:5px 7px;text-align:left;vertical-align:top;}
+      th{background:#182254;color:#fff;font-weight:800;font-size:10px;}
+      tfoot td{background:#f1f5f9;font-weight:900;color:#0f172a;}
       .report-cost-bar-track{height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin-top:3px;}
       .report-cost-bar-fill{height:100%;background:#182254;}
-      @media print{body{padding:8px;}}
+      .cost-detail-section{margin-top:14px;}
+      .cost-detail-section-hdr{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;border-bottom:2px solid #182254;padding-bottom:6px;margin-bottom:8px;break-after:avoid;page-break-after:avoid;}
+      .cost-detail-section-title{margin:0;font-size:13px;font-weight:900;color:#182254;}
+      .cost-detail-section-sub{font-size:9.5px;color:#475569;margin-top:2px;}
+      .cost-detail-section-badge{font-size:10px;font-weight:700;color:#182254;background:#eef2ff;border:1px solid #c7d2fe;padding:3px 8px;border-radius:6px;white-space:nowrap;}
+      .cost-detail-table{font-size:10px;}
+      .cost-detail-table th,.cost-detail-table td{padding:4px 6px;}
+      .cost-detail-cat-row{break-after:avoid;page-break-after:avoid;}
+      .cost-detail-cat-row td{background:#eef2ff;color:#182254;font-weight:800;border-top:1.5px solid #94a3b8;padding:5px 7px;}
+      .cost-detail-cat-num{color:#b45309;font-weight:900;margin-right:3px;}
+      .cost-detail-cat-count{font-weight:600;font-size:9.5px;color:#475569;margin-left:4px;}
+      .cost-detail-subtot-row td{background:#f8fafc;font-weight:800;font-size:9.8px;color:#334155;}
+      .cost-detail-cat-pill{display:inline-block;padding:1px 5px;border-radius:4px;background:#f1f5f9;border:1px solid #cbd5e1;font-size:9.2px;font-weight:700;color:#1e293b;}
+      .cost-detail-concept{font-weight:700;color:#0f172a;line-height:1.3;word-break:break-word;}
+      .cost-detail-meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px;}
+      .cost-detail-meta-chip{font-size:9px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;padding:1px 4px;border-radius:4px;}
+      .cost-detail-submeta{font-size:9px;color:#64748b;}
+      .cost-detail-account{color:#334155;font-size:9.8px;}
+      .cost-detail-amt{font-family:'JetBrains Mono',Consolas,monospace;font-weight:800;color:#b91c1c;white-space:nowrap;}
+      .cost-detail-grand-total td{background:#e2e8f0!important;color:#0f172a!important;border-top:2px solid #182254!important;font-size:10.5px;}
+      .cost-detail-grand-total .cost-detail-amt{color:#b91c1c!important;font-weight:900;}
+      @media print{body{padding:6px;} @page{margin:10mm;}}
     </style></head><body>
     <div class="hdr">
       <div>
         <h1>RECTIFICADORA RENACER (JOB 8:7)</h1>
         <small>${escapeHtml(repTitle)} · Período: ${escapeHtml(m.periodText)}${activeReportTab === "rentabilidad" && m.profitDateModeLabel ? ` · Base: ${escapeHtml(m.profitDateModeLabel)}` : (activeReportTab === "ventas" && m.reportDateModeLabel ? ` · Base: ${escapeHtml(m.reportDateModeLabel)}` : "")}${activeReportTab === "rentabilidad" && m.profitStageLabel ? ` · ${escapeHtml(m.profitStageLabel)}` : ""}${activeReportTab === "cxc" && m.cxcStageLabel ? ` · Etapas: ${escapeHtml(m.cxcStageLabel)}` : ""}${activeReportTab === "financiero" && m.finCategoriesFiltered ? ` · ${escapeHtml(m.finCategoriesSummaryLabel)}` : ""}${activeReportTab === "costos" && m.costCategoriesFiltered ? ` · ${escapeHtml(m.costCategoriesSummaryLabel)}` : ""}</small>
       </div>
-      <div style="text-align:right;font-size:11px;">
+      <div style="text-align:right;font-size:10.5px;white-space:nowrap;flex-shrink:0;">
         <div><strong>Emitido:</strong> ${new Date().toLocaleString("es-VE")}</div>
         <div><strong>${isManualWorkshopRateActive() ? "Tasa Taller (Manual)" : "Tasa BCV €"}:</strong> Bs. ${m.tasaBcv.toFixed(2)}</div>
       </div>
     </div>
-    ${area.innerHTML}
+    ${innerHtml}
     <script>window.onload=function(){window.print();};</script>
-  </body></html>`);
+  </body></html>`;
+}
+
+function printActiveExecutiveReport() {
+  const m = buildExecutiveReportsModel();
+  const area = document.getElementById("executive-report-printable-area");
+  if (!area) return;
+  const htmlDoc = buildExecutiveReportPrintHtml(m, area.innerHTML);
+  const win = window.open("", "_blank");
+  if (!win) {
+    showToast("Permite ventanas emergentes para imprimir o guardar el PDF.", "warning");
+    return;
+  }
+  win.document.write(htmlDoc);
   win.document.close();
 }
 
@@ -53163,6 +53426,59 @@ function buildExecutiveReportExcelWorkbookData(m) {
       sh.addEmptyRow("No hay costos ni egresos registrados en el período.");
     }
     sheets.push(sh.toSpec());
+
+    // Hoja 2 (v56.3): Detalle de Movimientos de las Categorías Seleccionadas (sin imágenes)
+    if (reportCostIncludeDetails) {
+      const detailItems = Array.isArray(m.costDetailItemsFlat) ? m.costDetailItemsFlat : [];
+      const detailGroups = Array.isArray(m.costDetailGroups) ? m.costDetailGroups : [];
+      const detailTotal = Number((m.costDetailTotalUsd || 0).toFixed(2));
+      const sh2 = createXlsxSheetBuilder("Detalle de Movimientos", 6, [13, 26, 44, 22, 24, 15]);
+      sh2.addBanner(
+        `RECTIFICADORA RENACER (JOB 8:7) — DETALLE DE MOVIMIENTOS (ANÁLISIS DE COSTOS)`,
+        `Período: ${m.periodText} · Filtro: ${m.costCategoriesSummaryLabel}`,
+        `${detailItems.length} movimiento(s) en ${detailGroups.length} rubro(s) · ${rateLabel} · Emitido: ${emittedStr}`
+      );
+      sh2.addKpiRow([
+        { label: "MOVIMIENTOS DETALLADOS", t: "n", v: detailItems.length, s: S.KPI_INT },
+        { label: "RUBROS INCLUIDOS", t: "n", v: detailGroups.length, s: S.KPI_INT },
+        { label: "TOTAL DETALLADO ($)", t: "n", v: detailTotal, s: S.KPI_USD_RED }
+      ]);
+      const h2 = sh2.addHeaderRow([
+        { label: "Fecha", align: "center" },
+        { label: "Categoría / Rubro" },
+        { label: "Concepto / Descripción" },
+        { label: "Troquel / Ref." },
+        { label: "Método / Cuenta" },
+        { label: "Monto ($)", align: "right" }
+      ], { freeze: true });
+      if (detailItems.length) {
+        const sR2 = h2 + 1;
+        detailItems.forEach((it, idx) => {
+          const z = idx % 2 === 1;
+          sh2.addRow([
+            xlsxDateCell(it.fechaIso, z),
+            { t: "s", v: it.categoria, s: z ? S.TEXT_BZ : S.TEXT_B },
+            { t: "s", v: it.concepto, s: z ? S.TEXT_Z : S.TEXT },
+            { t: "s", v: it.refSummary, s: z ? S.TEXT_Z : S.TEXT },
+            { t: "s", v: it.accountMethodLabel, s: z ? S.TEXT_Z : S.TEXT },
+            { t: "n", v: Number(it.monto.toFixed(2)), s: z ? S.USD_RED_Z : S.USD_RED }
+          ]);
+        });
+        const eR2 = h2 + detailItems.length;
+        sh2.addRow([
+          { t: "s", v: "TOTAL", s: S.TOT_LBL },
+          { t: "s", v: `${detailGroups.length} categoría(s)`, s: S.TOT_LBL },
+          { t: "s", v: `${detailItems.length} movimiento(s) detallados`, s: S.TOT_LBL },
+          { t: "s", v: "", s: S.TOT_LBL },
+          { t: "s", v: "", s: S.TOT_LBL },
+          { t: "f", f: `SUM(F${sR2}:F${eR2})`, v: detailTotal, s: S.TOT_USD_RED }
+        ], 23);
+        sh2.setAutoFilter(h2, eR2);
+      } else {
+        sh2.addEmptyRow("No hay movimientos detallados en las categorías seleccionadas.");
+      }
+      sheets.push(sh2.toSpec());
+    }
   } else if (activeReportTab === "ventas") {
     filename = `Renacer_Corrido_Ventas_${todayIso}.xlsx`;
     const sumTotal = m.periodOrders.reduce((a, o) => a + (Number(o.monto_total) || 0), 0);
