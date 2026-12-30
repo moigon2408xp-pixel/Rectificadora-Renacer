@@ -2536,7 +2536,7 @@ function getInitialDatabase() {
       },
       {
         id_usuario: "USR-ANGEL",
-        nombre: "Angel",
+        nombre: "Samuel Chacin",
         rol: "tecnico",
         rol_label: "Trabajador de Taller",
         especialidad: "Lavado Químico y Descarbonizado",
@@ -2811,7 +2811,7 @@ function normalizeDatabaseSchema(d) {
     },
     {
       id_usuario: "USR-ANGEL",
-      nombre: "Angel",
+      nombre: "Samuel Chacin",
       rol: "tecnico",
       rol_label: "Trabajador de Taller",
       especialidad: "Lavado Químico y Descarbonizado",
@@ -7863,7 +7863,9 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     config_taller: mergeConfigTallerSmart(s.config_taller, l.config_taller, localCanOverrideCatalogs),
     text_customizations: localCanOverrideCatalogs ? { ...(s.text_customizations || {}), ...(l.text_customizations || {}) } : (s.text_customizations || l.text_customizations),
     finanzas_categorias: localCanOverrideCatalogs ? (l.finanzas_categorias || s.finanzas_categorias) : (s.finanzas_categorias || l.finanzas_categorias),
-    usuarios: localCanOverrideCatalogs ? mergeArrayByKey(s.usuarios, l.usuarios, (x) => x && x.id_usuario) : s.usuarios,
+    usuarios: localCanOverrideCatalogs
+      ? mergeCollection3Way(s.usuarios, l.usuarios, baseDigests.usuarios, (x) => x && x.id_usuario, null, true, delChecker("usuarios"))
+      : s.usuarios,
     catalogo_servicios: mergedCatServicios,
     catalogo_destajo: mergedCatDestajo,
     clientes: mergedClientes,
@@ -43793,6 +43795,57 @@ function openOrderFromInvasivePhotoAlert(eventId, orderId, tipo) {
   } catch (e) {}
 }
 
+function resolveLiveUserDisplayName(userId, fallbackName = "") {
+  const uid = String(userId || "").trim();
+  if (uid && typeof db !== "undefined" && db && Array.isArray(db.usuarios)) {
+    const u = db.usuarios.find((x) => x && String(x.id_usuario || "").trim() === uid);
+    if (u && String(u.nombre || "").trim()) {
+      return String(u.nombre).trim();
+    }
+  }
+  return String(fallbackName || uid || "").trim();
+}
+
+function normalizeTelemetryPayloadLiveNames(payload) {
+  if (!payload || typeof payload !== "object") return payload;
+  if (Array.isArray(payload.usersPresence)) {
+    payload.usersPresence.forEach((u) => {
+      if (!u) return;
+      u.userName = resolveLiveUserDisplayName(u.userId, u.userName);
+      if (u.lastDeviceOwnerUserId) {
+        u.lastDeviceOwnerName = resolveLiveUserDisplayName(u.lastDeviceOwnerUserId, u.lastDeviceOwnerName);
+      }
+    });
+  }
+  if (Array.isArray(payload.physicalDevices)) {
+    payload.physicalDevices.forEach((p) => {
+      if (!p) return;
+      if (p.ownerUserId) p.ownerName = resolveLiveUserDisplayName(p.ownerUserId, p.ownerName);
+      if (p.lastUserId) p.lastUserName = resolveLiveUserDisplayName(p.lastUserId, p.lastUserName);
+      if (Array.isArray(p.accountsUsed)) {
+        p.accountsUsed.forEach((a) => {
+          if (a && a.userId) a.userName = resolveLiveUserDisplayName(a.userId, a.userName);
+        });
+      }
+    });
+  }
+  if (Array.isArray(payload.logs)) {
+    payload.logs.forEach((l) => {
+      if (!l) return;
+      if (l.userId) l.userName = resolveLiveUserDisplayName(l.userId, l.userName);
+      if (l.deviceOwnerUserId) l.deviceOwnerName = resolveLiveUserDisplayName(l.deviceOwnerUserId, l.deviceOwnerName);
+    });
+  }
+  if (Array.isArray(payload.devices)) {
+    payload.devices.forEach((d) => {
+      if (!d) return;
+      if (d.userId) d.userName = resolveLiveUserDisplayName(d.userId, d.userName);
+      if (d.deviceOwnerUserId) d.deviceOwnerName = resolveLiveUserDisplayName(d.deviceOwnerUserId, d.deviceOwnerName);
+    });
+  }
+  return payload;
+}
+
 function refreshDeviceActivityPanelInPlace() {
   const host = document.getElementById("attendance-device-activity-root");
   if (!host) return;
@@ -43844,6 +43897,7 @@ async function fetchAttendanceDeviceTelemetry(force = false) {
       deviceActivityState.unsupported = true;
       return null;
     }
+    normalizeTelemetryPayloadLiveNames(payload);
     deviceActivityState.data = payload;
     deviceActivityState.lastFetchedTs = Date.now();
     processLiveAccessAlertsFromTelemetry(payload);
@@ -43971,7 +44025,7 @@ async function saveDeviceLabelFromModal(deviceId, clearAll = false) {
       return;
     }
     if (json.data && json.data.telemetry) {
-      deviceActivityState.data = json.data.telemetry;
+      deviceActivityState.data = normalizeTelemetryPayloadLiveNames(json.data.telemetry);
       deviceActivityState.lastFetchedTs = Date.now();
     }
     closeModal();
@@ -44025,7 +44079,7 @@ async function confirmDeletePhysicalDeviceRecord(deviceKey, displayTitle) {
       return;
     }
     if (json.data && json.data.telemetry) {
-      deviceActivityState.data = json.data.telemetry;
+      deviceActivityState.data = normalizeTelemetryPayloadLiveNames(json.data.telemetry);
       deviceActivityState.lastFetchedTs = Date.now();
     }
     refreshDeviceActivityPanelInPlace();
@@ -44075,7 +44129,7 @@ async function purgeAnonymousDevicesFromPanel() {
       return;
     }
     if (json.data && json.data.telemetry) {
-      deviceActivityState.data = json.data.telemetry;
+      deviceActivityState.data = normalizeTelemetryPayloadLiveNames(json.data.telemetry);
       deviceActivityState.lastFetchedTs = Date.now();
     }
     refreshDeviceActivityPanelInPlace();
