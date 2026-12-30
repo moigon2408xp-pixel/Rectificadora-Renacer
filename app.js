@@ -36,6 +36,9 @@ const AUTH_TOKEN_KEY = "RENACER_AUTH_TOKEN_V1";
 const LOGIN_PROFILES_CACHE_KEY = "RENACER_LOGIN_PROFILES_V1";
 const DEVICE_ID_KEY = "RECTIFICADORA_RENACER_DEVICE_ID_V1";
 const DIRTY_FLAG_KEY = "RECTIFICADORA_RENACER_DIRTY_V8";
+const USERS_MUTATED_IDS_KEY = "RECTIFICADORA_RENACER_USERS_MUTATED_V1";
+const RATE_MUTATED_FLAG_KEY = "RECTIFICADORA_RENACER_RATE_MUTATED_V1";
+const MANUAL_RATE_VAULT_KEY = "RENACER_MANUAL_RATE_VAULT_V1";
 const CLOUD_REV_KEY = "RECTIFICADORA_RENACER_CLOUD_REV_V8";
 const SYNC_BASE_DIGESTS_KEY = "RECTIFICADORA_RENACER_SYNC_BASE_V1";
 const DELETE_TOMBSTONES_KEY = "RECTIFICADORA_RENACER_DEL_TOMBSTONES_V1";
@@ -877,6 +880,74 @@ let lastSyncedRecordDigests = (function () {
     return {};
   }
 })();
+let localMutatedUserIds = (function () {
+  try {
+    const raw = safeLocalStorageGet(USERS_MUTATED_IDS_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.map(String).filter(Boolean) : []);
+  } catch (e) {
+    return new Set();
+  }
+})();
+function persistLocalMutatedUserIds() {
+  try {
+    if (localMutatedUserIds.size > 0) {
+      safeLocalStorageSet(USERS_MUTATED_IDS_KEY, JSON.stringify(Array.from(localMutatedUserIds)));
+    } else if (typeof localStorage !== "undefined" && localStorage) {
+      localStorage.removeItem(USERS_MUTATED_IDS_KEY);
+    }
+  } catch (e) {}
+}
+function markLocalUsersMutated(userId = "*") {
+  const id = String(userId || "*").trim();
+  if (!id) return;
+  localMutatedUserIds.add(id);
+  persistLocalMutatedUserIds();
+}
+function clearLocalUsersMutated(snapshotIds = null) {
+  if (snapshotIds && snapshotIds instanceof Set) {
+    snapshotIds.forEach((id) => localMutatedUserIds.delete(id));
+  } else {
+    localMutatedUserIds.clear();
+  }
+  persistLocalMutatedUserIds();
+}
+let localManualRateMutatedTs = Number(safeLocalStorageGet(RATE_MUTATED_FLAG_KEY) || "0") || 0;
+function markLocalManualRateMutated(ts = Date.now()) {
+  const cleanTs = Math.max(1, Number(ts) || Date.now());
+  localManualRateMutatedTs = cleanTs;
+  safeLocalStorageSet(RATE_MUTATED_FLAG_KEY, String(cleanTs));
+}
+function clearLocalManualRateMutated(snapshotTs = 0) {
+  if (snapshotTs > 0 && localManualRateMutatedTs > snapshotTs) return;
+  localManualRateMutatedTs = 0;
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      localStorage.removeItem(RATE_MUTATED_FLAG_KEY);
+    }
+  } catch (e) {}
+}
+function saveManualRateVault(rateVal, updatedAtTs = Date.now()) {
+  const cleanRate = Math.max(0, Number(rateVal) || 0);
+  const cleanTs = Math.max(0, Number(updatedAtTs) || 0);
+  try {
+    safeLocalStorageSet(MANUAL_RATE_VAULT_KEY, JSON.stringify({ tasaManual: cleanRate, updated_at: cleanTs }));
+  } catch (e) {}
+}
+function loadManualRateVault() {
+  try {
+    const raw = safeLocalStorageGet(MANUAL_RATE_VAULT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      tasaManual: Math.max(0, Number(parsed.tasaManual) || 0),
+      updated_at: Math.max(0, Number(parsed.updated_at) || 0)
+    };
+  } catch (e) {
+    return null;
+  }
+}
 let inFlightCloudPullPromise = null;
 let lastCloudPullWasSuccess = false;
 let activeModalKind = "";
@@ -909,7 +980,7 @@ let lastCloudWrittenTabsCount = 0;
 let photoMigrationInProgress = false;
 let autoPhotoMigrationStarted = false;
 
-const CURRENT_APP_VERSION = "2026.12.30.v56.4";
+const CURRENT_APP_VERSION = "2026.12.30.v56.5";
 const WARRANTY_DAYS_RENACER = 30;
 
 function formatInputDecimal(val, maxDecimals = 3) {
@@ -2427,6 +2498,7 @@ const DEMO_PHOTOS = {
 /* ---------- Base de Datos Inicial de Demostración (Fase 1 + Fase 2) ---------- */
 function getInitialDatabase() {
   return {
+    _isFactorySeed: true,
     config: {
       tasaBcv: 45.80,
       tasaBinance: 52.40,
@@ -2687,6 +2759,8 @@ function normalizeDatabaseSchema(d) {
         periodo_label: String(v.periodo_label || ""),
         sueldo_base: Number(v.sueldo_base) || 0,
         total_comisiones: Number(v.total_comisiones) || 0,
+        bono_monto: Math.max(0, Number(v.bono_monto) || 0),
+        bono_concepto: String(v.bono_concepto || ""),
         total_adelantos: Number(v.total_adelantos) || 0,
         monto_pagado: Number(v.monto_pagado) || 0,
         tasa_bcv: Number(v.tasa_bcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(d.config)) || 45.80,
@@ -3575,6 +3649,7 @@ function prepareSheetsPayload(sourceDb) {
       tasaBcvUsd: Number(((_o1) => (_o1 != null ? _o1.tasaBcvUsd : undefined))(d.config)) || 0,
       tasaBinance: Number(((_o1) => (_o1 != null ? _o1.tasaBinance : undefined))(d.config)) || 52.40,
       tasaManual: Math.max(0, Number(((_o1) => (_o1 != null ? _o1.tasaManual : undefined))(d.config)) || 0),
+      tasaManual_updated_at: Math.max(0, Number(((_o1) => (_o1 != null ? _o1.tasaManual_updated_at : undefined))(d.config)) || 0),
       tasaFechaActualizacion: ((_o1) => (_o1 != null ? _o1.tasaFechaActualizacion : undefined))(d.config) || "",
       qcStandbyMode: Boolean(((_o1) => (_o1 != null ? _o1.qcStandbyMode : undefined))(d.config)),
       candado_asistencia_obligatorio: ((_o1) => (_o1 != null ? _o1.candado_asistencia_obligatorio : undefined))(d.config) !== false,
@@ -3795,38 +3870,43 @@ function prepareSheetsPayload(sourceDb) {
     historial_abonos_json: sanitizeSheetsCellStr(JSON.stringify(cxp.historial_abonos || []), 44000)
   }));
 
-  const vouchers_nomina = (d.vouchers_nomina || []).slice(0, 200).map((v) => ({
-    id_voucher: v.id_voucher || "",
-    usuario_id: v.usuario_id || "",
-    nombre_usuario: v.nombre_usuario || "",
-    tipo_perfil: v.tipo_perfil || "tecnico",
-    fecha_liquidacion: v.fecha_liquidacion || "",
-    periodo_label: v.periodo_label || "",
-    sueldo_base: Number(v.sueldo_base) || 0,
-    total_comisiones: Number(v.total_comisiones) || 0,
-    total_adelantos: Number(v.total_adelantos) || 0,
-    monto_pagado: Number(v.monto_pagado) || 0,
-    tasa_bcv: Number(v.tasa_bcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(d.config)) || 45.80,
-    metodo_pago: v.metodo_pago || "efectivo",
-    cuenta: v.cuenta || "",
-    referencia: v.referencia || "",
-    comprobante_foto: sanitizeSheetsCellStr(v.comprobante_foto || "", 44000),
-    movimiento_id: v.movimiento_id || "",
-    movimientos_ids_json: JSON.stringify(v.movimientos_ids || []),
-    pagos_detalle_json: sanitizeSheetsCellStr(
-      JSON.stringify(
-        (Array.isArray(v.pagos_detalle) ? v.pagos_detalle : []).map((pd) => ({
-          ...pd,
-          comprobante_foto: (pd && pd.comprobante_foto && String(pd.comprobante_foto).startsWith("data:")) ? "" : ((pd && pd.comprobante_foto) || "")
-        }))
-      ),
-      44000
-    ),
-    subtareas_ids_json: JSON.stringify(v.subtareas_ids || []),
-    ordenes_detalle_json: sanitizeSheetsCellStr(JSON.stringify(v.ordenes_detalle || []), 44000),
-    emitido_por: v.emitido_por || "Gerencia",
-    notas: v.notas || ""
-  }));
+  const vouchersBonosMap = {};
+  const vouchers_nomina = (d.vouchers_nomina || []).slice(0, 200).map((v) => {
+    const bMonto = Math.max(0, Number(v.bono_monto) || 0);
+    const bConcept = String(v.bono_concepto || (bMonto > 0 ? "Bono / Incentivo" : "")).trim();
+    if (bMonto > 0 && v.id_voucher) {
+      vouchersBonosMap[String(v.id_voucher)] = { monto: bMonto, concepto: bConcept };
+    }
+    const cleanPagos = (Array.isArray(v.pagos_detalle) ? v.pagos_detalle : []).map((pd, pIdx) => ({
+      ...pd,
+      comprobante_foto: (pd && pd.comprobante_foto && String(pd.comprobante_foto).startsWith("data:")) ? "" : ((pd && pd.comprobante_foto) || ""),
+      ...(pIdx === 0 && bMonto > 0 ? { _voucher_bono: { monto: bMonto, concepto: bConcept } } : {})
+    }));
+    return {
+      id_voucher: v.id_voucher || "",
+      usuario_id: v.usuario_id || "",
+      nombre_usuario: v.nombre_usuario || "",
+      tipo_perfil: v.tipo_perfil || "tecnico",
+      fecha_liquidacion: v.fecha_liquidacion || "",
+      periodo_label: v.periodo_label || "",
+      sueldo_base: Number(v.sueldo_base) || 0,
+      total_comisiones: Number(v.total_comisiones) || 0,
+      total_adelantos: Number(v.total_adelantos) || 0,
+      monto_pagado: Number(v.monto_pagado) || 0,
+      tasa_bcv: Number(v.tasa_bcv) || Number(((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(d.config)) || 45.80,
+      metodo_pago: v.metodo_pago || "efectivo",
+      cuenta: v.cuenta || "",
+      referencia: v.referencia || "",
+      comprobante_foto: sanitizeSheetsCellStr(v.comprobante_foto || "", 44000),
+      movimiento_id: v.movimiento_id || "",
+      movimientos_ids_json: JSON.stringify(v.movimientos_ids || []),
+      pagos_detalle_json: sanitizeSheetsCellStr(JSON.stringify(cleanPagos), 44000),
+      subtareas_ids_json: JSON.stringify(v.subtareas_ids || []),
+      ordenes_detalle_json: sanitizeSheetsCellStr(JSON.stringify(v.ordenes_detalle || []), 44000),
+      emitido_por: v.emitido_por || "Gerencia",
+      notas: v.notas || ""
+    };
+  });
 
   const invUpdatedAtMap = {};
   (d.inventario_repuestos || []).forEach((r) => {
@@ -3848,7 +3928,8 @@ function prepareSheetsPayload(sourceDb) {
     { clave: "lista_compras", valor_json: sanitizeSheetsCellStr(JSON.stringify((d.lista_compras || []).slice(-200)), 44000), ultima_actualizacion: nowStr },
     { clave: "cuentas_por_cobrar_manuales", valor_json: sanitizeSheetsCellStr(JSON.stringify(safeCxcManual), 44000), ultima_actualizacion: nowStr },
     { clave: "asistencia_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(asistenciaExtras || {}), 44000), ultima_actualizacion: nowStr },
-    { clave: "catalogo_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(catalogoExtras || {}), 44000), ultima_actualizacion: nowStr }
+    { clave: "catalogo_extras", valor_json: sanitizeSheetsCellStr(JSON.stringify(catalogoExtras || {}), 44000), ultima_actualizacion: nowStr },
+    { clave: "vouchers_bonos", valor_json: sanitizeSheetsCellStr(JSON.stringify(vouchersBonosMap || {}), 44000), ultima_actualizacion: nowStr }
   ];
 
   const papelera_respaldo = (d.papelera_respaldo || []).slice(0, 200).map((p) => ({
@@ -4355,12 +4436,25 @@ function hydrateDatabaseFromSheets(cloudData) {
         }))
     : [];
 
+  const cloudVouchersBonosMap = (cfgTab && cfgTab.vouchers_bonos && typeof cfgTab.vouchers_bonos === "object") ? cfgTab.vouchers_bonos : {};
   const dedicatedVouchers = Array.isArray(cloudData.vouchers_nomina)
     ? cloudData.vouchers_nomina
         .filter((v) => v && String(v.id_voucher || "").trim() !== "")
         .map((v) => {
           const parsedSubsIds = safeJsonParse(v.subtareas_ids_json, []);
           const parsedOrdDet = safeJsonParse(v.ordenes_detalle_json, []);
+          const parsedPagosDet = safeJsonParse(v.pagos_detalle_json, []);
+          const embeddedBono = Array.isArray(parsedPagosDet) && parsedPagosDet[0] && parsedPagosDet[0]._voucher_bono
+            ? parsedPagosDet[0]._voucher_bono
+            : null;
+          const mapBono = cloudVouchersBonosMap[String(v.id_voucher || "")] || null;
+          const resolvedBonoMonto = Math.max(
+            0,
+            Number(v.bono_monto) || Number(embeddedBono && embeddedBono.monto) || Number(mapBono && mapBono.monto) || 0
+          );
+          const resolvedBonoConcepto = String(
+            v.bono_concepto || (embeddedBono && embeddedBono.concepto) || (mapBono && mapBono.concepto) || (resolvedBonoMonto > 0 ? "Bono / Incentivo" : "")
+          ).trim();
           const derivedTasksCount = Array.isArray(parsedOrdDet)
             ? parsedOrdDet.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)
             : 0;
@@ -4377,6 +4471,8 @@ function hydrateDatabaseFromSheets(cloudData) {
             periodo_label: String(v.periodo_label || ""),
             sueldo_base: Number(v.sueldo_base) || 0,
             total_comisiones: Number(v.total_comisiones) || 0,
+            bono_monto: resolvedBonoMonto,
+            bono_concepto: resolvedBonoConcepto,
             total_adelantos: Number(v.total_adelantos) || 0,
             monto_pagado: Number(v.monto_pagado) || 0,
             tasa_bcv: Number(v.tasa_bcv) || 45.80,
@@ -4386,7 +4482,7 @@ function hydrateDatabaseFromSheets(cloudData) {
             comprobante_foto: String(v.comprobante_foto || ""),
             movimiento_id: String(v.movimiento_id || ""),
             movimientos_ids: safeJsonParse(v.movimientos_ids_json, []),
-            pagos_detalle: safeJsonParse(v.pagos_detalle_json, []),
+            pagos_detalle: parsedPagosDet,
             total_tareas: resolvedTotalTareas,
             subtareas_ids: parsedSubsIds,
             ordenes_detalle: parsedOrdDet,
@@ -4442,11 +4538,30 @@ function hydrateDatabaseFromSheets(cloudData) {
     mergedConfig.tasaBinance = db.config.tasaBinance;
     mergedConfig.tasaFechaActualizacion = db.config.tasaFechaActualizacion;
   }
-  // Conservar tasaManual fijada en nube o localmente (nunca borrada por actualización de referencias en vivo)
-  if (Number(cloudConfigSource && cloudConfigSource.tasaManual) > 0) {
-    mergedConfig.tasaManual = Number(cloudConfigSource.tasaManual);
-  } else if (Number(db && db.config && db.config.tasaManual) > 0) {
-    mergedConfig.tasaManual = Number(db.config.tasaManual);
+  // BLINDAJE v56.5: Conservar la Tasa Manual (Tasa de la Casa) más reciente y jamás borrarla con un 0 heredado o caché viejo
+  const cloudRateVal = Math.max(0, Number(cloudConfigSource && cloudConfigSource.tasaManual) || 0);
+  const cloudRateTs = Math.max(0, Number(cloudConfigSource && cloudConfigSource.tasaManual_updated_at) || 0);
+  const localIsSeed = Boolean(db && db._isFactorySeed);
+  const localRateVal = localIsSeed ? 0 : Math.max(0, Number(db && db.config && db.config.tasaManual) || 0);
+  const localRateTs = localIsSeed ? 0 : Math.max(0, Number(db && db.config && db.config.tasaManual_updated_at) || 0);
+  if (localManualRateMutatedTs > 0 && !localIsSeed && localRateTs >= cloudRateTs) {
+    mergedConfig.tasaManual = localRateVal;
+    mergedConfig.tasaManual_updated_at = Math.max(localRateTs, localManualRateMutatedTs);
+  } else if (cloudRateVal > 0) {
+    mergedConfig.tasaManual = cloudRateVal;
+    mergedConfig.tasaManual_updated_at = cloudRateTs || localRateTs;
+    saveManualRateVault(cloudRateVal, mergedConfig.tasaManual_updated_at);
+  } else if (cloudRateTs > 0 && cloudRateTs >= localRateTs) {
+    // Gerencia liberó explícitamente la tasa manual en el servidor
+    mergedConfig.tasaManual = 0;
+    mergedConfig.tasaManual_updated_at = cloudRateTs;
+    saveManualRateVault(0, cloudRateTs);
+  } else if (localRateVal > 0) {
+    mergedConfig.tasaManual = localRateVal;
+    mergedConfig.tasaManual_updated_at = localRateTs;
+  } else {
+    mergedConfig.tasaManual = 0;
+    mergedConfig.tasaManual_updated_at = cloudRateTs;
   }
   // Conservar el perfil de calidad multimedia más reciente entre local y nube (v56.4)
   const localMediaTs = Number(db && db.config && db.config.calidad_multimedia_updated_at) || 0;
@@ -4496,6 +4611,7 @@ function hydrateDatabaseFromSheets(cloudData) {
 
   return normalizeDatabaseSchema({
     ...base,
+    _isFactorySeed: false,
     config: mergedConfig,
     config_taller: mergedConfigTaller,
     text_customizations: cloudTextSource || (db && db.text_customizations) || {},
@@ -7649,14 +7765,129 @@ function mergeInventorySpareRecordSmart(serverSpare, localSpare, canEditInventor
   };
 }
 
+function mergeConfigSmart(srvCfg, locCfg, localCanOverride, mergedReads) {
+  const sc = srvCfg && typeof srvCfg === "object" ? srvCfg : {};
+  const lc = locCfg && typeof locCfg === "object" ? locCfg : {};
+  const baseMerged = localCanOverride
+    ? { ...sc, ...lc, bitacora_lecturas: mergedReads }
+    : { ...lc, ...sc, bitacora_lecturas: mergedReads };
+
+  // BLINDAJE TASA DE LA CASA (v56.5): Solo un cambio explícito reciente de Gerencia puede cambiar o liberar tasaManual;
+  // ningún equipo con caché viejo o valor 0 puede resetear la tasa activa del taller.
+  const srvRate = Math.max(0, Number(sc.tasaManual) || 0);
+  const locRate = Math.max(0, Number(lc.tasaManual) || 0);
+  const srvRateTs = Math.max(0, Number(sc.tasaManual_updated_at) || 0);
+  const locRateTs = Math.max(0, Number(lc.tasaManual_updated_at) || 0);
+  if (localCanOverride && localManualRateMutatedTs > 0 && locRateTs >= srvRateTs) {
+    baseMerged.tasaManual = locRate;
+    baseMerged.tasaManual_updated_at = Math.max(locRateTs, localManualRateMutatedTs);
+  } else if (srvRate > 0 && locRate === 0) {
+    baseMerged.tasaManual = srvRate;
+    baseMerged.tasaManual_updated_at = srvRateTs;
+  } else if (srvRateTs > locRateTs) {
+    baseMerged.tasaManual = srvRate;
+    baseMerged.tasaManual_updated_at = srvRateTs;
+  } else if (localCanOverride && locRateTs > srvRateTs && locRate > 0) {
+    baseMerged.tasaManual = locRate;
+    baseMerged.tasaManual_updated_at = locRateTs;
+  } else if (srvRate > 0) {
+    baseMerged.tasaManual = srvRate;
+    baseMerged.tasaManual_updated_at = Math.max(srvRateTs, locRateTs);
+  } else {
+    baseMerged.tasaManual = locRate;
+    baseMerged.tasaManual_updated_at = Math.max(srvRateTs, locRateTs);
+  }
+
+  // Perfil de calidad multimedia: gana el timestamp más reciente (en empate gana servidor)
+  const srvMediaTs = Math.max(0, Number(sc.calidad_multimedia_updated_at) || 0);
+  const locMediaTs = Math.max(0, Number(lc.calidad_multimedia_updated_at) || 0);
+  if (localCanOverride && locMediaTs > srvMediaTs && lc.calidad_multimedia) {
+    baseMerged.calidad_multimedia = lc.calidad_multimedia;
+    baseMerged.calidad_multimedia_updated_at = locMediaTs;
+  } else if (sc.calidad_multimedia) {
+    baseMerged.calidad_multimedia = sc.calidad_multimedia;
+    baseMerged.calidad_multimedia_updated_at = Math.max(srvMediaTs, locMediaTs);
+  }
+
+  // Correlativos siempre monotónicos crecientes
+  baseMerged.correlativoTroquelActual = Math.max(Number(sc.correlativoTroquelActual) || 0, Number(lc.correlativoTroquelActual) || 0) || 5021;
+  baseMerged.correlativoOrdenActual = Math.max(Number(sc.correlativoOrdenActual) || 0, Number(lc.correlativoOrdenActual) || 0) || 1007;
+
+  // Cuentas bancarias: jamás perder cuentas reales por un objeto local incompleto
+  if ((!Array.isArray(baseMerged.bancos_cuentas) || baseMerged.bancos_cuentas.length === 0) && Array.isArray(sc.bancos_cuentas) && sc.bancos_cuentas.length > 0) {
+    baseMerged.bancos_cuentas = sc.bancos_cuentas;
+  }
+  return baseMerged;
+}
+
+function mergeUserRecordSmart(srvU, locU) {
+  if (!srvU) return locU;
+  if (!locU) return srvU;
+  const uid = String(srvU.id_usuario || locU.id_usuario || "").trim();
+  const isExplicitlyMutated = localMutatedUserIds.has("*") || (uid && localMutatedUserIds.has(uid));
+  if (!isExplicitlyMutated) {
+    // Usuario NO editado en este dispositivo -> servidor SIEMPRE gana (0 sobrescrituras accidentales!)
+    return srvU;
+  }
+  return {
+    ...srvU,
+    ...locU,
+    huella_registrada: Boolean((srvU && srvU.huella_registrada) || (locU && locU.huella_registrada)),
+    has_pin: Boolean((srvU && srvU.has_pin) || (locU && locU.has_pin))
+  };
+}
+
+function mergeUsersExplicitlyMutated(serverUsers, localUsers, baseUsersDigests, delCheckFn) {
+  const sArr = Array.isArray(serverUsers) ? serverUsers : [];
+  const lArr = Array.isArray(localUsers) ? localUsers : [];
+  if (localMutatedUserIds.has("*")) {
+    return mergeCollection3Way(
+      sArr,
+      lArr,
+      baseUsersDigests,
+      (x) => x && x.id_usuario,
+      mergeUserRecordSmart,
+      true,
+      delCheckFn
+    );
+  }
+  const out = sArr.map((u) => (u ? { ...u } : u)).filter(Boolean);
+  const lMap = new Map();
+  lArr.forEach((u) => {
+    if (u && u.id_usuario) lMap.set(String(u.id_usuario), u);
+  });
+  localMutatedUserIds.forEach((mutId) => {
+    if (!mutId || mutId === "*") return;
+    const locU = lMap.get(mutId);
+    const srvIdx = out.findIndex((u) => u && String(u.id_usuario) === mutId);
+    if (locU && srvIdx >= 0) {
+      out[srvIdx] = mergeUserRecordSmart(out[srvIdx], locU);
+    } else if (locU && srvIdx < 0) {
+      out.push(locU);
+    } else if (!locU && srvIdx >= 0) {
+      if (delCheckFn && delCheckFn(mutId, out[srvIdx])) {
+        out.splice(srvIdx, 1);
+      }
+    }
+  });
+  return out;
+}
+
 function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = null) {
   const s = normalizeDatabaseSchema(serverDb || getInitialDatabase());
   const l = normalizeDatabaseSchema(localDb || db);
-  // BLINDAJE v43/v46: Solo Gerencia/Admin (no técnicos, ni recepción, ni perfiles restringidos) pueden
-  // pisar catálogos (Lista A / Lista B), configuración global, usuarios, finanzas o datos comerciales de órdenes.
+  const baseDigests = lastSyncedRecordDigests || {};
+  // BLINDAJE v56.5: Si la base local es una semilla de fábrica aún no sincronizada con la nube,
+  // JAMÁS puede pisar usuarios, catálogos ni configuración real del servidor.
+  const localIsFactorySeed = Boolean(
+    (localDb && localDb._isFactorySeed) ||
+    (!hasSyncedFromCloudOnce && Object.keys(baseDigests).length === 0 && !Number(lastKnownCloudRevision || 0))
+  );
+  // BLINDAJE v43/v46/v56.5: Solo Gerencia/Admin (no técnicos, ni recepción, ni perfiles restringidos, ni semillas)
+  // pueden pisar catálogos (Lista A / Lista B), configuración global, usuarios, finanzas o datos comerciales.
   const actorUser = overrideActorRole ? { rol: overrideActorRole, nombre: "" } : currentUser;
-  const localCanOverrideCatalogs = isUserCatalogAdmin(actorUser);
-  const canEditCommercial = Boolean(actorUser && (actorUser.rol === "admin" || actorUser.rol === "jefe_taller" || actorUser.rol === "recepcion"));
+  const localCanOverrideCatalogs = isUserCatalogAdmin(actorUser) && !localIsFactorySeed;
+  const canEditCommercial = Boolean(!localIsFactorySeed && actorUser && (actorUser.rol === "admin" || actorUser.rol === "jefe_taller" || actorUser.rol === "recepcion"));
   const canDeleteAdminRecords = localCanOverrideCatalogs;
 
   const keepServerDestajo =
@@ -7672,8 +7903,6 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
     (s.config && s.config.bitacora_lecturas) || {},
     (l.config && l.config.bitacora_lecturas) || {}
   );
-
-  const baseDigests = lastSyncedRecordDigests || {};
 
   const delChecker = (col) => (k, sItem) => isRecordExplicitlyDeleted(col, k, s, l, sItem);
 
@@ -7855,16 +8084,17 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
       )
     : (Array.isArray(s.lista_compras) ? s.lista_compras : []);
 
+  const hasExplicitLocalUsersEdit = localCanOverrideCatalogs && localMutatedUserIds.size > 0;
+
   return normalizeDatabaseSchema({
     ...s,
-    config: localCanOverrideCatalogs
-      ? { ...(s.config || {}), ...(l.config || {}), bitacora_lecturas: mergedReads }
-      : { ...(l.config || {}), ...(s.config || {}), bitacora_lecturas: mergedReads },
+    _isFactorySeed: false,
+    config: mergeConfigSmart(s.config, l.config, localCanOverrideCatalogs, mergedReads),
     config_taller: mergeConfigTallerSmart(s.config_taller, l.config_taller, localCanOverrideCatalogs),
     text_customizations: localCanOverrideCatalogs ? { ...(s.text_customizations || {}), ...(l.text_customizations || {}) } : (s.text_customizations || l.text_customizations),
     finanzas_categorias: localCanOverrideCatalogs ? (l.finanzas_categorias || s.finanzas_categorias) : (s.finanzas_categorias || l.finanzas_categorias),
-    usuarios: localCanOverrideCatalogs
-      ? mergeCollection3Way(s.usuarios, l.usuarios, baseDigests.usuarios, (x) => x && x.id_usuario, null, true, delChecker("usuarios"))
+    usuarios: hasExplicitLocalUsersEdit
+      ? mergeUsersExplicitlyMutated(s.usuarios, l.usuarios, baseDigests.usuarios, delChecker("usuarios"))
       : s.usuarios,
     catalogo_servicios: mergedCatServicios,
     catalogo_destajo: mergedCatDestajo,
@@ -7892,49 +8122,132 @@ function mergeDatabasesNonDestructive(serverDb, localDb, overrideActorRole = nul
   });
 }
 
+function buildCompactLocalCacheDb(sourceDb, aggressive = false) {
+  const cloned = JSON.parse(JSON.stringify(sourceDb || db));
+  const stripInline = (v) => {
+    if (typeof v !== "string") return v;
+    const s = v.trim();
+    if (!s) return "";
+    if (s.startsWith("data:video") || s.startsWith("blob:")) return "";
+    if (s.startsWith("data:image") && (aggressive || s.length > 2048)) return "";
+    return v;
+  };
+  const cleanPhotoArr = (arr) => (Array.isArray(arr) ? arr.map(stripInline).filter(Boolean) : []);
+
+  if (Array.isArray(cloned.ordenes)) {
+    cloned.ordenes.forEach((o) => {
+      if (!o) return;
+      if (Array.isArray(o.galeria_fotos_pieza)) o.galeria_fotos_pieza = cleanPhotoArr(o.galeria_fotos_pieza);
+      if (Array.isArray(o.galeria_fotos_repuestos)) o.galeria_fotos_repuestos = cleanPhotoArr(o.galeria_fotos_repuestos);
+      if (Array.isArray(o.galeria_fotos_entrega)) o.galeria_fotos_entrega = cleanPhotoArr(o.galeria_fotos_entrega);
+      if (Array.isArray(o.garantia_fotos)) o.garantia_fotos = cleanPhotoArr(o.garantia_fotos);
+      if (Array.isArray(o.galeria_comprobantes_pago)) {
+        o.galeria_comprobantes_pago = o.galeria_comprobantes_pago
+          .map((it) => {
+            if (typeof it === "string") return stripInline(it);
+            if (it && typeof it === "object") return { ...it, foto: stripInline(it.foto || "") };
+            return it;
+          })
+          .filter(Boolean);
+      }
+      o.comprobante_pago_foto = stripInline(o.comprobante_pago_foto || "");
+      o.foto_entrega_final = stripInline(o.foto_entrega_final || "");
+      if (o.datos_motor && Array.isArray(o.datos_motor.alertas_fotos_recientes)) {
+        o.datos_motor.alertas_fotos_recientes = o.datos_motor.alertas_fotos_recientes.map((ev) => ({
+          ...ev,
+          urls: cleanPhotoArr(ev && ev.urls)
+        }));
+      }
+    });
+  }
+  if (Array.isArray(cloned.subtareas)) {
+    cloned.subtareas.forEach((s) => {
+      if (!s) return;
+      s.foto_terminado_url = stripInline(s.foto_terminado_url || "");
+      s.foto_evidencia_terminado = stripInline(s.foto_evidencia_terminado || "");
+      s.avance_parcial_foto = stripInline(s.avance_parcial_foto || "");
+      s.foto_recibo_liquidacion = stripInline(s.foto_recibo_liquidacion || "");
+    });
+  }
+  if (Array.isArray(cloned.bitacora)) {
+    cloned.bitacora.forEach((b) => {
+      if (!b) return;
+      b.foto_adjunta_url = stripInline(b.foto_adjunta_url || "");
+    });
+    if (aggressive && cloned.bitacora.length > 120) {
+      cloned.bitacora = cloned.bitacora.slice(-120);
+    }
+  }
+  if (Array.isArray(cloned.finanzas_movimientos)) {
+    cloned.finanzas_movimientos.forEach((m) => {
+      if (!m) return;
+      m.comprobante_foto = stripInline(m.comprobante_foto || "");
+      m.comprobante_foto_2 = stripInline(m.comprobante_foto_2 || "");
+      if (Array.isArray(m.comprobantes_fotos)) m.comprobantes_fotos = cleanPhotoArr(m.comprobantes_fotos);
+    });
+  }
+  if (Array.isArray(cloned.vouchers_nomina)) {
+    cloned.vouchers_nomina.forEach((v) => {
+      if (!v) return;
+      v.comprobante_foto = stripInline(v.comprobante_foto || "");
+      if (Array.isArray(v.pagos_detalle)) {
+        v.pagos_detalle = v.pagos_detalle.map((pd) => (pd ? { ...pd, comprobante_foto: stripInline(pd.comprobante_foto || "") } : pd));
+      }
+    });
+  }
+  if (Array.isArray(cloned.inventario_repuestos)) {
+    cloned.inventario_repuestos.forEach((r) => {
+      if (!r) return;
+      r.foto = stripInline(r.foto || "");
+      r.foto_url = stripInline(r.foto_url || "");
+    });
+  }
+  ["cuentas_por_pagar", "cuentas_por_cobrar_manuales"].forEach((k) => {
+    if (Array.isArray(cloned[k])) {
+      cloned[k].forEach((c) => {
+        if (c && Array.isArray(c.historial_abonos)) {
+          c.historial_abonos = c.historial_abonos.map((ab) => (ab ? { ...ab, comprobante_foto: stripInline(ab.comprobante_foto || "") } : ab));
+        }
+      });
+    }
+  });
+  if (Array.isArray(cloned.papelera_respaldo)) {
+    const cap = aggressive ? 8 : 20;
+    cloned.papelera_respaldo = cloned.papelera_respaldo.slice(0, cap).map((p) => {
+      if (!p || !p.datos || typeof p.datos !== "object") return p;
+      const cleanDatosStr = JSON.stringify(p.datos).replace(/"data:image\/[^"]{200,}"/g, '""');
+      return { ...p, datos: safeJsonParse(cleanDatosStr, {}) };
+    });
+  }
+  return cloned;
+}
+
 function saveLocalSafetyBackup(reason = "Respaldo automático local") {
-  // v53.7: En perfiles de técnicos (teléfonos móviles con cuota ajustada de localStorage), evitar duplicar 5 copias enteras de la BD
+  // v53.7 / v56.5: Jamás guardar semillas vacías ni multiplicar 3 copias pesadas en localStorage (límite 5 MB)
+  if (db && db._isFactorySeed) return;
   if (currentUser && currentUser.rol === "tecnico" && reason === "Respaldo automático local") return;
   const now = Date.now();
-  if (now - lastLocalBackupSaveTs < 25000 && reason === "Respaldo automático local") return;
+  if (now - lastLocalBackupSaveTs < 45000 && reason === "Respaldo automático local") return;
   lastLocalBackupSaveTs = now;
   try {
-    const existing = safeJsonParse(localStorage.getItem(LOCAL_BACKUPS_KEY), []);
-    const list = Array.isArray(existing) ? existing : [];
-    const lightDb = JSON.parse(JSON.stringify(db));
-    const stripInline = (v) => (typeof v === "string" && v.indexOf("data:image") === 0 ? "" : v);
-    // Aligerar fotos pesadas en respaldos locales rotativos para no agotar cuota del navegador
-    (lightDb.ordenes || []).forEach((o) => {
-      if (!o) return;
-      if (Array.isArray(o.galeria_fotos_pieza)) o.galeria_fotos_pieza = o.galeria_fotos_pieza.map(stripInline).filter(Boolean).slice(0, 1);
-      if (Array.isArray(o.galeria_fotos_repuestos)) o.galeria_fotos_repuestos = [];
-      o.comprobante_pago_foto = stripInline(o.comprobante_pago_foto);
-      o.foto_entrega_final = stripInline(o.foto_entrega_final);
-      if (Array.isArray(o.galeria_fotos_entrega)) o.galeria_fotos_entrega = o.galeria_fotos_entrega.map(stripInline).filter(Boolean);
-    });
-    (lightDb.subtareas || []).forEach((s) => {
-      if (!s) return;
-      s.foto_terminado_url = stripInline(s.foto_terminado_url);
-      s.foto_evidencia_terminado = stripInline(s.foto_evidencia_terminado);
-    });
-    (lightDb.bitacora || []).forEach((b) => {
-      if (!b) return;
-      b.foto_adjunta_url = stripInline(b.foto_adjunta_url);
-    });
-    (lightDb.finanzas_movimientos || []).forEach((m) => {
-      if (!m) return;
-      m.comprobante_foto = stripInline(m.comprobante_foto);
-      m.comprobante_foto_2 = stripInline(m.comprobante_foto_2);
-    });
-    list.unshift({
+    // Guardar únicamente 1 copia ultra-compacta (sin base64 inline) para jamás asfixiar la cuota del caché principal STORAGE_KEY
+    const lightDb = buildCompactLocalCacheDb(db, true);
+    const snapshotEntry = [{
       id: "LOC-" + now,
       fecha: new Date().toLocaleString("es-VE"),
       reason,
       counts: `Usr:${(db.usuarios || []).length} · Cat:${(db.catalogo_servicios || []).length} · Cli:${(db.clientes || []).length} · Ord:${(db.ordenes || []).length} · CxP:${(db.cuentas_por_pagar || []).length}`,
       snapshot: lightDb
-    });
-    localStorage.setItem(LOCAL_BACKUPS_KEY, JSON.stringify(list.slice(0, 3)));
-  } catch (e) {}
+    }];
+    const serialized = JSON.stringify(snapshotEntry);
+    if (serialized.length <= 1200000) {
+      localStorage.setItem(LOCAL_BACKUPS_KEY, serialized);
+    } else {
+      localStorage.removeItem(LOCAL_BACKUPS_KEY);
+    }
+  } catch (e) {
+    try { localStorage.removeItem(LOCAL_BACKUPS_KEY); } catch (e2) {}
+  }
 }
 
 async function _executeSingleCloudPush(silent = true, opts = {}) {
@@ -8004,6 +8317,12 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
     do {
       cloudPushPending = false;
       const pushSnapshotTs = lastLocalMutationTs;
+      const mutatedUserIdsSnapshot = new Set(localMutatedUserIds);
+      const rateMutatedSnapshotTs = localManualRateMutatedTs;
+      const allowUsersPush = Boolean(
+        !(db && db._isFactorySeed) &&
+        (mutatedUserIdsSnapshot.size > 0 || opts.force || opts.isBackupRestore)
+      );
       const fullPayload = prepareSheetsPayload(db);
       const currentHashes = computeAllTabHashes(fullPayload);
       const isTechActor = Boolean(currentUser && currentUser.rol === "tecnico");
@@ -8011,6 +8330,7 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
       const isNonMgmtActor = Boolean(currentUser && !["admin", "jefe_taller", "gerencia"].includes(String(currentUser.rol || "").toLowerCase()));
       const nonMgmtBlockedTabs = new Set(["usuarios", "vouchers_nomina"]);
       const isTabAllowedForCurrentRole = (k) => {
+        if (k === "usuarios" && !allowUsersPush) return false;
         if (isTechActor && techBlockedTabs.has(k)) return false;
         if (isNonMgmtActor && nonMgmtBlockedTabs.has(k)) return false;
         return true;
@@ -8218,7 +8538,13 @@ async function _executeSingleCloudPush(silent = true, opts = {}) {
         if (isPartial) {
           changedTabs.forEach((k) => { lastSyncedTabHashes[k] = currentHashes[k]; });
         } else {
-          lastSyncedTabHashes = { ...currentHashes };
+          Object.keys(payloadToSend).forEach((k) => { lastSyncedTabHashes[k] = currentHashes[k]; });
+        }
+        if (payloadToSend.usuarios && mutatedUserIdsSnapshot.size > 0) {
+          clearLocalUsersMutated(mutatedUserIdsSnapshot);
+        }
+        if ((payloadToSend.config_sistema || payloadToSend.bitacora) && rateMutatedSnapshotTs > 0) {
+          clearLocalManualRateMutated(rateMutatedSnapshotTs);
         }
         // Limpiar cualquier _pendingNewPin temporal una vez que el servidor ya lo hasheó con PBKDF2 en D1
         let clearedPendingPin = false;
@@ -8323,8 +8649,8 @@ async function flushCloudPush(silent = false, opts = {}) {
 function sendKeepaliveCloudPushOnExit() {
   const authTok = getStoredAuthToken();
   if (!GAS_API_URL || !authTok || (!hasUnsyncedLocalChanges && !cloudPushPending && !cloudPushDebounceTimer)) return;
-  // BLINDAJE v46: Jamás enviar un snapshot completo ciego en keepalive si el equipo no ha sincronizado primero.
-  if (!hasSyncedFromCloudOnce || !lastKnownCloudRevision) return;
+  // BLINDAJE v46 / v56.5: Jamás enviar un snapshot completo ciego en keepalive si el equipo no ha sincronizado primero o sigue en semilla.
+  if (!hasSyncedFromCloudOnce || !lastKnownCloudRevision || (db && db._isFactorySeed)) return;
   try {
     const fullPayload = prepareSheetsPayload(db);
     const currentHashes = computeAllTabHashes(fullPayload);
@@ -8332,12 +8658,14 @@ function sendKeepaliveCloudPushOnExit() {
     const techBlockedTabs = new Set(["usuarios", "finanzas", "vouchers_nomina", "cuentas_por_pagar", "catalogo", "catalogo_destajo"]);
     const isNonMgmtActor = Boolean(currentUser && !["admin", "jefe_taller", "gerencia"].includes(String(currentUser.rol || "").toLowerCase()));
     const nonMgmtBlockedTabs = new Set(["usuarios", "vouchers_nomina"]);
+    const allowUsersKeepalive = localMutatedUserIds.size > 0;
     const canDelta = cloudTurboSyncSupported && Object.keys(lastSyncedTabHashes).length >= 10;
     let payloadToSend = {};
     let changedTabs = [];
     if (canDelta) {
       const deltaPayload = {};
       Object.keys(fullPayload).forEach((k) => {
+        if (k === "usuarios" && !allowUsersKeepalive) return;
         if (isTechActor && techBlockedTabs.has(k)) return;
         if (isNonMgmtActor && nonMgmtBlockedTabs.has(k)) return;
         if (currentHashes[k] !== lastSyncedTabHashes[k]) {
@@ -8349,6 +8677,7 @@ function sendKeepaliveCloudPushOnExit() {
       payloadToSend = deltaPayload;
     } else {
       Object.keys(fullPayload).forEach((k) => {
+        if (k === "usuarios" && !allowUsersKeepalive) return;
         if (isTechActor && techBlockedTabs.has(k)) return;
         if (isNonMgmtActor && nonMgmtBlockedTabs.has(k)) return;
         payloadToSend[k] = fullPayload[k];
@@ -8606,6 +8935,8 @@ async function syncFromGoogleSheets(silent = false, opts = {}) {
           isUserCatalogAdmin(currentUser);
 
         db = hydrateDatabaseFromSheets(json.data);
+        clearLocalUsersMutated();
+        clearLocalManualRateMutated();
         if (wasAlreadySynced && prevBitacoraIds && prevOrderStages) {
           notifyRemoteCloudChanges(prevBitacoraIds, prevOrderStages, db);
         }
@@ -9122,11 +9453,13 @@ async function restoreLocalSafetyBackup(localId) {
   if (!conf.isConfirmed) return;
 
   db = normalizeDatabaseSchema(found.snapshot);
+  db._isFactorySeed = false;
+  markLocalUsersMutated("*");
   saveLocalOnly();
   markLocalChangesDirty();
   closeModal();
   renderApp();
-  await flushCloudPush(false, { force: true, forceBackup: true, reason: "Restauración desde copia local" });
+  await flushCloudPush(false, { force: true, forceBackup: true, isBackupRestore: true, reason: "Restauración desde copia local" });
 }
 
 function exportFullBackupJson() {
@@ -9183,11 +9516,13 @@ function triggerImportBackupJson() {
         });
         if (!conf.isConfirmed) return;
         db = normalizeDatabaseSchema(importedDb);
+        db._isFactorySeed = false;
+        markLocalUsersMutated("*");
         saveLocalOnly();
         markLocalChangesDirty();
         closeModal();
         renderApp();
-        await flushCloudPush(false, { force: true, forceBackup: true, reason: "Importación manual JSON" });
+        await flushCloudPush(false, { force: true, forceBackup: true, isBackupRestore: true, reason: "Importación manual JSON" });
       } catch (err) {
         Swal.fire({ title: "Archivo inválido", text: String(err.message || err), icon: "error" });
       }
@@ -9335,7 +9670,9 @@ async function restoreFromRecycleBin(delId) {
       db.catalogo_destajo = upsertByKey(db.catalogo_destajo, d, (x) => x.id_destajo);
       break;
     case "usuario":
+      if (d && d.id_usuario) clearExplicitDeletionTombstone("usuarios", d.id_usuario);
       db.usuarios = upsertByKey(db.usuarios, d, (x) => x.id_usuario);
+      markLocalUsersMutated((d && d.id_usuario) || "*");
       break;
     case "cuenta_por_pagar":
       if (d.cxp) {
@@ -9681,8 +10018,20 @@ function loadDatabase() {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.ordenes)) {
         const hadPlainPins = Array.isArray(parsed.usuarios) && parsed.usuarios.some((u) => u && String(u.pin || "").trim() !== "");
+        const hasRealSyncedEvidence = Boolean(
+          (parsed.ordenes && parsed.ordenes.length > 0) ||
+          (parsed.clientes && parsed.clientes.length > 0) ||
+          (parsed.finanzas_movimientos && parsed.finanzas_movimientos.length > 0) ||
+          Number(safeLocalStorageGet(CLOUD_REV_KEY) || "0") > 0
+        );
+        const inferredFactorySeed = parsed._isFactorySeed !== undefined ? Boolean(parsed._isFactorySeed) : !hasRealSyncedEvidence;
         const normalized = normalizeDatabaseSchema(parsed);
-        if (hadPlainPins) {
+        normalized._isFactorySeed = inferredFactorySeed;
+        if (inferredFactorySeed) {
+          clearLocalUsersMutated();
+          clearLocalManualRateMutated();
+        }
+        if (hadPlainPins && !inferredFactorySeed) {
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized)); } catch (e0) {}
         }
         return normalized;
@@ -9692,35 +10041,56 @@ function loadDatabase() {
     console.warn("Error leyendo almacenamiento local, cargando base inicial:", e);
   }
   const initial = normalizeDatabaseSchema(getInitialDatabase());
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
-  } catch (e) {}
+  initial._isFactorySeed = true;
+  clearLocalUsersMutated();
+  clearLocalManualRateMutated();
+  // BLINDAJE v56.5: JAMÁS persistir la semilla vacía sobre STORAGE_KEY (evita sobrescribir datos reales ni dejar el equipo atrapado en 0)
+  const rateVault = loadManualRateVault();
+  if (rateVault && rateVault.tasaManual > 0) {
+    initial.config.tasaManual = rateVault.tasaManual;
+    initial.config.tasaManual_updated_at = rateVault.updated_at;
+  }
   return initial;
 }
 
 function saveLocalOnly() {
+  // BLINDAJE v56.5: Jamás guardar una semilla vacía encima de un caché local con datos reales del taller
+  if (db && db._isFactorySeed) {
+    try {
+      const existingRaw = localStorage.getItem(STORAGE_KEY);
+      if (existingRaw && existingRaw.length > 15000) return;
+    } catch (e0) {}
+    return;
+  }
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    localStorage.removeItem("RECTIFICADORA_RENACER_DB_V6");
+    localStorage.removeItem("RECTIFICADORA_RENACER_DB_V7");
+  } catch (eOld) {}
+
+  try {
+    const rawFull = JSON.stringify(db);
+    // Si la BD supera 1.6 MB por miniaturas base64 heredadas, compactar automáticamente (100% enlaces R2 intactos)
+    if (rawFull.length <= 1600000) {
+      localStorage.setItem(STORAGE_KEY, rawFull);
+    } else {
+      const compactDb = buildCompactLocalCacheDb(db, false);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compactDb));
+    }
     saveCatalogsSafetyVault(db);
   } catch (e) {
-    console.warn("Cuota ajustada en localStorage al guardar BD, liberando respaldos rotativos antiguos...", e);
+    console.warn("Cuota ajustada en localStorage al guardar BD, compactando caché y liberando copias antiguas...", e);
+    try { localStorage.removeItem(LOCAL_BACKUPS_KEY); } catch (eRm) {}
     try {
-      localStorage.removeItem(LOCAL_BACKUPS_KEY);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      const compactDb = buildCompactLocalCacheDb(db, false);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compactDb));
       return;
     } catch (e1) {}
     try {
-      const cloned = JSON.parse(JSON.stringify(db));
-      if (Array.isArray(cloned.bitacora)) {
-        cloned.bitacora.forEach((b, idx) => {
-          if (idx < cloned.bitacora.length - 8 && b.foto_adjunta_url && b.foto_adjunta_url.startsWith("data:image")) {
-            b.foto_adjunta_url = "";
-          }
-        });
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cloned));
+      const ultraCompactDb = buildCompactLocalCacheDb(db, true);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(ultraCompactDb));
+      return;
     } catch (err2) {
-      console.warn("No se pudo guardar ni con optimización de fotos:", err2);
+      console.warn("No se pudo guardar en localStorage ni tras compactación extrema:", err2);
     }
   }
 }
@@ -11074,6 +11444,7 @@ async function saveInteractiveProfile(userId) {
   const isMgmt = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "gerencia");
   if (salaryInp && isMgmt) {
     u.salario_fijo_semanal = Number(salaryInp.value) || 0;
+    markLocalUsersMutated(u.id_usuario);
     saveDatabase();
   } else {
     saveLocalOnly();
@@ -11151,8 +11522,12 @@ async function enrollBiometrics(userId) {
       localStorage.setItem("RENACER_REMEMBERED_USER", u.nombre);
       u.huella_registrada = true;
       const isMgmt = currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller" || currentUser.rol === "gerencia");
-      if (isMgmt) saveDatabase(`Biometría WebAuthn vinculada: ${u.nombre}`);
-      else saveLocalOnly();
+      if (isMgmt) {
+        markLocalUsersMutated(u.id_usuario);
+        saveDatabase(`Biometría WebAuthn vinculada: ${u.nombre}`);
+      } else {
+        saveLocalOnly();
+      }
       Swal.fire({
         title: "Huella / Face ID Vinculada",
         text: `El sensor biométrico real de este dispositivo quedó vinculado de forma cifrada al perfil de ${u.nombre}. Ahora podrás iniciar sesión con tu huella o rostro sin guardar ningún PIN en el teléfono.`,
@@ -12298,6 +12673,23 @@ function renderApp() {
 function renderScreen() {
   const screen = document.getElementById("screen");
   if (!screen) return;
+
+  // BLINDAJE v56.5: Si es el primer arranque sin caché local (semilla virgen) esperando la nube,
+  // mostrar estado de carga limpio en lugar de un panel en cero engañoso.
+  if (db && db._isFactorySeed && !hasSyncedFromCloudOnce && GAS_API_URL) {
+    screen.innerHTML = `
+      <div style="max-width:520px; margin:56px auto; padding:28px 24px; border-radius:16px; background:var(--bg-card); border:1.5px solid var(--border-subtle); text-align:center; box-shadow:var(--shadow-card);">
+        <div style="width:52px; height:52px; margin:0 auto 14px; border-radius:14px; background:rgba(245,223,0,0.14); border:1.5px solid rgba(245,223,0,0.45); display:flex; align-items:center; justify-content:center; color:var(--renacer-gold); font-size:22px;">
+          <i class="fas fa-cloud-arrow-down fa-spin"></i>
+        </div>
+        <h3 style="margin:0 0 6px; font-size:17px; font-weight:900; color:var(--text-main);">Cargando datos del taller desde Nube Cloudflare</h3>
+        <p style="margin:0; font-size:13px; color:var(--text-muted); line-height:1.5;">
+          Sincronizando órdenes activas, clientes, tasas y finanzas en vivo. Esto toma solo un instante...
+        </p>
+      </div>
+    `;
+    return;
+  }
 
   switch (currentTab) {
     case "dashboard":
@@ -17786,12 +18178,16 @@ function saveExchangeRates() {
   }
 
   if (!db.config) db.config = {};
+  const rateNowTs = Date.now();
   db.config.tasaManual = manual > 0 ? Number(manual.toFixed(4)) : 0;
+  db.config.tasaManual_updated_at = rateNowTs;
   db.config.tasaBcv = bcv;
   db.config.tasaBcvMoneda = "EUR";
   if (bcvUsd > 0) db.config.tasaBcvUsd = Number(bcvUsd.toFixed(4));
   db.config.tasaBinance = binance;
 
+  markLocalManualRateMutated(rateNowTs);
+  saveManualRateVault(db.config.tasaManual, rateNowTs);
   saveDatabase(manual > 0 ? `Tasa Manual fijada en Bs. ${manual.toFixed(2)}` : "Tasas referenciales ajustadas");
   closeModal();
   renderApp();
@@ -17859,6 +18255,7 @@ function savePartnerSalary(userId) {
   p.en_nomina_gerencia = true;
   p.nomina_activa = activePay;
 
+  markLocalUsersMutated(p.id_usuario);
   saveDatabase(`Ajuste de sueldo gerencia: ${p.nombre}`);
   closeModal();
   renderApp();
@@ -17871,6 +18268,7 @@ function togglePartnerPayrollStatus(userId) {
   const next = !isPartnerPayrollActive(p);
   p.en_nomina_gerencia = true;
   p.nomina_activa = next;
+  markLocalUsersMutated(p.id_usuario);
   saveDatabase(`Cambio estado nómina gerencia: ${p.nombre}`);
   renderApp();
   showToast(`${p.nombre}: ${next ? "Activado en pagos y nómina de Gerencia" : "Pausado / Inerte en nómina (mantiene acceso de Gerencia)"}.`);
@@ -18029,13 +18427,17 @@ function savePartnerAdvance() {
 function updatePartnerLiquidatePreview(totalExtras, totalAdelantos, tasaBcv) {
   const salInput = document.getElementById("liq-partner-base-salary");
   const sal = Math.max(0, Number(((_o0) => (_o0 != null ? _o0.value : undefined))(salInput)) || 0);
-  const neto = Math.max(0, sal + Number(totalExtras || 0) - Number(totalAdelantos || 0));
+  const bonusInput = document.getElementById("liq-bonus-amount-usd");
+  const bonus = Math.max(0, Number(((_o0) => (_o0 != null ? _o0.value : undefined))(bonusInput)) || 0);
+  tempLiquidationBonusState.bonoMonto = bonus;
+  const neto = Math.max(0, Number((sal + Number(totalExtras || 0) + bonus - Number(totalAdelantos || 0)).toFixed(2)));
   const netoEl = document.getElementById("liq-partner-neto-usd");
   const bsEl = document.getElementById("liq-partner-neto-bs");
   const btnLbl = document.getElementById("liq-partner-confirm-amt");
   if (netoEl) netoEl.textContent = `$${neto.toFixed(2)}`;
   if (bsEl) bsEl.textContent = `≈ ${(neto * Number(tasaBcv || 45.8)).toFixed(2)} Bs.`;
   if (btnLbl) btnLbl.textContent = `$${neto.toFixed(2)}`;
+  updateLiquidationBonusBoxVisual(bonus, tasaBcv);
   updateMultiPaymentTarget(neto);
 }
 
@@ -18060,6 +18462,14 @@ function openLiquidatePartnerWeeklyModal(userId) {
   const totalAdelantos = advInfoPartner.total;
   const netoSemanal = Math.max(0, Number((salarioFijo + totalExtras - totalAdelantos).toFixed(2)));
   const tasaBcv = getActiveWorkshopRate();
+
+  resetLiquidationBonusState({
+    context: "partner",
+    baseNetBeforeBonus: netoSemanal,
+    tasaBcv,
+    totalExtras,
+    totalAdelantos
+  });
 
   initMultiPaymentState({
     containerId: "liq-partner-multi-pay-container",
@@ -18106,6 +18516,8 @@ function openLiquidatePartnerWeeklyModal(userId) {
           </div>
         </div>
 
+        ${renderLiquidationBonusBoxHtml(tasaBcv)}
+
         <div class="form-section-box" style="margin-bottom:0; border-color:rgba(245,223,0,0.4);">
           <div class="form-section-title">
             <i class="fas fa-building-columns"></i> Formas de Pago / Cuentas y Comprobantes (Soporta Partida Doble: USD + Bs)
@@ -18146,8 +18558,9 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
   const salInput = document.getElementById("liq-partner-base-salary");
   const baseUsed = salInput ? Math.max(0, Number(salInput.value) || 0) : getUserWeeklySalary(p);
   const saveNewBase = Boolean(((_o2) => (_o2 != null ? _o2.checked : undefined))(document.getElementById("liq-partner-save-new-base")));
+  const { bonoMonto, bonoConcepto } = readActiveLiquidationBonusInputs();
 
-  const neto = Math.max(0, Number((baseUsed + Number(totalExtras || 0) - Number(totalAdelantos || 0)).toFixed(2)));
+  const neto = Math.max(0, Number((baseUsed + Number(totalExtras || 0) + bonoMonto - Number(totalAdelantos || 0)).toFixed(2)));
   const payCheck = validateAndCollectMultiPayments(neto, { allowZero: true, requirePhoto: false });
   if (!payCheck.ok) {
     showToast(payCheck.error, "error");
@@ -18157,6 +18570,7 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
 
   if (saveNewBase) {
     p.salario_fijo_semanal = baseUsed;
+    markLocalUsersMutated(p.id_usuario);
   }
 
   const payments = payCheck.payments || [];
@@ -18190,13 +18604,15 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
     linkedIds.some((uid) => isAdvanceMovementForUser(m, uid))
   );
 
-  // Crear y guardar Voucher oficial de nómina semanal (con desglose por orden, vales y partida doble)
+  // Crear y guardar Voucher oficial de nómina semanal (con desglose por orden, bonos, vales y partida doble)
   const voucher = createAndSavePayrollVoucher({
     user: p,
     subtasksPaid: paidPartnerSubs,
     adelantosList: linkedAdvancesList,
     sueldoBase: baseUsed,
     totalComisiones: effectiveExtras,
+    bonoMonto,
+    bonoConcepto,
     totalAdelantos: Number(totalAdelantos || 0),
     montoPagado: Number(neto),
     metodoPago: summaryMethod,
@@ -18206,7 +18622,7 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
     movimientoId: movimientosIds[0] || "",
     movimientosIds,
     pagosDetalle,
-    notas: `Base semanal: $${baseUsed.toFixed(2)}${linkedIds.length > 1 ? ` · Nómina Unificada (Gerencia + Taller)` : ""}${pagosDetalle.length > 1 ? ` · ${pagosDetalle.length} cuentas (Partida Doble)` : ""}`
+    notas: `Base semanal: $${baseUsed.toFixed(2)}${bonoMonto > 0 ? ` · Bono (+$${bonoMonto.toFixed(2)}: ${bonoConcepto})` : ""}${linkedIds.length > 1 ? ` · Nómina Unificada (Gerencia + Taller)` : ""}${pagosDetalle.length > 1 ? ` · ${pagosDetalle.length} cuentas (Partida Doble)` : ""}`
   });
 
   // Marcar subtareas extras (propias y de perfil Taller vinculado) como pagadas y vincular al voucher
@@ -18235,7 +18651,7 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
       hora: timeStr,
       tipo: "egreso",
       categoria: "Pago de Nómina / Comisiones",
-      concepto: `Liquidación Neta Semanal${partTag} — ${p.nombre} (Base $${baseUsed.toFixed(2)}) · Voucher ${voucher.id_voucher}`,
+      concepto: `Liquidación Neta Semanal${partTag} — ${p.nombre} (Base $${baseUsed.toFixed(2)}${bonoMonto > 0 ? ` + Bono $${bonoMonto.toFixed(2)}` : ""}) · Voucher ${voucher.id_voucher}`,
       monto: pd.monto,
       monto_bs: pd.monto_bs,
       tasa_bcv: tasaBcv,
@@ -18260,12 +18676,11 @@ function confirmPartnerWeeklyLiquidation(userId, totalExtras, totalAdelantos) {
     tag: "partner-liquidation"
   });
 
-  Swal.fire({
-    title: "¡Liquidación Exitosa!",
-    text: `Se liquidaron $${Number(neto).toFixed(2)} a ${p.nombre}${pagosDetalle.length > 1 ? ` generando ${pagosDetalle.length} asientos independientes en el Libro Diario` : ""} y se respaldó en la nube.`,
-    icon: "success",
-    confirmButtonColor: "#182254"
-  });
+  showToast(
+    `Liquidación de $${Number(neto).toFixed(2)} asentada para ${p.nombre}${pagosDetalle.length > 1 ? ` (${pagosDetalle.length} asientos)` : ""}. Voucher ${voucher.id_voucher} listo para WhatsApp.`,
+    "success"
+  );
+  openDetailedPayrollVoucherModal(voucher, { justLiquidated: true });
 }
 
 /* ---------- Cuentas por Pagar y Préstamos de Maquinaria ---------- */
@@ -22296,6 +22711,154 @@ function initMultiPaymentState({
   };
 }
 
+let tempLiquidationBonusState = {
+  context: "",
+  baseNetBeforeBonus: 0,
+  tasaBcv: 45.80,
+  totalExtras: 0,
+  totalAdelantos: 0,
+  bonoMonto: 0,
+  bonoConcepto: "Bono / Incentivo"
+};
+
+function resetLiquidationBonusState({
+  context = "worker",
+  baseNetBeforeBonus = 0,
+  tasaBcv = 45.80,
+  totalExtras = 0,
+  totalAdelantos = 0
+} = {}) {
+  tempLiquidationBonusState = {
+    context: String(context || "worker"),
+    baseNetBeforeBonus: Math.max(0, Number(baseNetBeforeBonus) || 0),
+    tasaBcv: Number(tasaBcv) || getActiveWorkshopRate(),
+    totalExtras: Math.max(0, Number(totalExtras) || 0),
+    totalAdelantos: Math.max(0, Number(totalAdelantos) || 0),
+    bonoMonto: 0,
+    bonoConcepto: "Bono / Incentivo"
+  };
+}
+
+function readActiveLiquidationBonusInputs() {
+  const amtEl = document.getElementById("liq-bonus-amount-usd");
+  const conEl = document.getElementById("liq-bonus-concept");
+  const bonoMonto = Math.max(0, Number(Number((amtEl ? amtEl.value : tempLiquidationBonusState.bonoMonto) || 0).toFixed(2)));
+  const rawConcept = String((conEl ? conEl.value : tempLiquidationBonusState.bonoConcepto) || "").trim();
+  const bonoConcepto = bonoMonto > 0 ? (rawConcept || "Bono / Incentivo") : "";
+  return { bonoMonto, bonoConcepto };
+}
+
+function renderLiquidationBonusBoxHtml(tasaBcv) {
+  const tasa = Number(tasaBcv) || getActiveWorkshopRate();
+  return `
+    <div id="liq-bonus-box" class="liq-bonus-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+        <span style="font-size:12.5px; font-weight:900; color:#16a34a;">
+          <i class="fas fa-gift"></i> Bono / Incentivo Adicional (Opcional · Se refleja en el Voucher)
+        </span>
+        <span id="liq-bonus-bs-preview" style="font-size:11.5px; font-weight:800; color:#38bdf8;"></span>
+      </div>
+      <div class="form-grid-2" style="gap:10px;">
+        <div class="form-field" style="margin-bottom:0;">
+          <label style="font-size:11.5px;">Monto del Bono ($ USD)</label>
+          <input
+            type="number"
+            id="liq-bonus-amount-usd"
+            value="0"
+            step="0.5"
+            min="0"
+            placeholder="0.00"
+            style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a;"
+            oninput="handleLiquidationBonusInput()"
+          />
+        </div>
+        <div class="form-field" style="margin-bottom:0;">
+          <label style="font-size:11.5px;">Concepto / Motivo del Bono</label>
+          <input
+            type="text"
+            id="liq-bonus-concept"
+            value="Bono / Incentivo"
+            placeholder="Ej: Bono de Fin de Año"
+            oninput="tempLiquidationBonusState.bonoConcepto = this.value;"
+          />
+        </div>
+      </div>
+      <div class="liq-bonus-chips">
+        <button type="button" class="liq-bonus-chip" onclick="setLiquidationBonusConceptPreset('Bono de Fin de Año')">Bono de Fin de Año</button>
+        <button type="button" class="liq-bonus-chip" onclick="setLiquidationBonusConceptPreset('Bono por Rendimiento')">Bono por Rendimiento</button>
+        <button type="button" class="liq-bonus-chip" onclick="setLiquidationBonusConceptPreset('Bono de Puntualidad')">Bono de Puntualidad</button>
+        <button type="button" class="liq-bonus-chip" onclick="setLiquidationBonusConceptPreset('Incentivo Especial')">Incentivo Especial</button>
+        <button type="button" id="liq-bonus-clear-btn" class="liq-bonus-chip" style="display:none; border-color:rgba(239,68,68,0.5); color:#ef4444;" onclick="clearLiquidationBonusInput()">
+          <i class="fas fa-times"></i> Quitar Bono
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function updateLiquidationBonusBoxVisual(bonusVal, tasaBcv) {
+  const b = Math.max(0, Number(bonusVal) || 0);
+  const tasa = Number(tasaBcv || tempLiquidationBonusState.tasaBcv) || getActiveWorkshopRate();
+  const box = document.getElementById("liq-bonus-box");
+  if (box) box.classList.toggle("is-active", b > 0);
+  const bsEl = document.getElementById("liq-bonus-bs-preview");
+  if (bsEl) {
+    bsEl.textContent = b > 0
+      ? `+$${b.toFixed(2)} (≈ Bs. ${(b * tasa).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`
+      : "";
+  }
+  const clrBtn = document.getElementById("liq-bonus-clear-btn");
+  if (clrBtn) clrBtn.style.display = b > 0 ? "inline-flex" : "none";
+}
+
+function setLiquidationBonusConceptPreset(label) {
+  const conEl = document.getElementById("liq-bonus-concept");
+  if (conEl) conEl.value = label;
+  tempLiquidationBonusState.bonoConcepto = label;
+}
+
+function clearLiquidationBonusInput() {
+  const amtEl = document.getElementById("liq-bonus-amount-usd");
+  if (amtEl) amtEl.value = "0";
+  handleLiquidationBonusInput();
+}
+
+function handleLiquidationBonusInput() {
+  const amtEl = document.getElementById("liq-bonus-amount-usd");
+  const bono = Math.max(0, Number(Number((amtEl && amtEl.value) || 0).toFixed(2)));
+  tempLiquidationBonusState.bonoMonto = bono;
+  const tasa = Number(tempLiquidationBonusState.tasaBcv) || getActiveWorkshopRate();
+  updateLiquidationBonusBoxVisual(bono, tasa);
+
+  if (tempLiquidationBonusState.context === "partner") {
+    updatePartnerLiquidatePreview(tempLiquidationBonusState.totalExtras, tempLiquidationBonusState.totalAdelantos, tasa);
+    return;
+  }
+
+  const newNet = Math.max(0, Number((tempLiquidationBonusState.baseNetBeforeBonus + bono).toFixed(2)));
+  const targetInputId = tempLiquidationBonusState.context === "external" ? "liq-ext-amount" : "liq-worker-amount-usd";
+  const targetBsId = tempLiquidationBonusState.context === "external" ? "liq-ext-amount-bs" : "liq-worker-amount-bs";
+  const targetInp = document.getElementById(targetInputId);
+  if (targetInp) targetInp.value = formatInputDecimal(newNet, 3);
+  const targetBs = document.getElementById(targetBsId);
+  if (targetBs) {
+    targetBs.textContent = "Bs. " + (newNet * tasa).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  updateMultiPaymentTarget(newNet);
+}
+
+function convertMultiPayExcessToBonus(excessUsd) {
+  const addAmt = Math.max(0, Number(Number(excessUsd || 0).toFixed(2)));
+  if (addAmt <= 0) return;
+  const amtEl = document.getElementById("liq-bonus-amount-usd");
+  if (!amtEl) return;
+  const curBonus = Math.max(0, Number(amtEl.value) || 0);
+  const nextBonus = Number((curBonus + addAmt).toFixed(2));
+  amtEl.value = formatInputDecimal(nextBonus, 2);
+  handleLiquidationBonusInput();
+  showToast(`Bono de +$${addAmt.toFixed(2)} sumado al voucher (Total Bono: +$${nextBonus.toFixed(2)}).`, "success");
+}
+
 function getMultiPaySummaryHtml() {
   const target = Math.max(0, Number(tempMultiPayState.totalTarget) || 0);
   const sum = Number(
@@ -22305,6 +22868,11 @@ function getMultiPaySummaryHtml() {
   const tasa = Number(tempMultiPayState.tasaBcv) || 45.80;
   const isBalanced = Math.abs(diff) <= 0.02;
   const rowsCount = (tempMultiPayState.rows || []).length;
+  const canConvertExcessToBonus = Boolean(
+    !isBalanced &&
+    diff < 0 &&
+    ["worker", "partner", "external"].includes(String(tempMultiPayState.context || ""))
+  );
 
   let badgeHtml = "";
   if (isBalanced) {
@@ -22312,7 +22880,19 @@ function getMultiPaySummaryHtml() {
   } else if (diff > 0) {
     badgeHtml = `<span class="mp-balance-pill mp-balance-pill--warn"><i class="fas fa-exclamation-triangle"></i> Faltan $${diff.toFixed(2)} (≈ Bs. ${(diff * tasa).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})</span>`;
   } else {
-    badgeHtml = `<span class="mp-balance-pill mp-balance-pill--err"><i class="fas fa-times-circle"></i> Excede por $${Math.abs(diff).toFixed(2)}</span>`;
+    const excessAmt = Math.abs(diff);
+    badgeHtml = `
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:7px; justify-content:flex-end;">
+        <span class="mp-balance-pill mp-balance-pill--err"><i class="fas fa-times-circle"></i> Excede por $${excessAmt.toFixed(2)}</span>
+        ${
+          canConvertExcessToBonus
+            ? `<button type="button" class="mp-excess-bonus-btn" onclick="convertMultiPayExcessToBonus(${excessAmt.toFixed(2)})" title="Convierte este excedente en un Bono / Incentivo visible en el voucher del trabajador">
+                 <i class="fas fa-gift"></i> Sumar $${excessAmt.toFixed(2)} como Bono
+               </button>`
+            : ""
+        }
+      </div>
+    `;
   }
 
   return `
@@ -36932,6 +37512,8 @@ function createAndSavePayrollVoucher({
   adelantosList = [],
   sueldoBase = 0,
   totalComisiones = 0,
+  bonoMonto = 0,
+  bonoConcepto = "",
   totalAdelantos = 0,
   montoPagado = 0,
   metodoPago = "efectivo",
@@ -36950,6 +37532,8 @@ function createAndSavePayrollVoucher({
   const safeMovIds = Array.isArray(movimientosIds) && movimientosIds.length
     ? movimientosIds.map((id) => String(id || "")).filter(Boolean)
     : (movimientoId ? [String(movimientoId)] : []);
+  const cleanBonoMonto = Math.max(0, Number(Number(bonoMonto || 0).toFixed(2)));
+  const cleanBonoConcepto = cleanBonoMonto > 0 ? String(bonoConcepto || "Bono / Incentivo").trim() : "";
   const voucher = {
     id_voucher: "VCH-" + Date.now() + "-" + Math.floor(Math.random() * 900 + 100),
     usuario_id: user ? user.id_usuario : "",
@@ -36961,6 +37545,8 @@ function createAndSavePayrollVoucher({
     periodo_label: `Semana (${week.label})`,
     sueldo_base: Number(sueldoBase) || 0,
     total_comisiones: Number(totalComisiones) || 0,
+    bono_monto: cleanBonoMonto,
+    bono_concepto: cleanBonoConcepto,
     total_adelantos: Number(totalAdelantos) || 0,
     adelantos_detalle: serializeAdvancesForVoucher(adelantosList),
     monto_pagado: Number(montoPagado) || 0,
@@ -36986,13 +37572,17 @@ function getVoucherAmountsBreakdown(voucher) {
   const v = voucher || {};
   const sueldoBase = Math.max(0, Number(v.sueldo_base) || 0);
   const comisiones = Math.max(0, Number(v.total_comisiones) || 0);
+  const bono = Math.max(0, Number(v.bono_monto) || 0);
+  const bonoConcepto = bono > 0 ? String(v.bono_concepto || "Bono / Incentivo").trim() : "";
   const adelantos = Math.max(0, Number(v.total_adelantos) || 0);
   const netoCierre = Math.max(0, Number(v.monto_pagado) || 0);
-  const brutoGenerado = Number((sueldoBase + comisiones).toFixed(2));
+  const brutoGenerado = Number((sueldoBase + comisiones + bono).toFixed(2));
   const totalPagadoReal = Number((netoCierre + adelantos).toFixed(2));
   return {
     sueldoBase,
     comisiones,
+    bono,
+    bonoConcepto,
     adelantos,
     netoCierre,
     brutoGenerado,
@@ -37046,7 +37636,7 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
               <td><div style="display:flex; gap:4px; flex-wrap:wrap;">${troquelesHtml}</div></td>
               <td>
                 <strong>${ordersCount} orden(es)</strong>
-                <div style="font-size:11px; color:var(--text-muted);">${computedTasksCount} trabajo(s)${v.sueldo_base > 0 ? ` + Base $${Number(v.sueldo_base).toFixed(2)}` : ""}</div>
+                <div style="font-size:11px; color:var(--text-muted);">${computedTasksCount} trabajo(s)${v.sueldo_base > 0 ? ` + Base $${Number(v.sueldo_base).toFixed(2)}` : ""}${vb.bono > 0 ? ` <span style="display:inline-block; background:rgba(34,197,94,0.16); color:#16a34a; border:1px solid rgba(34,197,94,0.4); border-radius:6px; padding:1px 6px; font-weight:800; font-size:10px; margin-left:3px;">+ Bono $${vb.bono.toFixed(2)}</span>` : ""}</div>
               </td>
               <td style="font-family:'JetBrains Mono',monospace; font-weight:900; color:#16a34a; font-size:14px;">
                 <div>$${vb.totalPagadoReal.toFixed(2)}</div>
@@ -37062,6 +37652,13 @@ function renderUserVouchersHistorySectionHtml(userId, options = {}) {
                   <button type="button" class="btn btn--ghost btn--xs" onclick="openDetailedPayrollVoucherModal('${v.id_voucher}')">
                     <i class="fas fa-file-invoice"></i> Ver Recibo
                   </button>
+                  ${
+                    canUserManagePayrollWhatsApp()
+                      ? `<button type="button" class="btn btn--success btn--xs" style="padding:4px 8px;" onclick="openSendVoucherWhatsAppModal('${v.id_voucher}')" title="Enviar voucher y comprobante por WhatsApp">
+                           <i class="fab fa-whatsapp"></i>
+                         </button>`
+                      : ""
+                  }
                   ${
                     canDelete
                       ? `<button type="button" class="btn btn--ghost btn--xs" style="color:#ef4444; padding:4px 7px;" onclick="deletePayrollVoucher('${v.id_voucher}', '${reopenOnDelete}')" title="Eliminar voucher del historial">
@@ -37187,7 +37784,12 @@ function openLivePreVoucherModal(userId) {
 
 let __lastViewedVoucherObj = null;
 
-function openDetailedPayrollVoucherModal(voucherOrId) {
+function canUserManagePayrollWhatsApp(userObj = currentUser) {
+  const rol = String((userObj && userObj.rol) || "").toLowerCase();
+  return Boolean(rol === "admin" || rol === "jefe_taller" || rol === "gerencia");
+}
+
+function openDetailedPayrollVoucherModal(voucherOrId, opts = {}) {
   let voucher = null;
   if (typeof voucherOrId === "string") {
     voucher = (db.vouchers_nomina || []).find((v) => v.id_voucher === voucherOrId);
@@ -37205,6 +37807,8 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
 
   __lastViewedVoucherObj = voucher;
   const isPre = Boolean(voucher.es_prevoucher);
+  const justLiquidated = Boolean(opts && opts.justLiquidated && !isPre);
+  const canSendWa = Boolean(!isPre && canUserManagePayrollWhatsApp());
   const vb = getVoucherAmountsBreakdown(voucher);
   const canDelete = Boolean(!isPre && currentUser && (currentUser.rol === "admin" || currentUser.rol === "jefe_taller"));
   const tasaBcv = Number(voucher.tasa_bcv || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
@@ -37336,6 +37940,25 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
     icon: "fa-receipt",
     wide: true,
     body: `
+      ${
+        justLiquidated
+          ? `
+            <div class="vwa-just-liquidated-banner">
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:13.5px; font-weight:900; color:#16a34a;">
+                  <i class="fas fa-circle-check"></i> ¡Liquidación registrada y respaldada en la nube!
+                </div>
+                <div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">
+                  Ya tienes listo el voucher digital y el comprobante de pago para enviárselos directo al WhatsApp de <strong>${escapeHtml(voucher.nombre_usuario)}</strong>.
+                </div>
+              </div>
+              <button type="button" class="btn btn--success btn--sm" onclick="openSendVoucherWhatsAppModal('${escapeHtml(voucher.id_voucher)}')">
+                <i class="fab fa-whatsapp"></i> Enviar por WhatsApp
+              </button>
+            </div>
+          `
+          : ""
+      }
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:var(--bg-input); border:1.5px solid ${isPre ? "rgba(245,223,0,0.45)" : "rgba(34,197,94,0.45)"}; border-radius:14px; padding:14px 16px; margin-bottom:14px;">
         <div>
           <div style="font-size:16px; font-weight:900; color:var(--text-main);">RECTIFICADORA RENACER · JOB 8:7</div>
@@ -37368,6 +37991,29 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
         </div>
         ${ordersBreakdownHtml}
       </div>
+
+      ${
+        vb.bono > 0
+          ? `
+            <div class="form-section-box" style="margin-bottom:14px; border-color:rgba(34,197,94,0.55); background:rgba(34,197,94,0.08);">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                <div>
+                  <div style="font-size:12px; font-weight:900; color:#16a34a; text-transform:uppercase; letter-spacing:0.3px;">
+                    <i class="fas fa-gift"></i> Bono / Incentivo Otorgado
+                  </div>
+                  <div style="font-size:13.5px; font-weight:800; color:var(--text-main); margin-top:2px;">
+                    ${escapeHtml(vb.bonoConcepto)}
+                  </div>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-family:'JetBrains Mono',monospace; font-size:19px; font-weight:900; color:#16a34a;">+$${vb.bono.toFixed(2)}</div>
+                  <div style="font-size:11px; color:#38bdf8; font-weight:700;">≈ Bs. ${(vb.bono * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                </div>
+              </div>
+            </div>
+          `
+          : ""
+      }
 
       ${(() => {
         const advList = resolveVoucherAdvancesList(voucher);
@@ -37424,6 +38070,7 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
           <div style="display:flex; flex-direction:column; gap:6px; font-size:12.5px;">
             ${vb.sueldoBase > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${vb.sueldoBase.toFixed(2)}</strong></div>` : ""}
             <div style="display:flex; justify-content:space-between;"><span>Comisiones / Destajo (${Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(((_o0) => (_o0 != null ? _o0.items : undefined))(od)) ? od.items.length : 0), 0)} trab.):</span><strong style="color:#22c55e;">+$${vb.comisiones.toFixed(2)}</strong></div>
+            ${vb.bono > 0 ? `<div style="display:flex; justify-content:space-between; gap:8px;"><span><i class="fas fa-gift" style="color:#16a34a;"></i> ${escapeHtml(vb.bonoConcepto)}:</span><strong style="color:#16a34a;">+$${vb.bono.toFixed(2)}</strong></div>` : ""}
             ${!isPre && vb.adelantos > 0 ? `
               <div style="border-top:1px solid var(--border-subtle); padding-top:6px; margin-top:2px; display:flex; justify-content:space-between; font-size:14px; font-weight:900;">
                 <span>TOTAL PAGADO SEMANA:</span>
@@ -37448,6 +38095,13 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
     footer: `
       <div style="display:flex; justify-content:space-between; align-items:center; width:100%; flex-wrap:wrap; gap:8px;">
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          ${
+            canSendWa
+              ? `<button type="button" class="btn btn--success" onclick="openSendVoucherWhatsAppModal('${escapeHtml(voucher.id_voucher)}')">
+                   <i class="fab fa-whatsapp"></i> Enviar por WhatsApp
+                 </button>`
+              : ""
+          }
           <button type="button" class="btn btn--gold" onclick="printPayrollVoucherDocument()">
             <i class="fas fa-print"></i> Imprimir / Guardar PDF
           </button>
@@ -37463,6 +38117,1367 @@ function openDetailedPayrollVoucherModal(voucherOrId) {
       </div>
     `
   });
+}
+
+/* ---------- ENVÍO DIRECTO DE VOUCHER + COMPROBANTE DE PAGO POR WHATSAPP (v56.5) ---------- */
+let tempVoucherWaState = {
+  voucherId: "",
+  voucherObj: null,
+  includeVoucherImg: true,
+  selectedCaptureUrls: [],
+  includeOrderItems: true,
+  includeCaptureLinks: false,
+  voucherImageReady: false,
+  voucherJpgBlob: null,
+  voucherPngBlob: null,
+  voucherDataUrl: "",
+  voucherFileName: "Voucher_Renacer.jpg",
+  uploadingCapture: false
+};
+
+const VOUCHER_WA_DUMMY_PHONES = new Set([
+  "04140000000",
+  "584140000000",
+  "04120001122",
+  "584120001122",
+  "04125551122",
+  "584125551122",
+  "04145552233",
+  "584145552233",
+  "04245553344",
+  "584245553344",
+  "04146001122",
+  "584146001122",
+  "04146003344",
+  "584146003344",
+  "04146005566",
+  "584146005566"
+]);
+
+function getVoucherRecipientUserAndPhone(voucher) {
+  if (!voucher) return { user: null, rawPhone: "", intlPhone: "", isMissingOrPlaceholder: true };
+  const users = Array.isArray(db && db.usuarios) ? db.usuarios : [];
+  let user = users.find((u) => u && String(u.id_usuario) === String(voucher.usuario_id || "")) || null;
+  if (!user && voucher.nombre_usuario) {
+    const normTarget = normalizeTextPlain(voucher.nombre_usuario);
+    user = users.find((u) => u && normalizeTextPlain(u.nombre) === normTarget) || null;
+  }
+  const rawPhone = String((user && user.telefono) || "").trim();
+  const digits = rawPhone.replace(/\D/g, "");
+  const intlPhone = formatWhatsAppPhone(rawPhone);
+  const isMissingOrPlaceholder = Boolean(
+    !intlPhone ||
+    digits.length < 7 ||
+    VOUCHER_WA_DUMMY_PHONES.has(digits) ||
+    VOUCHER_WA_DUMMY_PHONES.has(intlPhone)
+  );
+  return { user, rawPhone, intlPhone, isMissingOrPlaceholder };
+}
+
+function collectVoucherPaymentPhotos(voucher) {
+  if (!voucher) return [];
+  const results = [];
+  const seen = new Set();
+  const pushPhoto = (rawUrl, meta = {}) => {
+    const url = String(rawUrl || "").trim();
+    if (!url || seen.has(url) || !isRealWaShareImageUrl(url)) return;
+    seen.add(url);
+    results.push({
+      url,
+      label: meta.label || `Comprobante de Pago #${results.length + 1}`,
+      cuentaLabel: meta.cuentaLabel || "",
+      monto: Number(meta.monto) || 0,
+      referencia: String(meta.referencia || "")
+    });
+  };
+
+  const bankAccounts = getConfiguredBankAccounts();
+  const resolveAcc = (id) => {
+    if (!id) return "";
+    const found = bankAccounts.find((b) => b.id === id);
+    if (found && found.nombre) return found.nombre;
+    const methodLbl = typeof getPaymentMethodLabel === "function" ? getPaymentMethodLabel(id) : "";
+    return methodLbl && methodLbl !== id ? methodLbl : String(id);
+  };
+
+  const movs = Array.isArray(db && db.finanzas_movimientos) ? db.finanzas_movimientos : [];
+  if (Array.isArray(voucher.pagos_detalle) && voucher.pagos_detalle.length > 0) {
+    voucher.pagos_detalle.forEach((pd, idx) => {
+      if (!pd) return;
+      const pm = pd.movimiento_id ? movs.find((m) => m && m.id_mov === pd.movimiento_id) : null;
+      const accLbl = pd.cuenta_label || resolveAcc(pd.cuenta) || pd.metodo_label || "";
+      pushPhoto(pd.comprobante_foto || (pm && pm.comprobante_foto) || "", {
+        label: voucher.pagos_detalle.length > 1 ? `Comprobante Pago #${idx + 1}` : "Comprobante de Pago",
+        cuentaLabel: accLbl,
+        monto: Number(pd.monto) || 0,
+        referencia: pd.referencia || ""
+      });
+    });
+  }
+
+  if (voucher.comprobante_foto) {
+    pushPhoto(voucher.comprobante_foto, {
+      label: "Comprobante de Pago",
+      cuentaLabel: resolveAcc(voucher.cuenta) || voucher.metodo_pago || "",
+      monto: Number(voucher.monto_pagado) || 0,
+      referencia: voucher.referencia || ""
+    });
+  }
+
+  const linkedIds = [];
+  if (voucher.movimiento_id) linkedIds.push(String(voucher.movimiento_id));
+  if (Array.isArray(voucher.movimientos_ids)) {
+    voucher.movimientos_ids.forEach((id) => { if (id) linkedIds.push(String(id)); });
+  }
+  linkedIds.forEach((mid) => {
+    const mv = movs.find((m) => m && String(m.id_mov || m.id_movimiento || "") === mid);
+    if (mv && mv.comprobante_foto) {
+      pushPhoto(mv.comprobante_foto, {
+        label: "Comprobante de Pago",
+        cuentaLabel: resolveAcc(mv.cuenta) || mv.metodo || "",
+        monto: Number(mv.monto) || 0,
+        referencia: mv.referencia || ""
+      });
+    }
+  });
+
+  return results;
+}
+
+function buildVoucherSafeSlug(rawStr, fallback = "Trabajador") {
+  const clean = String(rawStr || fallback)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+  return clean || fallback;
+}
+
+function buildPayrollVoucherWhatsAppMessage(voucher, opts = {}) {
+  if (!voucher) return "";
+  const vb = getVoucherAmountsBreakdown(voucher);
+  const tasaBcv = Number(voucher.tasa_bcv || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const ordenes = Array.isArray(voucher.ordenes_detalle) ? voucher.ordenes_detalle : [];
+  const totalTareas = Number(voucher.total_tareas) || ordenes.reduce((acc, od) => acc + (Array.isArray(od && od.items) ? od.items.length : 0), 0);
+  const includeOrderItems = opts.includeOrderItems !== false;
+  const includeVoucherImg = opts.includeVoucherImg !== false;
+  const captureItems = Array.isArray(opts.captureItems) ? opts.captureItems : [];
+  const includeCaptureLinks = Boolean(opts.includeCaptureLinks);
+
+  const fmtBs = (usd) => (Number(usd || 0) * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const lines = [];
+  lines.push(`*RECTIFICADORA RENACER (JOB 8:7)*`);
+  lines.push(`✅ *COMPROBANTE DE PAGO / LIQUIDACIÓN*`);
+  lines.push(``);
+  lines.push(`¡Hola *${String(voucher.nombre_usuario || "Compañero").trim()}*! Tu pago ha sido procesado y liquidado con éxito.`);
+  lines.push(``);
+  lines.push(`• *Período:* ${String(voucher.periodo_label || "Liquidación Semanal").trim()}`);
+  lines.push(`• *Fecha:* ${formatDateHuman(voucher.fecha_liquidacion, false)}`);
+  lines.push(`• *Recibo:* ${String(voucher.id_voucher || "").trim()}`);
+  if (vb.sueldoBase > 0) {
+    lines.push(`• *Sueldo Base Semanal:* $${vb.sueldoBase.toFixed(2)}`);
+  }
+  if (vb.bono > 0) {
+    lines.push(`• 🎁 *${vb.bonoConcepto}:* +$${vb.bono.toFixed(2)}`);
+  }
+
+  if (ordenes.length > 0) {
+    lines.push(``);
+    lines.push(`*Trabajos liquidados (${ordenes.length} orden/es · ${totalTareas} trabajo/s):*`);
+    ordenes.forEach((od) => {
+      const veh = od.vehiculo ? ` (${String(od.vehiculo).trim()})` : "";
+      lines.push(`• *Orden #${String(od.codigo_troquel || "-").trim()}*${veh} — *$${Number(od.subtotal_orden || 0).toFixed(2)}*`);
+      if (includeOrderItems && Array.isArray(od.items) && od.items.length > 0) {
+        od.items.forEach((it) => {
+          const qtyTxt = it.por_unidad || Number(it.cantidad) > 1
+            ? ` (x${Number(it.cantidad) || 1}${it.unidad_label ? " " + it.unidad_label : ""})`
+            : "";
+          lines.push(`   - ${String(it.descripcion || "Trabajo").trim()}${qtyTxt}: $${Number(it.monto || 0).toFixed(2)}`);
+        });
+      }
+    });
+  }
+
+  lines.push(``);
+  if (vb.adelantos > 0) {
+    lines.push(`• *Total Generado:* $${vb.brutoGenerado.toFixed(2)}`);
+    lines.push(`• *Vales / Adelantos descontados:* -$${vb.adelantos.toFixed(2)}`);
+    lines.push(`• *Pagado al cierre:* *$${vb.netoCierre.toFixed(2)}* (≈ Bs. ${fmtBs(vb.netoCierre)} · BCV ${tasaBcv.toFixed(2)})`);
+    lines.push(`• *Total pagado en la semana:* *$${vb.totalPagadoReal.toFixed(2)}*`);
+  } else {
+    lines.push(`• *Total Pagado:* *$${vb.netoCierre.toFixed(2)}* (≈ Bs. ${fmtBs(vb.netoCierre)} · BCV ${tasaBcv.toFixed(2)})`);
+  }
+
+  const bankAccounts = getConfiguredBankAccounts();
+  const resolveAcc = (id) => {
+    if (!id) return "";
+    const found = bankAccounts.find((b) => b.id === id);
+    if (found && found.nombre) return found.nombre;
+    const methodLbl = typeof getPaymentMethodLabel === "function" ? getPaymentMethodLabel(id) : "";
+    return methodLbl && methodLbl !== id ? methodLbl : String(id);
+  };
+  const pagosDet = Array.isArray(voucher.pagos_detalle) ? voucher.pagos_detalle : [];
+  if (pagosDet.length > 1) {
+    lines.push(`*Forma de pago (Partida Doble):*`);
+    pagosDet.forEach((pd, idx) => {
+      const accLbl = pd.cuenta_label || resolveAcc(pd.cuenta) || pd.metodo_label || "Cuenta";
+      const refStr = pd.referencia && pd.referencia !== "S/R" ? ` · Ref: ${pd.referencia}` : "";
+      lines.push(`• Pago #${idx + 1}: ${accLbl} — $${Number(pd.monto || 0).toFixed(2)}${refStr}`);
+    });
+  } else {
+    const accLabel = resolveAcc(voucher.cuenta) || voucher.metodo_pago || "Caja / Pago registrado";
+    const refStr = voucher.referencia && voucher.referencia !== "S/R" ? ` · Ref: ${voucher.referencia}` : "";
+    lines.push(`• *Forma de pago:* ${accLabel}${refStr}`);
+  }
+
+  lines.push(``);
+  if (includeVoucherImg && captureItems.length > 0) {
+    lines.push(`Te adjuntamos el voucher detallado y ${captureItems.length > 1 ? "los comprobantes" : "el comprobante"} del pago. ¡Gracias por tu trabajo!`);
+  } else if (captureItems.length > 0) {
+    lines.push(`Te adjuntamos ${captureItems.length > 1 ? "los comprobantes" : "el comprobante"} del pago. ¡Gracias por tu trabajo!`);
+  } else if (includeVoucherImg) {
+    lines.push(`Te adjuntamos tu voucher detallado de liquidación. ¡Gracias por tu trabajo!`);
+  } else {
+    lines.push(`¡Gracias por tu trabajo!`);
+  }
+
+  if (includeCaptureLinks && captureItems.length > 0) {
+    const shareLinks = captureItems
+      .map((it) => ({ label: it.label, link: getClientShareableMediaUrl(it.url) }))
+      .filter((x) => x.link);
+    if (shareLinks.length === 1) {
+      lines.push(``);
+      lines.push(`📸 *Ver comprobante de pago:* ${shareLinks[0].link}`);
+    } else if (shareLinks.length > 1) {
+      lines.push(``);
+      lines.push(`📸 *Ver comprobantes de pago:*`);
+      shareLinks.forEach((x, idx) => lines.push(`• ${x.label || `Pago #${idx + 1}`}: ${x.link}`));
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function wrapCanvasTextLines(ctx, text, maxWidth) {
+  const raw = String(text || "").trim();
+  if (!raw) return [""];
+  const words = raw.split(/\s+/);
+  const out = [];
+  let cur = "";
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const test = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(test).width <= maxWidth) {
+      cur = test;
+    } else {
+      if (cur) out.push(cur);
+      if (ctx.measureText(w).width > maxWidth) {
+        let chunk = "";
+        for (let c = 0; c < w.length; c++) {
+          const nextChunk = chunk + w[c];
+          if (ctx.measureText(nextChunk).width > maxWidth && chunk) {
+            out.push(chunk);
+            chunk = w[c];
+          } else {
+            chunk = nextChunk;
+          }
+        }
+        cur = chunk;
+      } else {
+        cur = w;
+      }
+    }
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [""];
+}
+
+function drawCanvasRoundedRect(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+async function renderPayrollVoucherToCanvasBlob(voucher) {
+  if (!voucher || typeof document === "undefined") return null;
+  const vb = getVoucherAmountsBreakdown(voucher);
+  const tasaBcv = Number(voucher.tasa_bcv || ((_o1) => (_o1 != null ? _o1.tasaBcv : undefined))(db.config)) || 45.80;
+  const ordenes = Array.isArray(voucher.ordenes_detalle) ? voucher.ordenes_detalle : [];
+  const advList = resolveVoucherAdvancesList(voucher);
+  const bankAccounts = getConfiguredBankAccounts();
+  const resolveAcc = (id) => {
+    if (!id) return "";
+    const found = bankAccounts.find((b) => b.id === id);
+    if (found && found.nombre) return found.nombre;
+    const methodLbl = typeof getPaymentMethodLabel === "function" ? getPaymentMethodLabel(id) : "";
+    return methodLbl && methodLbl !== id ? methodLbl : String(id);
+  };
+  const pagosDet = Array.isArray(voucher.pagos_detalle) && voucher.pagos_detalle.length > 0
+    ? voucher.pagos_detalle.map((pd) => ({
+        cuenta_label: pd.cuenta_label || resolveAcc(pd.cuenta) || pd.metodo_label || "Cuenta",
+        monto: Number(pd.monto) || 0,
+        referencia: String(pd.referencia || "")
+      }))
+    : [{
+        cuenta_label: resolveAcc(voucher.cuenta) || voucher.metodo_pago || "Caja / Pago registrado",
+        monto: vb.netoCierre,
+        referencia: String(voucher.referencia || "")
+      }];
+
+  const W = 1080;
+  const PAD = 48;
+  const INNER = W - PAD * 2;
+  const measureCanvas = document.createElement("canvas");
+  measureCanvas.width = W;
+  measureCanvas.height = 100;
+  const mctx = measureCanvas.getContext("2d");
+  if (!mctx) return null;
+
+  // Paso 1: Pre-calcular alturas exactas de cada bloque para evitar cualquier recorte
+  mctx.font = "600 20px Inter, Arial, sans-serif";
+  const preparedOrders = ordenes.map((od) => {
+    const items = (Array.isArray(od.items) ? od.items : []).map((it) => {
+      const qtyTxt = it.por_unidad || Number(it.cantidad) > 1
+        ? ` (x${Number(it.cantidad) || 1}${it.unidad_label ? " " + it.unidad_label : ""})`
+        : "";
+      const lines = wrapCanvasTextLines(mctx, `${String(it.descripcion || "Trabajo").trim()}${qtyTxt}`, INNER - 190);
+      return { lines, monto: Number(it.monto) || 0, h: Math.max(38, lines.length * 25 + 16) };
+    });
+    return {
+      codigo_troquel: String(od.codigo_troquel || "-"),
+      vehiculo: String(od.vehiculo || "Motor"),
+      subtotal_orden: Number(od.subtotal_orden) || 0,
+      items,
+      totalH: 48 + items.reduce((a, b) => a + b.h, 0) + 12
+    };
+  });
+
+  mctx.font = "500 18px Inter, Arial, sans-serif";
+  const preparedAdvs = advList.map((a) => {
+    const accLbl = a.cuenta ? resolveAcc(a.cuenta) : "";
+    const txt = `${formatDateHuman(a.fecha, false)} · ${String(a.concepto || "Vale / Adelanto").trim()}${accLbl ? ` (${accLbl})` : ""}`;
+    const lines = wrapCanvasTextLines(mctx, txt, INNER - 180);
+    return { lines, monto: Number(a.monto) || 0, h: Math.max(34, lines.length * 23 + 12) };
+  });
+
+  const ordersSectionH = preparedOrders.length
+    ? 52 + preparedOrders.reduce((acc, o) => acc + o.totalH, 0) + 14
+    : 102;
+  const bonusSectionH = vb.bono > 0 ? 78 : 0;
+  const advSectionH = (preparedAdvs.length > 0 || vb.adelantos > 0)
+    ? 56 + (preparedAdvs.length ? preparedAdvs.reduce((acc, a) => acc + a.h, 0) : 38) + 20
+    : 0;
+  const payLinesCount = Math.max(1, pagosDet.length);
+  const summarySectionH = Math.max(vb.bono > 0 ? 242 : 210, 88 + payLinesCount * 46 + (voucher.notas ? 44 : 0));
+
+  const totalHeight = Math.min(
+    6400,
+    158 + 24 + 178 + 24 + ordersSectionH + (bonusSectionH ? bonusSectionH + 16 : 0) + (advSectionH ? advSectionH + 20 : 0) + 18 + summarySectionH + 74
+  );
+
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = totalHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  // Fondo blanco limpio editorial
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, totalHeight);
+
+  // Encabezado oficial Renacer (Azul marino + franja dorada)
+  ctx.fillStyle = "#182254";
+  ctx.fillRect(0, 0, W, 150);
+  ctx.fillStyle = "#f5df00";
+  ctx.fillRect(0, 150, W, 8);
+
+  // Intentar dibujar logo local si existe sin manchar el canvas
+  let titleLeftX = PAD;
+  try {
+    const logoImg = await new Promise((resolve) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => resolve(null);
+      im.src = "./logo_renacer.png";
+    });
+    if (logoImg && logoImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(PAD + 44, 75, 42, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(PAD + 2, 33, 84, 84);
+      ctx.drawImage(logoImg, PAD + 4, 35, 80, 80);
+      ctx.restore();
+      ctx.strokeStyle = "#f5df00";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(PAD + 44, 75, 42, 0, Math.PI * 2);
+      ctx.stroke();
+      titleLeftX = PAD + 106;
+    }
+  } catch (eLogo) {}
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "900 30px Inter, Arial, sans-serif";
+  ctx.fillText("RECTIFICADORA RENACER · JOB 8:7", titleLeftX, 66);
+  ctx.fillStyle = "#f5df00";
+  ctx.font = "700 17px Inter, Arial, sans-serif";
+  ctx.fillText("VOUCHER DIGITAL DE NÓMINA Y LIQUIDACIÓN", titleLeftX, 100);
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = "600 15px Inter, Arial, sans-serif";
+  ctx.fillText(`Recibo: ${String(voucher.id_voucher || "")}`, titleLeftX, 128);
+
+  // Badge verde LIQUIDADO Y PAGADO a la derecha
+  drawCanvasRoundedRect(ctx, W - PAD - 236, 46, 236, 44, 12);
+  ctx.fillStyle = "#16a34a";
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "800 16px Inter, Arial, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("LIQUIDADO Y PAGADO", W - PAD - 118, 74);
+  ctx.textAlign = "left";
+
+  // Tarjeta principal de Trabajador y Monto Hero
+  let y = 182;
+  drawCanvasRoundedRect(ctx, PAD, y, INNER, 174, 16);
+  ctx.fillStyle = "#f8fafc";
+  ctx.fill();
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = "#64748b";
+  ctx.font = "700 14px Inter, Arial, sans-serif";
+  ctx.fillText("BENEFICIARIO / TRABAJADOR", PAD + 24, y + 34);
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "900 30px Inter, Arial, sans-serif";
+  ctx.fillText(String(voucher.nombre_usuario || "").slice(0, 32), PAD + 24, y + 72);
+  ctx.fillStyle = "#334155";
+  ctx.font = "600 18px Inter, Arial, sans-serif";
+  ctx.fillText(`Período: ${String(voucher.periodo_label || "Liquidación Semanal")}`, PAD + 24, y + 106);
+  ctx.fillStyle = "#64748b";
+  ctx.font = "500 16px Inter, Arial, sans-serif";
+  ctx.fillText(`Fecha: ${formatDateHuman(voucher.fecha_liquidacion, false)} · Emitido por: ${String(voucher.emitido_por || "Gerencia")}`, PAD + 24, y + 138);
+
+  const heroUsd = vb.totalPagadoReal;
+  const heroBs = (heroUsd * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#64748b";
+  ctx.font = "800 13px Inter, Arial, sans-serif";
+  ctx.fillText(vb.adelantos > 0 ? "TOTAL PAGADO SEMANA (VALES + CIERRE)" : "TOTAL PAGADO", W - PAD - 24, y + 34);
+  ctx.fillStyle = "#15803d";
+  ctx.font = "900 46px Consolas, monospace";
+  ctx.fillText(`$${heroUsd.toFixed(2)}`, W - PAD - 24, y + 84);
+  ctx.fillStyle = "#0284c7";
+  ctx.font = "700 18px Inter, Arial, sans-serif";
+  ctx.fillText(`≈ Bs. ${heroBs} (BCV ${tasaBcv.toFixed(2)})`, W - PAD - 24, y + 116);
+  if (vb.adelantos > 0) {
+    ctx.fillStyle = "#b45309";
+    ctx.font = "700 16px Inter, Arial, sans-serif";
+    ctx.fillText(`Vales: $${vb.adelantos.toFixed(2)} · Cierre: $${vb.netoCierre.toFixed(2)}`, W - PAD - 24, y + 146);
+  }
+  ctx.textAlign = "left";
+
+  // Sección de Órdenes y Trabajos
+  y += 198;
+  ctx.fillStyle = "#182254";
+  ctx.font = "900 18px Inter, Arial, sans-serif";
+  ctx.fillText(`DESGLOSE DE TRABAJOS COMPLETADOS (${preparedOrders.length} ORDEN/ES)`, PAD, y + 24);
+  y += 40;
+
+  if (preparedOrders.length > 0) {
+    preparedOrders.forEach((od) => {
+      drawCanvasRoundedRect(ctx, PAD, y, INNER, od.totalH - 8, 12);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Cabecera de orden
+      drawCanvasRoundedRect(ctx, PAD, y, INNER, 44, 12);
+      ctx.fillStyle = "#eef2ff";
+      ctx.fill();
+      ctx.fillStyle = "#182254";
+      ctx.font = "900 18px Inter, Arial, sans-serif";
+      ctx.fillText(`ORDEN #${od.codigo_troquel}  —  ${od.vehiculo.slice(0, 44)}`, PAD + 18, y + 28);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#182254";
+      ctx.font = "900 18px Consolas, monospace";
+      ctx.fillText(`$${od.subtotal_orden.toFixed(2)}`, W - PAD - 18, y + 28);
+      ctx.textAlign = "left";
+
+      let iy = y + 48;
+      od.items.forEach((it, idx) => {
+        if (idx > 0) {
+          ctx.strokeStyle = "#e2e8f0";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(PAD + 16, iy);
+          ctx.lineTo(W - PAD - 16, iy);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#1e293b";
+        ctx.font = "600 19px Inter, Arial, sans-serif";
+        it.lines.forEach((ln, li) => {
+          ctx.fillText(li === 0 ? `• ${ln}` : `   ${ln}`, PAD + 20, iy + 25 + li * 25);
+        });
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#15803d";
+        ctx.font = "800 19px Consolas, monospace";
+        ctx.fillText(`$${it.monto.toFixed(2)}`, W - PAD - 20, iy + 25);
+        ctx.textAlign = "left";
+        iy += it.h;
+      });
+      y += od.totalH;
+    });
+  } else {
+    drawCanvasRoundedRect(ctx, PAD, y, INNER, 62, 12);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fill();
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.stroke();
+    ctx.fillStyle = "#475569";
+    ctx.font = "600 18px Inter, Arial, sans-serif";
+    ctx.fillText(
+      vb.sueldoBase > 0
+        ? "Liquidación correspondiente a Sueldo Base Semanal de Gerencia."
+        : "Liquidación directa registrada en caja.",
+      PAD + 20,
+      y + 37
+    );
+    y += 74;
+  }
+
+  // Sección de Bono / Incentivo (si se otorgó)
+  if (bonusSectionH > 0) {
+    y += 12;
+    drawCanvasRoundedRect(ctx, PAD, y, INNER, bonusSectionH, 12);
+    ctx.fillStyle = "#f0fdf4";
+    ctx.fill();
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = "#15803d";
+    ctx.font = "900 15px Inter, Arial, sans-serif";
+    ctx.fillText("BONO / INCENTIVO OTORGADO", PAD + 20, y + 30);
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "700 20px Inter, Arial, sans-serif";
+    ctx.fillText(String(vb.bonoConcepto || "Bono / Incentivo").slice(0, 48), PAD + 20, y + 58);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#15803d";
+    ctx.font = "900 28px Consolas, monospace";
+    ctx.fillText(`+$${vb.bono.toFixed(2)}`, W - PAD - 20, y + 40);
+    ctx.fillStyle = "#0284c7";
+    ctx.font = "700 15px Inter, Arial, sans-serif";
+    ctx.fillText(`≈ Bs. ${(vb.bono * tasaBcv).toLocaleString("es-VE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, W - PAD - 20, y + 63);
+    ctx.textAlign = "left";
+    y += bonusSectionH + 4;
+  }
+
+  // Sección de Vales / Adelantos (si existieron)
+  if (advSectionH > 0) {
+    y += 14;
+    drawCanvasRoundedRect(ctx, PAD, y, INNER, advSectionH - 6, 12);
+    ctx.fillStyle = "#fffbeb";
+    ctx.fill();
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.fillStyle = "#b45309";
+    ctx.font = "900 17px Inter, Arial, sans-serif";
+    ctx.fillText(`VALES / ADELANTOS DESCONTADOS (${preparedAdvs.length})`, PAD + 18, y + 32);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#dc2626";
+    ctx.font = "900 19px Consolas, monospace";
+    ctx.fillText(`-$${vb.adelantos.toFixed(2)}`, W - PAD - 18, y + 32);
+    ctx.textAlign = "left";
+
+    let ay = y + 48;
+    if (preparedAdvs.length > 0) {
+      preparedAdvs.forEach((a) => {
+        ctx.fillStyle = "#78350f";
+        ctx.font = "500 17px Inter, Arial, sans-serif";
+        a.lines.forEach((ln, li) => {
+          ctx.fillText(li === 0 ? `• ${ln}` : `   ${ln}`, PAD + 20, ay + 22 + li * 23);
+        });
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#dc2626";
+        ctx.font = "800 18px Consolas, monospace";
+        ctx.fillText(`-$${a.monto.toFixed(2)}`, W - PAD - 20, ay + 22);
+        ctx.textAlign = "left";
+        ay += a.h;
+      });
+    } else {
+      ctx.fillStyle = "#78350f";
+      ctx.font = "500 17px Inter, Arial, sans-serif";
+      ctx.fillText("Adelantos acumulados descontados en la semana.", PAD + 20, ay + 22);
+    }
+    y += advSectionH + 6;
+  }
+
+  // Bloque inferior de 2 columnas: Resumen de Liquidación + Soporte de Pago
+  y += 14;
+  const colGap = 20;
+  const colW = (INNER - colGap) / 2;
+
+  // Columna Izquierda: Resumen
+  drawCanvasRoundedRect(ctx, PAD, y, colW, summarySectionH, 14);
+  ctx.fillStyle = "#f8fafc";
+  ctx.fill();
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  ctx.fillStyle = "#182254";
+  ctx.font = "900 16px Inter, Arial, sans-serif";
+  ctx.fillText("RESUMEN DE LIQUIDACIÓN", PAD + 20, y + 34);
+  let ry = y + 66;
+  const drawSumRow = (lbl, val, color = "#0f172a", bold = false) => {
+    ctx.fillStyle = bold ? "#0f172a" : "#475569";
+    ctx.font = bold ? "900 18px Inter, Arial, sans-serif" : "600 17px Inter, Arial, sans-serif";
+    ctx.fillText(lbl, PAD + 20, ry);
+    ctx.textAlign = "right";
+    ctx.fillStyle = color;
+    ctx.font = bold ? "900 20px Consolas, monospace" : "800 18px Consolas, monospace";
+    ctx.fillText(val, PAD + colW - 20, ry);
+    ctx.textAlign = "left";
+    ry += 32;
+  };
+  if (vb.sueldoBase > 0) drawSumRow("Sueldo Base Semanal:", `+$${vb.sueldoBase.toFixed(2)}`);
+  drawSumRow("Comisiones / Destajo:", `+$${vb.comisiones.toFixed(2)}`, "#15803d");
+  if (vb.bono > 0) drawSumRow(`${String(vb.bonoConcepto || "Bono").slice(0, 22)}:`, `+$${vb.bono.toFixed(2)}`, "#15803d");
+  if (vb.adelantos > 0) {
+    drawSumRow("Vales / Adelantos:", `-$${vb.adelantos.toFixed(2)}`, "#dc2626");
+    drawSumRow("Pagado al Cierre:", `$${vb.netoCierre.toFixed(2)}`, "#15803d", true);
+    drawSumRow("Total Semana:", `$${vb.totalPagadoReal.toFixed(2)}`, "#182254", true);
+  } else {
+    drawSumRow("TOTAL PAGADO:", `$${vb.netoCierre.toFixed(2)}`, "#15803d", true);
+  }
+
+  // Columna Derecha: Soporte de Pago
+  const rightX = PAD + colW + colGap;
+  drawCanvasRoundedRect(ctx, rightX, y, colW, summarySectionH, 14);
+  ctx.fillStyle = "#f8fafc";
+  ctx.fill();
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  ctx.fillStyle = "#182254";
+  ctx.font = "900 16px Inter, Arial, sans-serif";
+  ctx.fillText("SOPORTE DE PAGO", rightX + 20, y + 34);
+  let py = y + 66;
+  pagosDet.forEach((pd, idx) => {
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "800 17px Inter, Arial, sans-serif";
+    const headTxt = pagosDet.length > 1 ? `Pago #${idx + 1}: ${pd.cuenta_label}` : pd.cuenta_label;
+    ctx.fillText(headTxt.slice(0, 32), rightX + 20, py);
+    ctx.fillStyle = "#15803d";
+    ctx.font = "800 16px Consolas, monospace";
+    const refPart = pd.referencia && pd.referencia !== "S/R" ? ` · Ref: ${pd.referencia}` : "";
+    ctx.fillText(`$${pd.monto.toFixed(2)}${refPart}`.slice(0, 38), rightX + 20, py + 22);
+    py += 46;
+  });
+  if (voucher.notas) {
+    ctx.fillStyle = "#64748b";
+    ctx.font = "500 14px Inter, Arial, sans-serif";
+    const noteLines = wrapCanvasTextLines(ctx, `Notas: ${String(voucher.notas)}`, colW - 40).slice(0, 2);
+    noteLines.forEach((ln, idx) => ctx.fillText(ln, rightX + 20, py + idx * 19));
+  }
+
+  // Pie de comprobante
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "600 14px Inter, Arial, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("Rectificadora Renacer (Job 8:7) · Comprobante de Pago Digital", W / 2, totalHeight - 28);
+  ctx.textAlign = "left";
+
+  const fileName = `Voucher_Renacer_${buildVoucherSafeSlug(voucher.nombre_usuario)}_${buildVoucherSafeSlug(voucher.id_voucher, "Pago")}.jpg`;
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+  const jpgBlob = await new Promise((resolve) => {
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob((b) => resolve(b || dataUrlToBlob(dataUrl)), "image/jpeg", 0.92);
+    } else {
+      resolve(dataUrlToBlob(dataUrl));
+    }
+  });
+  const pngBlob = await new Promise((resolve) => {
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob((b) => resolve(b || null), "image/png");
+    } else {
+      resolve(null);
+    }
+  });
+
+  try { canvas.width = 0; canvas.height = 0; } catch (e0) {}
+  return { jpgBlob, pngBlob, dataUrl, fileName };
+}
+
+function openSendVoucherWhatsAppModal(voucherOrId) {
+  if (!canUserManagePayrollWhatsApp()) {
+    showToast("Solo Gerencia o Administración puede enviar comprobantes por WhatsApp.", "warning");
+    return false;
+  }
+  let voucher = null;
+  if (typeof voucherOrId === "string") {
+    voucher = (db.vouchers_nomina || []).find((v) => v.id_voucher === voucherOrId) || (__lastViewedVoucherObj && __lastViewedVoucherObj.id_voucher === voucherOrId ? __lastViewedVoucherObj : null);
+  } else if (voucherOrId && typeof voucherOrId === "object") {
+    voucher = voucherOrId;
+  } else {
+    voucher = __lastViewedVoucherObj;
+  }
+  if (!voucher) {
+    showToast("Voucher no encontrado.", "error");
+    return false;
+  }
+
+  __lastViewedVoucherObj = voucher;
+  const recipient = getVoucherRecipientUserAndPhone(voucher);
+  const captures = collectVoucherPaymentPhotos(voucher);
+  const initialMsg = buildPayrollVoucherWhatsAppMessage(voucher, {
+    includeOrderItems: true,
+    includeVoucherImg: true,
+    captureItems: captures,
+    includeCaptureLinks: false
+  });
+
+  tempVoucherWaState = {
+    voucherId: String(voucher.id_voucher || ""),
+    voucherObj: voucher,
+    includeVoucherImg: true,
+    selectedCaptureUrls: captures.map((c) => c.url),
+    includeOrderItems: true,
+    includeCaptureLinks: false,
+    voucherImageReady: false,
+    voucherJpgBlob: null,
+    voucherPngBlob: null,
+    voucherDataUrl: "",
+    voucherFileName: `Voucher_Renacer_${buildVoucherSafeSlug(voucher.nombre_usuario)}_${buildVoucherSafeSlug(voucher.id_voucher, "Pago")}.jpg`,
+    uploadingCapture: false
+  };
+
+  const hasHttpCapture = captures.some((c) => Boolean(getClientShareableMediaUrl(c.url)));
+
+  openModal({
+    title: `Enviar Voucher y Pago por WhatsApp — ${escapeHtml(voucher.nombre_usuario)}`,
+    icon: "fa-paper-plane",
+    wide: true,
+    body: `
+      <div class="vwa-phone-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <strong style="font-size:12.5px; color:var(--text-main);">
+            <i class="fab fa-whatsapp" style="color:#22c55e;"></i> Número de WhatsApp de ${escapeHtml(voucher.nombre_usuario)}
+          </strong>
+          <span id="vwa-phone-status-pill" class="wa-photo-status-pill ${recipient.isMissingOrPlaceholder ? "is-warn" : "is-ok"}">
+            ${recipient.isMissingOrPlaceholder ? "Verifica o escribe el número real" : `Listo · +${escapeHtml(recipient.intlPhone)}`}
+          </span>
+        </div>
+        <div class="vwa-phone-row">
+          <input
+            type="tel"
+            id="vwa-phone-input"
+            class="${recipient.isMissingOrPlaceholder ? "is-missing" : ""}"
+            value="${escapeHtml(recipient.rawPhone)}"
+            placeholder="Ej: 0414-1234567"
+            oninput="handleVoucherWaPhoneInput()"
+          />
+          ${
+            recipient.user
+              ? `<label style="display:inline-flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-muted); cursor:pointer;">
+                   <input type="checkbox" id="vwa-save-phone-chk" ${recipient.isMissingOrPlaceholder ? "checked" : ""} style="accent-color:#22c55e; width:15px; height:15px;" />
+                   Guardar en su ficha
+                 </label>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="form-section-box" style="margin-bottom:12px;">
+        <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <span><i class="fas fa-paperclip"></i> Archivos Adjuntos (Voucher Digital + Capture del Pago)</span>
+          <label class="btn btn--ghost btn--xs" style="cursor:pointer; margin:0;">
+            <i class="fas fa-camera"></i> + Agregar Capture del Pago
+            <input type="file" accept="image/*" style="display:none;" onchange="handleVoucherWaExtraPhotoUpload('${escapeHtml(voucher.id_voucher)}', this)" />
+          </label>
+        </div>
+        <div id="vwa-attachments-grid" class="vwa-attachments-grid"></div>
+      </div>
+
+      <div class="form-section-box" style="margin-bottom:0;">
+        <div class="form-section-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <span><i class="fas fa-comment-dots"></i> Mensaje de Liquidación (Editable)</span>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; font-size:11.5px; font-weight:600; text-transform:none;">
+            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="vwa-chk-items" checked onchange="updateVoucherWaMessageFromOptions()" style="accent-color:#22c55e;" />
+              Detalle por tarea
+            </label>
+            ${
+              hasHttpCapture
+                ? `<label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+                     <input type="checkbox" id="vwa-chk-links" onchange="updateVoucherWaMessageFromOptions()" style="accent-color:#22c55e;" />
+                     Enlace del capture en texto
+                   </label>`
+                : ""
+            }
+          </div>
+        </div>
+        <textarea id="vwa-message-textarea" class="vwa-msg-textarea">${escapeHtml(initialMsg)}</textarea>
+      </div>
+    `,
+    footer: `<div id="vwa-modal-footer-inner" class="wa-modal-footer-inner"></div>`
+  });
+
+  renderVoucherWaAttachmentsGrid();
+  renderVoucherWaModalFooter();
+
+  // Generar imagen HD del voucher y pre-descargar captures del pago en paralelo (WebP -> JPG automático)
+  const currentId = tempVoucherWaState.voucherId;
+  renderPayrollVoucherToCanvasBlob(voucher)
+    .then((res) => {
+      if (!res || tempVoucherWaState.voucherId !== currentId) return;
+      tempVoucherWaState.voucherJpgBlob = res.jpgBlob;
+      tempVoucherWaState.voucherPngBlob = res.pngBlob;
+      tempVoucherWaState.voucherDataUrl = res.dataUrl;
+      tempVoucherWaState.voucherFileName = res.fileName;
+      tempVoucherWaState.voucherImageReady = true;
+      renderVoucherWaAttachmentsGrid();
+      renderVoucherWaModalFooter();
+    })
+    .catch(() => {});
+
+  captures.forEach((cap, idx) => {
+    const fname = `Comprobante_Pago_${buildVoucherSafeSlug(voucher.nombre_usuario)}_${idx + 1}.jpg`;
+    prefetchWaImageAsset(cap.url, fname).then(() => {
+      if (tempVoucherWaState.voucherId === currentId) {
+        renderVoucherWaAttachmentsGrid();
+      }
+    }).catch(() => {});
+  });
+}
+
+function handleVoucherWaPhoneInput() {
+  const inp = document.getElementById("vwa-phone-input");
+  const pill = document.getElementById("vwa-phone-status-pill");
+  if (!inp || !pill) return;
+  const raw = String(inp.value || "").trim();
+  const digits = raw.replace(/\D/g, "");
+  const intl = formatWhatsAppPhone(raw);
+  const bad = !intl || digits.length < 7 || VOUCHER_WA_DUMMY_PHONES.has(digits) || VOUCHER_WA_DUMMY_PHONES.has(intl);
+  inp.classList.toggle("is-missing", bad);
+  pill.className = `wa-photo-status-pill ${bad ? "is-warn" : "is-ok"}`;
+  pill.textContent = bad ? "Verifica o escribe el número real" : `Listo · +${intl}`;
+}
+
+function saveVoucherWaPhoneIfRequested(voucher) {
+  const inp = document.getElementById("vwa-phone-input");
+  const chk = document.getElementById("vwa-save-phone-chk");
+  const typedPhone = inp ? String(inp.value || "").trim() : "";
+  const recipient = getVoucherRecipientUserAndPhone(voucher);
+  if (chk && chk.checked && recipient.user && typedPhone && typedPhone !== recipient.rawPhone) {
+    recipient.user.telefono = typedPhone;
+    markLocalUsersMutated(recipient.user.id_usuario);
+    saveDatabase(`Teléfono WhatsApp actualizado: ${recipient.user.nombre}`);
+  }
+  return typedPhone || recipient.rawPhone;
+}
+
+function renderVoucherWaAttachmentsGrid() {
+  const grid = document.getElementById("vwa-attachments-grid");
+  const voucher = tempVoucherWaState.voucherObj;
+  if (!grid || !voucher) return;
+
+  const captures = collectVoucherPaymentPhotos(voucher);
+  const vReady = tempVoucherWaState.voucherImageReady && tempVoucherWaState.voucherDataUrl;
+  const safeVchData = vReady ? String(tempVoucherWaState.voucherDataUrl).replace(/\\/g, "\\\\").replace(/'/g, "\\'") : "";
+
+  const voucherCardHtml = `
+    <div class="vwa-asset-card ${tempVoucherWaState.includeVoucherImg ? "is-selected" : ""}">
+      <label class="vwa-asset-head">
+        <input type="checkbox" ${tempVoucherWaState.includeVoucherImg ? "checked" : ""} onchange="toggleVoucherWaAttachment('voucher', this.checked)" />
+        <span>Voucher Digital (Imagen HD)</span>
+      </label>
+      <div class="vwa-asset-thumb-wrap" ${vReady ? `onclick="openPhotoLightbox('${safeVchData}', 'Voucher Digital — ${escapeHtml(voucher.nombre_usuario).replace(/'/g, "")}')"` : ""}>
+        ${
+          vReady
+            ? `<img src="${tempVoucherWaState.voucherDataUrl}" alt="Vista previa del voucher" style="object-position:top center;" />`
+            : `<div style="color:#94a3b8; font-size:11.5px; text-align:center; padding:8px;"><i class="fas fa-spinner fa-spin"></i> Generando imagen...</div>`
+        }
+      </div>
+      <div class="vwa-asset-sub">Desglose completo listo para enviar como foto (.jpg).</div>
+      <div class="vwa-asset-actions">
+        <button type="button" class="btn btn--ghost btn--xs" onclick="copyVoucherWaAssetToClipboard('voucher')" ${!vReady ? "disabled" : ""}>
+          <i class="fas fa-copy"></i> Copiar
+        </button>
+        <button type="button" class="btn btn--ghost btn--xs" onclick="downloadVoucherWaAssets('voucher')" ${!vReady ? "disabled" : ""}>
+          <i class="fas fa-download"></i> Guardar
+        </button>
+      </div>
+    </div>
+  `;
+
+  const capturesHtml = captures.length
+    ? captures
+        .map((cap, idx) => {
+          const isSel = tempVoucherWaState.selectedCaptureUrls.includes(cap.url);
+          const safeSrc = safeUrl(cap.url);
+          const safeClickUrl = String(cap.url).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+          return `
+            <div class="vwa-asset-card ${isSel ? "is-selected" : ""}">
+              <label class="vwa-asset-head">
+                <input type="checkbox" ${isSel ? "checked" : ""} onchange="toggleVoucherWaAttachment('capture', this.checked, ${idx})" />
+                <span>${escapeHtml(cap.label)}</span>
+              </label>
+              <div class="vwa-asset-thumb-wrap" onclick="openPhotoLightbox('${safeClickUrl}', '${escapeHtml(cap.label).replace(/'/g, "")} — ${escapeHtml(voucher.nombre_usuario).replace(/'/g, "")}')">
+                <img src="${escapeHtml(safeSrc || cap.url)}" alt="${escapeHtml(cap.label)}" />
+              </div>
+              <div class="vwa-asset-sub">
+                ${cap.cuentaLabel ? `<strong>${escapeHtml(cap.cuentaLabel)}</strong>` : "Capture del pago"}
+                ${cap.monto > 0 ? ` · $${cap.monto.toFixed(2)}` : ""}
+              </div>
+              <div class="vwa-asset-actions">
+                <button type="button" class="btn btn--ghost btn--xs" onclick="copyVoucherWaAssetToClipboard('capture', ${idx})">
+                  <i class="fas fa-copy"></i> Copiar
+                </button>
+                <button type="button" class="btn btn--ghost btn--xs" onclick="downloadVoucherWaAssets('capture', ${idx})">
+                  <i class="fas fa-download"></i> Guardar
+                </button>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `
+      <div class="vwa-asset-card" style="justify-content:center; align-items:center; text-align:center; border-style:dashed; min-height:180px;">
+        <i class="fas fa-camera" style="font-size:22px; color:var(--text-muted); opacity:0.65;"></i>
+        <div style="font-size:12px; font-weight:800; color:var(--text-main);">Sin capture de pago adjunto</div>
+        <div class="vwa-asset-sub">Si pagaste en efectivo, billetes o Pago Móvil, toca <strong>+ Agregar Capture del Pago</strong> arriba para incluir la foto junto al voucher.</div>
+      </div>
+    `;
+
+  grid.innerHTML = voucherCardHtml + capturesHtml;
+}
+
+function toggleVoucherWaAttachment(kind, checked, captureIdx = 0) {
+  const voucher = tempVoucherWaState.voucherObj;
+  if (!voucher) return;
+  if (kind === "voucher") {
+    tempVoucherWaState.includeVoucherImg = Boolean(checked);
+  } else {
+    const captures = collectVoucherPaymentPhotos(voucher);
+    const cap = captures[captureIdx];
+    if (cap && cap.url) {
+      if (checked) {
+        if (!tempVoucherWaState.selectedCaptureUrls.includes(cap.url)) {
+          tempVoucherWaState.selectedCaptureUrls.push(cap.url);
+        }
+      } else {
+        tempVoucherWaState.selectedCaptureUrls = tempVoucherWaState.selectedCaptureUrls.filter((u) => u !== cap.url);
+      }
+    }
+  }
+  renderVoucherWaAttachmentsGrid();
+  updateVoucherWaMessageFromOptions();
+  renderVoucherWaModalFooter();
+}
+
+function updateVoucherWaMessageFromOptions() {
+  const voucher = tempVoucherWaState.voucherObj;
+  const ta = document.getElementById("vwa-message-textarea");
+  if (!voucher || !ta) return;
+  const chkItems = document.getElementById("vwa-chk-items");
+  const chkLinks = document.getElementById("vwa-chk-links");
+  tempVoucherWaState.includeOrderItems = chkItems ? Boolean(chkItems.checked) : true;
+  tempVoucherWaState.includeCaptureLinks = chkLinks ? Boolean(chkLinks.checked) : false;
+
+  const allCaptures = collectVoucherPaymentPhotos(voucher);
+  const selectedCaptures = allCaptures.filter((c) => tempVoucherWaState.selectedCaptureUrls.includes(c.url));
+  ta.value = buildPayrollVoucherWhatsAppMessage(voucher, {
+    includeOrderItems: tempVoucherWaState.includeOrderItems,
+    includeVoucherImg: tempVoucherWaState.includeVoucherImg,
+    captureItems: selectedCaptures,
+    includeCaptureLinks: tempVoucherWaState.includeCaptureLinks
+  });
+}
+
+function renderVoucherWaModalFooter() {
+  const wrap = document.getElementById("vwa-modal-footer-inner");
+  const voucher = tempVoucherWaState.voucherObj;
+  if (!wrap || !voucher) return;
+  const totalFiles = (tempVoucherWaState.includeVoucherImg ? 1 : 0) + tempVoucherWaState.selectedCaptureUrls.length;
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test((typeof navigator !== "undefined" && navigator.userAgent) || "");
+  const primaryLabel = totalFiles > 1
+    ? (isMobile ? `Enviar Voucher + ${tempVoucherWaState.selectedCaptureUrls.length} Capture(s)` : `Abrir Chat + Copiar Voucher (${totalFiles} imgs)`)
+    : totalFiles === 1
+      ? (isMobile ? "Enviar Imagen y Mensaje por WhatsApp" : "Abrir Chat + Copiar Imagen")
+      : "Enviar Mensaje por WhatsApp";
+
+  wrap.innerHTML = `
+    <div class="wa-modal-footer-group">
+      <button type="button" class="btn btn--ghost btn--sm" onclick="openDetailedPayrollVoucherModal('${escapeHtml(voucher.id_voucher)}')">
+        <i class="fas fa-arrow-left"></i> Volver al Voucher
+      </button>
+      <button type="button" class="btn btn--ghost btn--sm" onclick="copyTextToClipboard(document.getElementById('vwa-message-textarea').value, 'Mensaje de pago copiado al portapapeles.')">
+        <i class="fas fa-copy"></i> Copiar Texto
+      </button>
+      ${
+        totalFiles > 0
+          ? `<button type="button" class="btn btn--ghost btn--sm" onclick="downloadVoucherWaAssets('all')" title="Descargar imagen del voucher y comprobantes seleccionados">
+               <i class="fas fa-download"></i> Descargar (${totalFiles})
+             </button>`
+          : ""
+      }
+    </div>
+    <div class="wa-modal-footer-group">
+      ${
+        isMobile && totalFiles > 0
+          ? `<button type="button" class="btn btn--ghost btn--sm" style="border-color:rgba(34,197,94,0.45);" onclick="sendPayrollVoucherWhatsApp('direct_chat')" title="Abre el chat directo con el número guardado solo con texto">
+               <i class="fab fa-whatsapp" style="color:#22c55e;"></i> Chat Directo (Texto)
+             </button>`
+          : ""
+      }
+      <button type="button" class="btn btn--success btn--lg" onclick="sendPayrollVoucherWhatsApp('with_media')">
+        <i class="fab fa-whatsapp"></i> ${primaryLabel}
+      </button>
+    </div>
+  `;
+}
+
+async function handleVoucherWaExtraPhotoUpload(voucherId, inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  const voucher = tempVoucherWaState.voucherObj || (db.vouchers_nomina || []).find((v) => v.id_voucher === voucherId);
+  if (!file || !voucher) return;
+  if (isVideoFile(file)) {
+    showToast("Adjunta una foto / capture de imagen del comprobante de pago.", "warning");
+    return;
+  }
+
+  tempVoucherWaState.uploadingCapture = true;
+  showToast("Optimizando y adjuntando capture de pago...", "info");
+  try {
+    const compressed = await compressImageFastLocal(file, 1120, 160000, { kind: "receipt", category: "comprobante_nomina" });
+    if (!compressed || !compressed.driveDataUrl) throw new Error("No se pudo leer la imagen.");
+    const fallbackPreview = compressed.getFallback();
+    let finalUrl = fallbackPreview;
+    try {
+      const remoteUrl = await uploadImageDataUrlToDrive(compressed.driveDataUrl, "comprobante_nomina", 24000, {
+        category: "comprobante_nomina",
+        fallbackDataUrl: fallbackPreview
+      });
+      if (remoteUrl && remoteUrl.startsWith("http")) finalUrl = remoteUrl;
+    } catch (eUp) {}
+
+    // Guardar en el voucher y en el primer movimiento vinculado si estaba sin foto
+    if (!voucher.comprobante_foto) voucher.comprobante_foto = finalUrl;
+    if (Array.isArray(voucher.pagos_detalle) && voucher.pagos_detalle.length > 0) {
+      const emptyPart = voucher.pagos_detalle.find((pd) => pd && !pd.comprobante_foto);
+      if (emptyPart) {
+        emptyPart.comprobante_foto = finalUrl;
+      } else {
+        voucher.pagos_detalle.push({
+          cuenta: voucher.cuenta || "",
+          cuenta_label: "Comprobante Adicional",
+          moneda: "USD",
+          metodo: voucher.metodo_pago || "efectivo_usd",
+          metodo_label: "Soporte Adicional",
+          monto: 0,
+          monto_bs: 0,
+          referencia: "",
+          comprobante_foto: finalUrl,
+          movimiento_id: ""
+        });
+      }
+    } else {
+      voucher.comprobante_foto = finalUrl;
+    }
+    if (voucher.movimiento_id) {
+      const mv = (db.finanzas_movimientos || []).find((m) => m && m.id_mov === voucher.movimiento_id);
+      if (mv && !mv.comprobante_foto) mv.comprobante_foto = finalUrl;
+    }
+    saveDatabase(`Capture de pago adjuntado a Voucher ${voucher.id_voucher}`);
+
+    const localBlob = dataUrlToBlob(compressed.driveDataUrl);
+    const isWebp = String(localBlob.type || "").toLowerCase() === "image/webp";
+    const entry = {
+      url: finalUrl,
+      blob: localBlob,
+      pngBlob: null,
+      jpegBlob: localBlob.type === "image/jpeg" ? localBlob : null,
+      fileName: `Comprobante_Pago_${buildVoucherSafeSlug(voucher.nombre_usuario)}.jpg`,
+      ready: !isWebp,
+      corsOk: true,
+      promise: null
+    };
+    tempWaMediaCache.set(finalUrl, entry);
+    if (isWebp) {
+      entry.promise = convertBlobToJpegBlob(localBlob, 0.90)
+        .then((jpg) => { entry.jpegBlob = jpg; entry.ready = true; return entry; })
+        .catch(() => { entry.ready = true; return entry; });
+    }
+    convertBlobToPngBlob(localBlob).then((png) => { entry.pngBlob = png; }).catch(() => {});
+
+    if (!tempVoucherWaState.selectedCaptureUrls.includes(finalUrl)) {
+      tempVoucherWaState.selectedCaptureUrls.push(finalUrl);
+    }
+    renderVoucherWaAttachmentsGrid();
+    updateVoucherWaMessageFromOptions();
+    renderVoucherWaModalFooter();
+    showToast("Capture de pago guardado en el voucher y listo para enviar por WhatsApp.", "success");
+  } catch (err) {
+    showToast("No se pudo adjuntar la imagen: " + ((err && err.message) || err), "error");
+  } finally {
+    tempVoucherWaState.uploadingCapture = false;
+    if (inputEl) {
+      try { inputEl.value = ""; } catch (e0) {}
+    }
+  }
+}
+
+async function copyVoucherWaAssetToClipboard(kind, captureIdx = 0) {
+  const voucher = tempVoucherWaState.voucherObj;
+  if (!voucher) return false;
+  try {
+    if (!navigator.clipboard || typeof window.ClipboardItem === "undefined") {
+      throw new Error("clipboard_unsupported");
+    }
+    if (kind === "voucher") {
+      if (!tempVoucherWaState.voucherImageReady) {
+        const res = await renderPayrollVoucherToCanvasBlob(voucher);
+        if (res) {
+          tempVoucherWaState.voucherJpgBlob = res.jpgBlob;
+          tempVoucherWaState.voucherPngBlob = res.pngBlob;
+          tempVoucherWaState.voucherDataUrl = res.dataUrl;
+          tempVoucherWaState.voucherFileName = res.fileName;
+          tempVoucherWaState.voucherImageReady = true;
+        }
+      }
+      const pngBlob = tempVoucherWaState.voucherPngBlob || (tempVoucherWaState.voucherJpgBlob ? await convertBlobToPngBlob(tempVoucherWaState.voucherJpgBlob) : null);
+      if (!pngBlob) throw new Error("no_voucher_blob");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+      showToast("Voucher copiado al portapapeles. Pega directo en WhatsApp con Ctrl+V.", "success");
+      return true;
+    }
+
+    const captures = collectVoucherPaymentPhotos(voucher);
+    const cap = captures[captureIdx];
+    if (!cap || !cap.url) return false;
+    const cached = tempWaMediaCache.get(cap.url);
+    const entry = (cached && cached.ready)
+      ? cached
+      : await prefetchWaImageAsset(cap.url, `Comprobante_Pago_${buildVoucherSafeSlug(voucher.nombre_usuario)}_${captureIdx + 1}.jpg`);
+    if (entry && entry.blob) {
+      const pngBlob = entry.pngBlob || await convertBlobToPngBlob(entry.blob);
+      entry.pngBlob = pngBlob;
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+      showToast(`${cap.label} copiado al portapapeles. Pega en WhatsApp con Ctrl+V.`, "success");
+      return true;
+    }
+  } catch (e) {}
+
+  await downloadVoucherWaAssets(kind, captureIdx);
+  showToast("Tu navegador no permitió copiar la imagen; la descargamos para adjuntarla directo.", "info");
+  return false;
+}
+
+async function downloadVoucherWaAssets(scope = "all", captureIdx = 0) {
+  const voucher = tempVoucherWaState.voucherObj;
+  if (!voucher) return;
+  const triggerBlobDownload = (blob, fileName) => {
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+  };
+
+  if (scope === "voucher" || (scope === "all" && tempVoucherWaState.includeVoucherImg)) {
+    if (!tempVoucherWaState.voucherJpgBlob) {
+      const res = await renderPayrollVoucherToCanvasBlob(voucher);
+      if (res) {
+        tempVoucherWaState.voucherJpgBlob = res.jpgBlob;
+        tempVoucherWaState.voucherPngBlob = res.pngBlob;
+        tempVoucherWaState.voucherDataUrl = res.dataUrl;
+        tempVoucherWaState.voucherFileName = res.fileName;
+        tempVoucherWaState.voucherImageReady = true;
+      }
+    }
+    if (tempVoucherWaState.voucherJpgBlob) {
+      triggerBlobDownload(tempVoucherWaState.voucherJpgBlob, tempVoucherWaState.voucherFileName);
+    }
+  }
+
+  const captures = collectVoucherPaymentPhotos(voucher);
+  const targetCaps = scope === "capture"
+    ? (captures[captureIdx] ? [captures[captureIdx]] : [])
+    : (scope === "all" ? captures.filter((c) => tempVoucherWaState.selectedCaptureUrls.includes(c.url)) : []);
+
+  for (let i = 0; i < targetCaps.length; i++) {
+    const cap = targetCaps[i];
+    const fname = `Comprobante_Pago_${buildVoucherSafeSlug(voucher.nombre_usuario)}_${i + 1}.jpg`;
+    await downloadOrderPhotoFile(cap.url, fname);
+  }
+}
+
+async function sendPayrollVoucherWhatsApp(mode = "with_media") {
+  const voucher = tempVoucherWaState.voucherObj;
+  if (!voucher) return;
+  const phoneUsed = saveVoucherWaPhoneIfRequested(voucher);
+  const intlPhone = formatWhatsAppPhone(phoneUsed);
+  const ta = document.getElementById("vwa-message-textarea");
+  let text = ta ? String(ta.value || "") : "";
+
+  if (mode === "direct_chat") {
+    if (!intlPhone) {
+      showToast("Escribe el número de WhatsApp del trabajador arriba para abrir su chat directo.", "warning");
+      const inp = document.getElementById("vwa-phone-input");
+      if (inp) inp.focus();
+      return;
+    }
+    window.open(buildWhatsAppSendUrl(phoneUsed, text), "_blank", "noopener");
+    return;
+  }
+
+  const filesToShare = [];
+  let voucherPngForPc = null;
+  let captureEntries = [];
+
+  if (tempVoucherWaState.includeVoucherImg) {
+    if (!tempVoucherWaState.voucherJpgBlob) {
+      try {
+        const res = await renderPayrollVoucherToCanvasBlob(voucher);
+        if (res) {
+          tempVoucherWaState.voucherJpgBlob = res.jpgBlob;
+          tempVoucherWaState.voucherPngBlob = res.pngBlob;
+          tempVoucherWaState.voucherDataUrl = res.dataUrl;
+          tempVoucherWaState.voucherFileName = res.fileName;
+          tempVoucherWaState.voucherImageReady = true;
+        }
+      } catch (eR) {}
+    }
+    if (tempVoucherWaState.voucherJpgBlob) {
+      filesToShare.push(new File([tempVoucherWaState.voucherJpgBlob], tempVoucherWaState.voucherFileName, { type: "image/jpeg" }));
+      voucherPngForPc = tempVoucherWaState.voucherPngBlob;
+    }
+  }
+
+  const captures = collectVoucherPaymentPhotos(voucher).filter((c) => tempVoucherWaState.selectedCaptureUrls.includes(c.url));
+  if (captures.length > 0) {
+    captureEntries = await Promise.all(
+      captures.map((cap, idx) => {
+        const cached = tempWaMediaCache.get(cap.url);
+        if (cached && cached.ready) return Promise.resolve(cached);
+        return prefetchWaImageAsset(cap.url, `Comprobante_Pago_${buildVoucherSafeSlug(voucher.nombre_usuario)}_${idx + 1}.jpg`);
+      })
+    );
+    for (let i = 0; i < captureEntries.length; i++) {
+      const en = captureEntries[i];
+      if (en && en.blob && String(en.blob.type || "").toLowerCase() === "image/webp" && !en.jpegBlob) {
+        try { en.jpegBlob = await convertBlobToJpegBlob(en.blob, 0.90); } catch (eJ) {}
+      }
+      const f = buildShareFileFromWaEntry(en, `Comprobante_Pago_${buildVoucherSafeSlug(voucher.nombre_usuario)}_${i + 1}.jpg`);
+      if (f) filesToShare.push(f);
+    }
+  }
+
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test((typeof navigator !== "undefined" && navigator.userAgent) || "");
+
+  // 1) MÓVIL (Android / iPhone): Compartir archivos reales (.jpg) del Voucher + Capture(s) + texto en 1 solo toque
+  if (isMobile && filesToShare.length > 0 && navigator.share && (!navigator.canShare || navigator.canShare({ files: [filesToShare[0]] }))) {
+    let shareFiles = filesToShare;
+    try {
+      if (navigator.canShare) {
+        if (navigator.canShare({ files: filesToShare })) shareFiles = filesToShare;
+        else if (navigator.canShare({ files: [filesToShare[0]] })) shareFiles = [filesToShare[0]];
+        else shareFiles = [];
+      }
+    } catch (eC) {}
+    if (shareFiles.length > 0) {
+      try {
+        try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {}); } catch (eClip) {}
+        await navigator.share({
+          files: shareFiles,
+          title: `Comprobante de Pago — ${voucher.nombre_usuario}`,
+          text
+        });
+        showToast(
+          shareFiles.length > 1
+            ? `Voucher y ${shareFiles.length - 1} comprobante(s) enviados a WhatsApp (el texto también quedó copiado por respaldo).`
+            : "Imagen y mensaje listos para WhatsApp (el texto también quedó copiado por respaldo).",
+          "success"
+        );
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+  }
+
+  // 2) PC / ESCRITORIO (o fallback si el dispositivo no soporta Web Share con archivos):
+  if (!intlPhone) {
+    showToast("Escribe el número de WhatsApp del trabajador arriba para abrir su chat directo.", "warning");
+    const inp = document.getElementById("vwa-phone-input");
+    if (inp) inp.focus();
+    return;
+  }
+
+  let copiedLabel = "";
+  try {
+    if (navigator.clipboard && typeof window.ClipboardItem !== "undefined") {
+      if (tempVoucherWaState.includeVoucherImg && (voucherPngForPc || tempVoucherWaState.voucherJpgBlob)) {
+        const pngToCopy = voucherPngForPc || await convertBlobToPngBlob(tempVoucherWaState.voucherJpgBlob);
+        if (pngToCopy) {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": pngToCopy })]);
+          copiedLabel = "Voucher Digital";
+        }
+      } else if (captureEntries.length > 0 && captureEntries[0] && captureEntries[0].blob) {
+        const pngCap = captureEntries[0].pngBlob || await convertBlobToPngBlob(captureEntries[0].blob);
+        if (pngCap) {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": pngCap })]);
+          copiedLabel = "Comprobante de Pago";
+        }
+      }
+    }
+  } catch (ePcClip) {}
+
+  // Si no se pudo copiar imagen y hay enlace HTTP del capture, anexarlo al mensaje automáticamente
+  if (!copiedLabel && captures.length > 0) {
+    const links = captures.map((c) => getClientShareableMediaUrl(c.url)).filter(Boolean);
+    if (links.length && !text.includes(links[0])) {
+      text = `${text.trimEnd()}\n\n📸 *Comprobante de pago:* ${links[0]}`;
+    }
+  }
+
+  window.open(buildWhatsAppSendUrl(phoneUsed, text), "_blank", "noopener");
+  if (copiedLabel) {
+    const hasExtraCapture = tempVoucherWaState.includeVoucherImg && captures.length > 0;
+    Swal.fire({
+      icon: "success",
+      title: `¡${copiedLabel} copiado y chat abierto!`,
+      html: `<p style="font-size:13.5px;">Abrimos el chat directo de <strong>${escapeHtml(voucher.nombre_usuario)}</strong> con el mensaje de su liquidación.</p><p style="font-size:13.5px; margin-top:8px; color:#10b981;"><strong>Solo presiona <kbd>Ctrl + V</kbd> en WhatsApp para pegar el ${escapeHtml(copiedLabel)} y enviar.</strong></p>${hasExtraCapture ? `<p style="font-size:12px; margin-top:8px; color:#64748b;">Luego vuelve a esta ventana y pulsa <strong>Copiar</strong> en la tarjeta del <strong>Comprobante de Pago</strong> para pegar también el capture del billete/transferencia con <kbd>Ctrl + V</kbd>.</p>` : ""}`,
+      confirmButtonColor: "#182254",
+      confirmButtonText: "Entendido"
+    });
+  } else {
+    showToast(`Chat directo de ${voucher.nombre_usuario} abierto en WhatsApp.`, "info");
+  }
 }
 
 function printPayrollVoucherDocument(voucherObj) {
@@ -37567,6 +39582,7 @@ function printPayrollVoucherDocument(voucherObj) {
       <div class="tot">
         ${vb.sueldoBase > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Sueldo Base Semanal:</span><strong>+$${vb.sueldoBase.toFixed(2)}</strong></div>` : ""}
         <div style="display:flex; justify-content:space-between;"><span>Total Destajo / Comisiones:</span><strong>+$${vb.comisiones.toFixed(2)}</strong></div>
+        ${vb.bono > 0 ? `<div style="display:flex; justify-content:space-between; color:#15803d;"><span><strong>Bono / Incentivo (${escapeHtml(vb.bonoConcepto)}):</strong></span><strong>+$${vb.bono.toFixed(2)}</strong></div>` : ""}
         ${!v.es_prevoucher && vb.adelantos > 0 ? `
           <div style="display:flex; justify-content:space-between; font-size:16px; font-weight:900; border-top:1.5px solid #cbd5e1; margin-top:6px; padding-top:6px;">
             <span>TOTAL PAGADO SEMANA (VALES + CIERRE):</span>
@@ -39613,6 +41629,7 @@ function saveNewExternalWorkshop() {
   };
 
   db.usuarios.push(newWorkshop);
+  markLocalUsersMutated(newId);
   saveDatabase();
   closeModal();
   renderApp();
@@ -40115,6 +42132,12 @@ function openLiquidateExternalWorkshopModal(workshopId, totalDue) {
   const amountBs = computedNet * tasaBcv;
   const groupedOrders = groupSubtasksByOrderForVoucher(pendingSubs);
 
+  resetLiquidationBonusState({
+    context: "external",
+    baseNetBeforeBonus: computedNet,
+    tasaBcv
+  });
+
   initMultiPaymentState({
     containerId: "liq-ext-multi-pay-container",
     context: "external",
@@ -40221,6 +42244,8 @@ function openLiquidateExternalWorkshopModal(workshopId, totalDue) {
         <input type="text" id="liq-ext-notes" placeholder="Ej. Liquidación de trabajos y repuestos de la semana" />
       </div>
 
+      ${renderLiquidationBonusBoxHtml(tasaBcv)}
+
       <div class="form-section-box" style="margin-bottom:0; border-color:rgba(245,223,0,0.4);">
         <div class="form-section-title">
           <i class="fas fa-building-columns"></i> Cuentas de Origen y Comprobantes Fotográficos (Soporta Partida Doble: USD + Bs)
@@ -40246,6 +42271,7 @@ function confirmLiquidateExternalWorkshop(workshopId) {
   const amount = Math.max(0, Number(((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("liq-ext-amount"))) || 0);
   const notes = (((_o2) => (_o2 != null ? _o2.value : undefined))(document.getElementById("liq-ext-notes")) || "").trim() || ("Liquidación a taller externo " + ws.nombre);
   const advInfo = getPendingUserAdvances(workshopId);
+  const { bonoMonto, bonoConcepto } = readActiveLiquidationBonusInputs();
 
   if (isNaN(amount) || (amount <= 0 && advInfo.total <= 0)) {
     showToast("Indica un monto válido a liquidar.", "error");
@@ -40281,13 +42307,15 @@ function confirmLiquidateExternalWorkshop(workshopId) {
     : (firstPay ? firstPay.metodo_label : "Saldado con Adelantos");
   const summaryRef = pagosDetalle.map((pd) => pd.referencia).filter(Boolean).join(" / ") || "S/R";
 
-  // 1. Crear Voucher oficial por orden con detalle de adelantos descontados
+  // 1. Crear Voucher oficial por orden con detalle de bonos y adelantos descontados
   const voucher = createAndSavePayrollVoucher({
     user: ws,
     subtasksPaid: pendingSubs,
     adelantosList: advInfo.list || [],
     sueldoBase: 0,
-    totalComisiones: brutoSubs > 0 ? brutoSubs : (amount + advInfo.total),
+    totalComisiones: brutoSubs > 0 ? brutoSubs : Math.max(0, Number((amount + advInfo.total - bonoMonto).toFixed(2))),
+    bonoMonto,
+    bonoConcepto,
     totalAdelantos: advInfo.total,
     montoPagado: amount,
     metodoPago: summaryMethod,
@@ -40297,7 +42325,7 @@ function confirmLiquidateExternalWorkshop(workshopId) {
     movimientoId: movimientosIds[0] || "",
     movimientosIds,
     pagosDetalle,
-    notas: `${notes}${advInfo.total > 0 ? ` · Adelantos descontados: -$${advInfo.total.toFixed(2)}` : ""}${pagosDetalle.length > 1 ? ` · ${pagosDetalle.length} asientos (Partida Doble)` : ""}`
+    notas: `${notes}${bonoMonto > 0 ? ` · Bono (+$${bonoMonto.toFixed(2)}: ${bonoConcepto})` : ""}${advInfo.total > 0 ? ` · Adelantos descontados: -$${advInfo.total.toFixed(2)}` : ""}${pagosDetalle.length > 1 ? ` · ${pagosDetalle.length} asientos (Partida Doble)` : ""}`
   });
 
   // 2. Asentar Egreso(s) independiente(s) en Libro Diario solo por el neto pagado hoy
@@ -40317,7 +42345,7 @@ function confirmLiquidateExternalWorkshop(workshopId) {
       metodo: pd.metodo,
       cuenta: pd.cuenta,
       referencia: pd.referencia || "S/R",
-      concepto: `Pago a taller externo ${ws.nombre}${partTag} (Voucher ${voucher.id_voucher}). ${notes}`,
+      concepto: `Pago a taller externo ${ws.nombre}${partTag} (Voucher ${voucher.id_voucher}${bonoMonto > 0 ? ` · Incluye Bono $${bonoMonto.toFixed(2)}` : ""}). ${notes}`,
       registrado_por: currentUser ? currentUser.nombre : "Sistema",
       comprobante_foto: pd.comprobante_foto || "",
       orden_id: "OUTSOURCING",
@@ -40345,6 +42373,7 @@ function confirmLiquidateExternalWorkshop(workshopId) {
     `Liquidación de ${ws.nombre} completada: Neto $${amount.toFixed(2)}${advInfo.total > 0 ? ` (Adelantos descontados: -$${advInfo.total.toFixed(2)})` : ""} · Voucher ${voucher.id_voucher}.`,
     "success"
   );
+  openDetailedPayrollVoucherModal(voucher, { justLiquidated: true });
 }
 
 function formatWorkerBirthdayInfo(rawIso, refNow) {
@@ -40759,6 +42788,12 @@ function openLiquidateWorkerModal(techId, suggestedAmount) {
   const unpaidSubs = db.subtareas.filter((s) => s.tecnico_id === techId && s.estado_subtarea === "terminado" && !s.comision_pagada);
   const groupedOrders = groupSubtasksByOrderForVoucher(unpaidSubs);
 
+  resetLiquidationBonusState({
+    context: "worker",
+    baseNetBeforeBonus: amountUsd,
+    tasaBcv
+  });
+
   initMultiPaymentState({
     containerId: "liq-worker-multi-pay-container",
     context: "worker",
@@ -40859,6 +42894,8 @@ function openLiquidateWorkerModal(techId, suggestedAmount) {
         </div>
       </div>
 
+      ${renderLiquidationBonusBoxHtml(tasaBcv)}
+
       <div class="form-section-box" style="margin-bottom:0; border-color:rgba(245,223,0,0.4);">
         <div class="form-section-title">
           <i class="fas fa-building-columns"></i> Selección de Cuenta(s) y Soportes Fotográficos (Partida Doble)
@@ -40884,6 +42921,7 @@ function confirmWorkerLiquidation(techId) {
   const amountEl = document.getElementById("liq-worker-amount-usd");
   const amount = amountEl ? Math.max(0, Number(amountEl.value) || 0) : 0;
   const advInfo = getPendingUserAdvances(techId);
+  const { bonoMonto, bonoConcepto } = readActiveLiquidationBonusInputs();
   if (amount <= 0 && advInfo.total <= 0) {
     showToast("Indica un monto válido a liquidar.", "error");
     return;
@@ -40924,7 +42962,9 @@ function confirmWorkerLiquidation(techId) {
     subtasksPaid: subsToPay,
     adelantosList: advInfo.list || [],
     sueldoBase: 0,
-    totalComisiones: brutoSubs > 0 ? brutoSubs : (amount + advInfo.total),
+    totalComisiones: brutoSubs > 0 ? brutoSubs : Math.max(0, Number((amount + advInfo.total - bonoMonto).toFixed(2))),
+    bonoMonto,
+    bonoConcepto,
     totalAdelantos: advInfo.total,
     montoPagado: amount,
     metodoPago: summaryMethod,
@@ -40934,7 +42974,7 @@ function confirmWorkerLiquidation(techId) {
     movimientoId: movimientosIds[0] || "",
     movimientosIds,
     pagosDetalle,
-    notas: `${countSubs} trabajo(s) liquidado(s)${advInfo.total > 0 ? ` · Adelantos descontados: -$${advInfo.total.toFixed(2)}` : ""}${pagosDetalle.length > 1 ? ` · ${pagosDetalle.length} cuentas (Partida Doble)` : ""}`
+    notas: `${countSubs} trabajo(s) liquidado(s)${bonoMonto > 0 ? ` · Bono (+$${bonoMonto.toFixed(2)}: ${bonoConcepto})` : ""}${advInfo.total > 0 ? ` · Adelantos descontados: -$${advInfo.total.toFixed(2)}` : ""}${pagosDetalle.length > 1 ? ` · ${pagosDetalle.length} cuentas (Partida Doble)` : ""}`
   });
 
   // Marcar subtareas terminadas como pagadas y adelantos como liquidados
@@ -40960,7 +43000,7 @@ function confirmWorkerLiquidation(techId) {
       hora: timeStr,
       tipo: "egreso",
       categoria: "Pago de Nómina / Comisiones",
-      concepto: `Liquidación de nómina a ${tech.nombre} (${countSubs} subtarea/s · Voucher ${voucher.id_voucher})${partTag}`,
+      concepto: `Liquidación de nómina a ${tech.nombre} (${countSubs} subtarea/s${bonoMonto > 0 ? ` + Bono $${bonoMonto.toFixed(2)}: ${bonoConcepto}` : ""} · Voucher ${voucher.id_voucher})${partTag}`,
       monto: pd.monto,
       monto_bs: pd.monto_bs,
       tasa_bcv: tasaBcv,
@@ -40989,6 +43029,7 @@ function confirmWorkerLiquidation(techId) {
     `Liquidación de $${amount.toFixed(2)} asentada${pagosDetalle.length > 1 ? ` en ${pagosDetalle.length} asientos independientes` : ""} y Voucher ${voucher.id_voucher} generado para ${tech.nombre}.`,
     "success"
   );
+  openDetailedPayrollVoucherModal(voucher, { justLiquidated: true });
 }
 
 function payTechnicianWeeklyCommission(techId, amount) {
@@ -41392,8 +43433,9 @@ function saveNewWorker() {
 
   const isExt = role === "outsourcing";
   const isMgmt = role === "jefe_taller";
+  const newUserId = (isExt ? "EXT-" : "USR-") + Date.now().toString().slice(-6);
   db.usuarios.push({
-    id_usuario: (isExt ? "EXT-" : "USR-") + Date.now().toString().slice(-6),
+    id_usuario: newUserId,
     nombre: name,
     cedula,
     direccion: addr,
@@ -41414,6 +43456,7 @@ function saveNewWorker() {
     modalidad_horario: isExt ? "Tercerizado" : "Jornada Completa"
   });
 
+  markLocalUsersMutated(newUserId);
   saveDatabase(`Nuevo perfil registrado: ${name}`);
   populateLoginSelect();
   closeModal();
@@ -41602,6 +43645,7 @@ function saveEditedWorker(userId) {
     }
   });
 
+  markLocalUsersMutated(userId);
   saveDatabase(`Perfil actualizado: ${name}`);
   populateLoginSelect();
   closeModal();
@@ -41636,6 +43680,7 @@ function deleteWorker(userId) {
     if (!res.isConfirmed) return;
     archiveToRecycleBin("usuario", u.id_usuario, `${u.nombre} (${u.rol_label || u.rol})`, u, "Perfil eliminado");
     db.usuarios = db.usuarios.filter((x) => x.id_usuario !== userId);
+    markLocalUsersMutated(userId);
     saveDatabase(`Perfil eliminado: ${u.nombre}`);
     populateLoginSelect();
     renderApp();
@@ -51287,7 +53332,13 @@ window.addEventListener("DOMContentLoaded", () => {
   // - Si había cambios locales sin subir de una sesión anterior, subirlos/fusionarlos PRIMERO sin poder borrar registros del servidor.
   // - Si todo estaba al día, leer primero Google Sheets y DESPUÉS consultar tasas BCV/Paralelo.
   const startInitialSync = async () => {
-    if (hasUnsyncedLocalChanges) {
+    if (db && db._isFactorySeed) {
+      // BLINDAJE v56.5: Jamás auto-empujar una semilla vacía en el arranque (evita sobrescribir nombres, teléfonos o tasa de la casa)
+      hasUnsyncedLocalChanges = false;
+      clearLocalUsersMutated();
+      clearLocalManualRateMutated();
+      try { localStorage.removeItem(DIRTY_FLAG_KEY); } catch (eClr) {}
+    } else if (hasUnsyncedLocalChanges) {
       updateCloudSyncBadge("pending");
       scheduleCloudRetry();
       await flushCloudPush(true, {
